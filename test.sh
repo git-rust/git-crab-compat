@@ -6,6 +6,7 @@ for script in */*.rb; do ruby -c "$script" > /dev/null; done
 for script in gitaly/*.sh qa/run-gitlab-qa; do bash -n "$script"; done
 test -x qa/run-gitlab-qa
 test -s qa/qa-suites.tsv
+ruby tests/external_diffs.rb
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -21,4 +22,4 @@ ruby -rjson -e '
   checks = JSON.parse(STDIN.read)
   abort "Unexpected schema results" unless checks.map { |c| c.fetch("errors").empty? } == [true, false, false]
 ' < "$work/result.json"
-echo 'Ruby syntax, Bash syntax and REST schema checks passed.'
+echo 'Ruby syntax, Bash syntax, external diff and REST schema checks passed.'

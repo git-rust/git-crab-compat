@@ -14,9 +14,18 @@ Tempfile.create(['external-diffs', '.ndjson'], directory) do |manifest|
   MergeRequestDiff.transaction(isolation: :repeatable_read) do
     MergeRequestDiff.connection.execute('SET TRANSACTION READ ONLY')
     Project.find(project_id)
-    MergeRequestDiff.where(project_id: project_id, stored_externally: true).find_each do |version|
-      bytes = version.external_diff.open { |file| file.binmode.read(limit + 1) }
-      abort "External diff #{version.id} exceeds 8 MiB" if bytes.bytesize > limit
+    # Match the regular versions exposed by MergeRequest#merge_request_diffs.
+    MergeRequestDiff.regular.where(project_id: project_id, stored_externally: true).find_each do |version|
+      uploader = version.external_diff
+      bytes = uploader.open do |file|
+        file.binmode # Gitlab::HttpIO returns nil here.
+        data = file.read(limit + 1) || ''.b
+        abort "External diff #{version.id} exceeds 8 MiB" if data.bytesize > limit
+        abort "Incomplete external diff #{version.id}" unless data.bytesize == file.size
+        data
+      end
+      # CarrierWave can report a size of zero for a missing object.
+      abort "Missing external diff #{version.id}" if bytes.nil? || (bytes.empty? && !uploader.file&.exists?)
 
       detail = JSON.parse(API::Entities::MergeRequestDiffFull.represent(version).to_json)
       files = version.merge_request_diff_files.order(:relative_order).to_a
