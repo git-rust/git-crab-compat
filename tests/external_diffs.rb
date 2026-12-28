@@ -53,7 +53,7 @@ module API
           shown = version.rendered&.fetch(index) || { diff: bytes.force_encoding('UTF-8').scrub }
           file.to_h.slice(:old_path, :new_path).merge(shown)
         end
-        { diffs: diffs }
+        { diffs: diffs, commits: version.rendered_commits || [] }
       end
     end
   end
@@ -64,6 +64,17 @@ DiffFile = Struct.new(:old_path, :new_path, :external_diff_offset, :external_dif
 end
 
 Version = Struct.new(:id, :diff_type, :external_diff, :slices, :rendered, :binary) do
+  attr_accessor :stored_ids, :commits_count, :rendered_commits
+
+  def merge_request_diff_commits = stored_ids || []
+
+  def commit_shas(mode:)
+    raise unless mode == :force_metadata
+
+    # A missing metadata join can drop a row even when the association is not empty.
+    merge_request_diff_commits.compact
+  end
+
   def merge_request_id = 17
   def merge_request_diff_files = self
 
@@ -128,11 +139,45 @@ end
 def reject(stream, reason, slices = nil, rendered = nil)
   original = $stderr
   $stderr = StringIO.new
-  export([Version.new(10, 1, stream, slices, rendered)]) { raise 'Unexpected success' }
+  version = Version.new(10, 1, stream, slices, rendered)
+  yield version if block_given?
+  export([version]) { raise 'Unexpected success' }
 rescue SystemExit => error
   raise unless !error.success? && $stderr.string.include?(reason)
 ensure
   $stderr = original
+end
+
+# The cached count is nullable on older versions. Preserve order and full commit data.
+ids = ['f' * 40, 'a' * 40]
+commits = ids.map { |id| { 'id' => id, 'title' => 'Change' } }
+legacy = Version.new(18, 1, Remote.new(''))
+legacy.stored_ids = ids
+legacy.rendered_commits = commits
+empty = Version.new(19, 1, Remote.new(''))
+empty.commits_count = 0
+# The UI display limit must not truncate the exported commit list.
+long = Version.new(20, 1, Remote.new(''))
+long.commits_count = 101
+long.stored_ids = (1..101).map { |id| format('%040x', id) }
+long.rendered_commits = long.stored_ids.map { |id| { 'id' => id } }
+export([legacy, empty, long]) do |rows|
+  raise unless rows.map { |row| row.dig('metadata', 'commits') } == [commits, [], long.rendered_commits]
+end
+
+[[], commits.take(1), commits.reverse, commits + commits, [commits.first, {}]].each do |shown|
+  reject(Remote.new(''), 'Commit IDs differ') do |version|
+    version.stored_ids = ids
+    version.rendered_commits = shown
+  end
+end
+
+[[[ids.first, nil], nil], [ids.take(1), 2], [ids.take(1), 0]].each do |stored, count|
+  reject(Remote.new(''), 'Incomplete commit metadata') do |version|
+    version.stored_ids = stored
+    version.commits_count = count
+    version.rendered_commits = commits.take(1)
+  end
 end
 
 # CE reopens the object to serialize the patches. A stale read or a swap

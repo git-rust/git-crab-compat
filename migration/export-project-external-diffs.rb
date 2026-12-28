@@ -39,7 +39,21 @@ Tempfile.create(['external-diffs', '.ndjson'], directory) do |manifest|
       end
       abort "File slices do not cover external diff #{version.id}" unless expected_offset == bytes.bytesize
 
+      # CE reads commit IDs from SQL but renders commits through Gitaly. A missing
+      # repository can yield an empty list, and a metadata join can omit a row.
+      ids = version.commit_shas(mode: :force_metadata)
+      count = version.merge_request_diff_commits.count
+      unless ids.size == count && (version.commits_count.nil? || version.commits_count == count) &&
+          ids.all? { |id| id.is_a?(String) && !id.empty? }
+        abort "Incomplete commit metadata for external diff #{version.id}"
+      end
+
       detail = JSON.parse(API::Entities::MergeRequestDiffFull.represent(version).to_json)
+      commits = detail['commits']
+      unless commits.is_a?(Array) && commits.map { |commit| commit.is_a?(Hash) && commit['id'] } == ids
+        abort "Commit IDs differ for external diff #{version.id}"
+      end
+
       diffs = detail.fetch('diffs')
       abort "File metadata differs for external diff #{version.id}" unless files.size == diffs.size
 
