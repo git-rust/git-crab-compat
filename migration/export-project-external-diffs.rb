@@ -47,8 +47,18 @@ Tempfile.create(['external-diffs', '.ndjson'], directory) do |manifest|
         unless file.old_path == diff.fetch('old_path') && file.new_path == diff.fetch('new_path')
           abort "File order differs for external diff #{version.id}"
         end
+        # CE reopens the object to render the version. Compare empty changes
+        # and plain ASCII hunks only, where CE preserves each byte.
+        binary = file.binary?
+        unless binary || diff['too_large'] || diff['collapsed']
+          patch = bytes.byteslice(file.external_diff_offset, file.external_diff_size).b
+          plain = patch.empty? || patch.start_with?('@@ ')
+          if plain && patch != diff['diff'] && !patch.match?(/[^\t\r\n\x20-\x7e]/)
+            abort "Patch bytes differ for external diff #{version.id}"
+          end
+        end
         diff.except('diff').merge(offset: file.external_diff_offset, size: file.external_diff_size,
-          binary: file.binary?)
+          binary: binary)
       end
       blob_name = "external-diff-#{version.id}.bin"
       File.open(File.join(directory, blob_name), 'wb', 0o600) { |file| file.write(bytes) }

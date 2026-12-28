@@ -48,23 +48,28 @@ module API
       def self.represent(version)
         # CE reads patch bytes when serializing an external diff.
         version.files.each { |file| raise 'Read before validation' if file.external_diff_offset.nil? }
-        { diffs: version.files.map { |file| file.to_h.slice(:old_path, :new_path) } }
+        diffs = version.files.map.with_index do |file, index|
+          bytes = version.external_diff.string.byteslice(file.external_diff_offset, file.external_diff_size)
+          shown = version.rendered&.fetch(index) || { diff: bytes.force_encoding('UTF-8').scrub }
+          file.to_h.slice(:old_path, :new_path).merge(shown)
+        end
+        { diffs: diffs }
       end
     end
   end
 end
 
-DiffFile = Struct.new(:old_path, :new_path, :external_diff_offset, :external_diff_size) do
-  def binary? = false
+DiffFile = Struct.new(:old_path, :new_path, :external_diff_offset, :external_diff_size, :binary) do
+  def binary? = !!binary
 end
 
-Version = Struct.new(:id, :diff_type, :external_diff, :slices) do
+Version = Struct.new(:id, :diff_type, :external_diff, :slices, :rendered, :binary) do
   def merge_request_id = 17
   def merge_request_diff_files = self
 
   def files
     (slices || [[0, external_diff.size]]).map.with_index do |(offset, size), i|
-      DiffFile.new("old-#{i}", "new-#{i}", offset, size)
+      DiffFile.new("old-#{i}", "new-#{i}", offset, size, binary)
     end
   end
 
@@ -120,15 +125,41 @@ export([Version.new(12, 1, Remote.new('abc'), slices)]) do |rows|
   raise unless files.map { |file| file.fetch('new_path') } == %w[new-0 new-1 new-2 new-3]
 end
 
-def reject(stream, reason, slices = nil)
+def reject(stream, reason, slices = nil, rendered = nil)
   original = $stderr
   $stderr = StringIO.new
-  export([Version.new(10, 1, stream, slices)]) { raise 'Unexpected success' }
+  export([Version.new(10, 1, stream, slices, rendered)]) { raise 'Unexpected success' }
 rescue SystemExit => error
   raise unless !error.success? && $stderr.string.include?(reason)
 ensure
   $stderr = original
 end
+
+# CE reopens the object to serialize the patches. A stale read or a swap
+# can preserve every offset, length and path, including a rename-only file.
+a = "@@ -1 +1 @@\n-x\n+A\t \r\n"
+b = "@@ -1 +1 @@\n-y\n+B\t \r\n"
+n = a.bytesize
+slices = [[0, n], [n, 0], [n, n]]
+render = lambda do |data|
+  slices.map { |offset, size| { diff: data.byteslice(offset, size) } }
+end
+export([Version.new(13, 1, Remote.new(a + b), slices, render.call(a + b))]) do |rows|
+  raise unless rows.first.dig('metadata', 'files').all? { |file| !file.key?('diff') }
+end
+reject(Remote.new(a + b), 'Patch bytes differ', slices, render.call(b + a))
+reject(Remote.new(a + b), 'Patch bytes differ', slices, render.call(a + b.sub('+B', '+C')))
+reject(Remote.new(''), 'Patch bytes differ', nil, [{ diff: 'unexpected' }])
+reject(Remote.new(a), 'Patch bytes differ', nil, [{}])
+reject(Remote.new(''), 'Patch bytes differ', nil, [{ diff: nil }])
+
+# CE can omit or transform the rendered text in these cases.
+export([
+  Version.new(14, 1, Remote.new(a), nil, [{ diff: '', too_large: true }]),
+  Version.new(15, 1, Remote.new(b), nil, [{ diff: '', collapsed: true }]),
+  Version.new(16, 1, Remote.new(a), nil, [{ diff: 'Binary files differ' }], true),
+  Version.new(17, 1, Remote.new(a.b + "\xff".b), nil, [{ diff: 'converted' }])
+]) { |rows| raise unless rows.size == 4 }
 
 missing = Remote.new('')
 def missing.exists? = false
