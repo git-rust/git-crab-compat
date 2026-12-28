@@ -27,8 +27,19 @@ Tempfile.create(['external-diffs', '.ndjson'], directory) do |manifest|
       # CarrierWave can report a size of zero for a missing object.
       abort "Missing external diff #{version.id}" if bytes.nil? || (bytes.empty? && !uploader.file&.exists?)
 
-      detail = JSON.parse(API::Entities::MergeRequestDiffFull.represent(version).to_json)
+      # The API serializer may seek into the object for each patch.
       files = version.merge_request_diff_files.order(:relative_order).to_a
+      expected_offset = 0
+      files.each do |file|
+        size = file.external_diff_size
+        unless expected_offset.eql?(file.external_diff_offset) && size.is_a?(Integer) && size >= 0
+          abort "Invalid file slice for external diff #{version.id}"
+        end
+        expected_offset += size
+      end
+      abort "File slices do not cover external diff #{version.id}" unless expected_offset == bytes.bytesize
+
+      detail = JSON.parse(API::Entities::MergeRequestDiffFull.represent(version).to_json)
       diffs = detail.fetch('diffs')
       abort "File metadata differs for external diff #{version.id}" unless files.size == diffs.size
 
