@@ -45,15 +45,33 @@ end
 module API
   module Entities
     class MergeRequestDiffFull
-      def self.represent(_version) = { diffs: [] }
+      def self.represent(version)
+        # CE reads patch bytes when serializing an external diff.
+        version.files.each { |file| raise 'Read before validation' if file.external_diff_offset.nil? }
+        { diffs: version.files.map { |file| file.to_h.slice(:old_path, :new_path) } }
+      end
     end
   end
 end
 
-Version = Struct.new(:id, :diff_type, :external_diff) do
+DiffFile = Struct.new(:old_path, :new_path, :external_diff_offset, :external_diff_size) do
+  def binary? = false
+end
+
+Version = Struct.new(:id, :diff_type, :external_diff, :slices) do
   def merge_request_id = 17
   def merge_request_diff_files = self
-  def order(_column) = []
+
+  def files
+    (slices || [[0, external_diff.size]]).map.with_index do |(offset, size), i|
+      DiffFile.new("old-#{i}", "new-#{i}", offset, size)
+    end
+  end
+
+  def order(column)
+    raise unless column == :relative_order
+    files
+  end
 end
 
 class Remote < StringIO
@@ -94,10 +112,18 @@ export([Version.new(9, 1, Remote.new(''))]) do |rows|
   raise unless rows.first.fetch('size').zero? && File.zero?(rows.first.fetch('blob'))
 end
 
-def reject(stream, reason)
+# Empty patches use the same offset as the next file, including at EOF.
+slices = [[0, 0], [0, 1], [1, 2], [3, 0]]
+export([Version.new(12, 1, Remote.new('abc'), slices)]) do |rows|
+  files = rows.first.fetch('metadata').fetch('files')
+  raise unless files.map { |file| file.values_at('offset', 'size') } == slices
+  raise unless files.map { |file| file.fetch('new_path') } == %w[new-0 new-1 new-2 new-3]
+end
+
+def reject(stream, reason, slices = nil)
   original = $stderr
   $stderr = StringIO.new
-  export([Version.new(10, 1, stream)]) { raise 'Unexpected success' }
+  export([Version.new(10, 1, stream, slices)]) { raise 'Unexpected success' }
 rescue SystemExit => error
   raise unless !error.success? && $stderr.string.include?(reason)
 ensure
@@ -113,6 +139,17 @@ reject(unavailable, 'Missing external diff')
 short = Remote.new('short')
 def short.size = 10
 reject(short, 'Incomplete external diff')
+
+# The object can agree with its own length but disagree with CE's file rows.
+reject(Remote.new(''), 'File slices do not cover', [[0, 1]])
+reject(Remote.new('ab'), 'File slices do not cover', [[0, 1]])
+reject(Remote.new('ab'), 'Invalid file slice', [[0, 1], [0, 1]])
+reject(Remote.new('ab'), 'Invalid file slice', [[0, 1], [2, 1]])
+reject(Remote.new('ab'), 'Invalid file slice', [[1, 1], [0, 1]])
+reject(Remote.new(''), 'Invalid file slice', [[0, -1], [-1, 1]])
+reject(Remote.new(''), 'Invalid file slice', [[0, nil]])
+reject(Remote.new(''), 'Invalid file slice', [[nil, 0]])
+reject(Remote.new(''), 'Invalid file slice', [[0.0, 0]])
 
 limit = 8 * 1024 * 1024
 export([Version.new(11, 1, Remote.new('x' * limit))]) do |rows|
