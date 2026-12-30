@@ -1,4 +1,4 @@
-"""Offline release pin tests on an isolated local Git repository."""
+"""Offline release pin tests on separate server and companion repositories."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
@@ -34,7 +34,16 @@ class Release(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "fixture")
         self.pin = self.git("rev-parse", "HEAD")
-        self.enterContext(patch.object(build, "ROOT", self.root))
+        self.benchmark = home/"companion/benchmark"
+        self.benchmark.mkdir(parents=True)
+        self.git("-C", self.benchmark.parent, "init", "--template=", "-q")
+        (self.benchmark.parent/"Cargo.lock").write_text("benchmark")
+        (self.benchmark/".gitignore").write_text("/server\n")
+        self.git("-C", self.benchmark.parent, "add", ".")
+        self.git("-C", self.benchmark, "commit", "-qm", "companion")
+        self.companion_pin = self.git("-C", self.benchmark, "rev-parse", "HEAD")
+        (self.benchmark/"server").symlink_to(self.root)
+        self.enterContext(patch.object(build, "ROOT", self.benchmark))
         self.enterContext(patch.object(build, "version", side_effect=lambda env, name: name + " 1.94.0 (local)"))
         self.compile = self.enterContext(patch.object(build, "compile_release", side_effect=self.compiler))
 
@@ -60,9 +69,28 @@ class Release(unittest.TestCase):
         self.assertEqual({p.name for p in self.out.iterdir()}, {"build.log", "receipt.json", "forge-server"})
         self.assertEqual(self.out.stat().st_mode & 0o077, 0)
         self.assertEqual(self.git("status", "--porcelain"), "")
+        pins = ledger.decode((self.out/"receipt.json").read_bytes())
+        self.assertEqual(pins["tree"], self.git("rev-parse", "HEAD^{tree}"))
+        self.assertEqual(pins["lock_sha256"], ledger.digest(b"pinned"))
+
+    def test_missing_server_cannot_select_the_enclosing_companion(self):
+        server = self.benchmark/"server"
+        server.unlink()
+        with self.assertRaises(ValueError):
+            build.inputs(self.companion_pin)
+        server.symlink_to(self.benchmark.parent)
+        with self.assertRaises(ValueError):
+            build.inputs(self.companion_pin)
+        server.unlink()
+        server.mkdir()
+        with self.assertRaises(ValueError):
+            build.inputs(self.companion_pin)
+        (server/".git").mkdir()
+        with self.assertRaises(ValueError):
+            build.inputs(self.companion_pin)
 
     def test_wrong_or_dirty_commit_blocks_before_cargo(self):
-        for bad in (self.pin[:8], "a"*40):
+        for bad in (self.pin[:8], "a"*40, self.companion_pin):
             with self.assertRaises(ValueError):
                 build.create(bad, self.out, 60)
         (self.root/"Cargo.lock").write_text("different")
@@ -95,8 +123,13 @@ class Release(unittest.TestCase):
                 build.verify(self.pin, self.out, ledger.digest(raw))
 
     def test_reject_reuse_indirection_and_checkout_output(self):
-        with self.assertRaises(ValueError):
-            build.create(self.pin, self.root/"output", 60)
+        alias = self.out.parent/"alias"
+        alias.symlink_to(self.benchmark.parent)
+        for parent in (self.root, self.benchmark/"server", self.benchmark, self.benchmark.parent, alias):
+            with self.subTest(parent=parent), self.assertRaises(ValueError):
+                build.create(self.pin, parent/"output", 60)
+            self.assertFalse((parent/"output").exists())
+        self.compile.assert_not_called()
         receipt = self.make()
         with self.assertRaises(ValueError):
             self.make()

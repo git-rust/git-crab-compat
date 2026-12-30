@@ -79,6 +79,7 @@ def validate_run(run, scope, profile):
             and scope["format_version"] == 1 and scope.get("ce_version") == "19.6.2"
             and scope.get("ce_sha") == run["ce_sha"] == CE
             and scope.get("gitcrab_sha") == run["gitcrab_sha"]
+            and ("driver_sha" not in scope or scope["driver_sha"] == run["driver_sha"])
             and scope.get("plan_sha256") == run["plan_sha256"]
             and type(scope.get("approved")) is bool and isinstance(scope.get("blockers"), dict)
             and scope["approved"] == (not scope["blockers"])

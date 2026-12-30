@@ -4,7 +4,16 @@ Run this before measuring either server. The compiler reads Git objects and loca
 
 ## Build and compare
 
-Use Python 3.11 or newer, Git with `--no-lazy-fetch`, the [pinned CE revision](https://github.com/git-rust/git-crab/blob/70f927376ace56df691dcff37d963dc7d5f05890/docs/upstream.md), and a matching [benchmark evaluator](../../../README.md#prepare-and-inspect-the-inventory). A partial clone needs all selected objects available locally. Use a clean GitCrab checkout. Keep private plans outside both checkouts. Set `CE_SRC` and `E8_EXE` to the CE checkout and the trusted local evaluator.
+Use Python 3.11 or newer and Git with `--no-lazy-fetch`. Set `CE_SRC` to the
+[pinned CE checkout](https://github.com/git-rust/git-crab/blob/70f927376ace56df691dcff37d963dc7d5f05890/docs/upstream.md)
+with all selected objects available locally. [Prepare and build the evaluator](../../../README.md#prepare-and-inspect-the-inventory),
+then run the commands below from `benchmark/`. Keep `--out` outside all three source trees.
+
+`scope.lock.json` records the commit of the clean GitCrab checkout linked by
+`./run prepare` as `gitcrab_sha`, the benchmark repository commit as `driver_sha`
+and the pinned GitLab FOSS commit as `ce_sha`. You can pass an archived scope
+without `driver_sha` to `--previous` for a diff. Generate a fresh lock with
+all three commits before taking new measurements.
 
 ```bash
 set -eu
@@ -24,7 +33,7 @@ cat "$out/second/diff.json"
 
 Exit 0 means the scope was approved. Exit 1 means that the compiler wrote a scope with unresolved work. The example accepts this expected result to compare blocked inventories. In a release gate invoke the Python command directly and require exit 0. Exit 2 indicates invalid inputs or missing prerequisites. Use a fresh directory after any interrupted or invalid run.
 
-* `inventory.jsonl` contains one row per `(kind,id)`. The lock binds its exact bytes, compiler and catalog digests, candidate SHA, CE SHA, counts, dispositions and blockers. Blockers can overlap.
+* `inventory.jsonl` contains one row per `(kind,id)`. The lock binds its exact bytes, compiler and catalog digests, counts, dispositions and blockers. Blockers can overlap.
 * The E8 TSV includes dynamically registered cases. The compiler checks the exact pinned digest and all 4,001 contract IDs, including REST parameter and wildcard names. The normalized `matrix_id` is only a secondary lookup. Regenerate and review both the fixtures and the export before changing pins. A prior lock with a different CE pin cannot be used for an in-place comparison.
 * 601 rows carry `e8_assignment`. The remaining 3,400 have no E8 assignment. A registration identifies a client and intended predicate. The executable workload still needs a fixture and specific `scenario_ids`. Keep the 358 page entries and 21 capability gaps separate from the five E8 families.
 * `diff.json` lists added and removed keys, changed definitions under `remapped` and new exclusions of existing keys under `excluded`. Changing an anchor or its metadata can change a definition. None of these counters represents a compatibility percentage.

@@ -59,20 +59,19 @@ def check_ce(checkout):
     return entries["lib/api/api.rb"]
 
 
-def rust_routes(revision, capture):
+def rust_routes(repo, revision, capture):
     """Read the exact F01 candidate even if this worktree is sparse or newer."""
-    ledger.hexadecimal(revision, 40)
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp)
-        cmd = [*ce_sources.git(inventory.ROOT), "archive", "--format=tar", revision, "src"]
+        cmd = [*ce_sources.git(repo), "archive", "--format=tar", revision, "src"]
         with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
             with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
                 for file in archive:
                     if file.isfile() and file.name.endswith((".rs", "/integrations/catalog.json")):
                         archive.extract(file, tree, filter="data")
             proc.stdout.read()
-        if proc.returncode:
-            raise ValueError("unavailable GitCrab revision")
+            if proc.wait():
+                raise ValueError("unavailable GitCrab revision")
         registered, forge, common, _ = routes.route_sets(capture, tree)
         slugs = ledger.decode((tree / "src/v4/integrations/catalog.json").read_bytes())
         return registered, forge, common, slugs
@@ -119,14 +118,18 @@ def reconcile(scope, rows, capture, assignments, mount):
 
 def index(directory, checkout, e8):
     scope = ledger.check_inventory(directory, plan.profile())
+    server, server_sha = inventory.ROOT / "server", scope["gitcrab_sha"]
+    ledger.hexadecimal(server_sha, 40)
+    driver_sha = scope.get("driver_sha", server_sha)
+    ledger.hexadecimal(driver_sha, 40)
     locked = locked_rows(directory, scope)
     base, _ = inventory.catalogs({})
     wanted = {(kind, k) for kind, keys in base.items() if inventory.EXPECTED[kind][1] is not None for k in keys}
     if ledger.digest(e8) != inventory.PLAN:
         raise ValueError("unexpected E8 export")
-    capture = reconcile(scope, locked, (inventory.ROOT / CAPTURE).read_bytes(),
+    capture = reconcile(scope, locked, git_blob(server, server_sha, CAPTURE),
                         inventory.assignments(e8, wanted), check_ce(checkout))
-    registered, forge, common, slugs = rust_routes(scope["gitcrab_sha"], capture)
+    registered, forge, common, slugs = rust_routes(server, server_sha, capture)
     references = catalog.upstream_evidence(checkout, registered)
     aliases = defaultdict(list)
     for form, names in catalog.route_aliases(registered).items():
@@ -134,7 +137,9 @@ def index(directory, checkout, e8):
             if key != form:
                 aliases[key].append(" ".join(form))
     cases = defaultdict(list)
-    matrix = git_blob(inventory.ROOT, scope["gitcrab_sha"], DB_CASES)
+    # Archived F01 locks used one GitCrab revision for both trees.
+    matrix = (git_blob(inventory.ROOT.parent, driver_sha, "benchmark/" + DB_CASES)
+              if "driver_sha" in scope else git_blob(server, server_sha, DB_CASES))
     for case, route in ledger.decode(matrix).items():
         if tuple(route.split(" ", 1)) not in registered:
             raise ValueError("unknown DB Swap route")
@@ -197,12 +202,15 @@ def summary(scope, rows, digest, mapped, result=None):
         covered = assigned & matched
         phases[leg] = {"unassigned": sorted(ids - assigned), "slice_matches": sorted(covered),
                        "uncovered": sorted(ids - covered)}
-    return dict(ce_sha=scope["ce_sha"], gitcrab_sha=scope["gitcrab_sha"], plan_sha256=scope["plan_sha256"],
-                scope_approved=scope["approved"], capture_sha256=CAPTURE_SHA, db_cases_sha256=digest,
-                routes=len(rows), examples=sum(bool(r["ce_examples"]) for r in rows),
-                registrations=Counter(r["rust"] for r in rows), e8_routes=sum(bool(r["e8"]) for r in rows),
-                db_swap_routes=sum(bool(r["db_swap"]) for r in rows), phases=phases,
-                branch_diagnostic=result, behavioral_passes=0)
+    report = dict(ce_sha=scope["ce_sha"], gitcrab_sha=scope["gitcrab_sha"], plan_sha256=scope["plan_sha256"],
+                  scope_approved=scope["approved"], capture_sha256=CAPTURE_SHA, db_cases_sha256=digest,
+                  routes=len(rows), examples=sum(bool(r["ce_examples"]) for r in rows),
+                  registrations=Counter(r["rust"] for r in rows), e8_routes=sum(bool(r["e8"]) for r in rows),
+                  db_swap_routes=sum(bool(r["db_swap"]) for r in rows), phases=phases,
+                  branch_diagnostic=result, behavioral_passes=0)
+    if "driver_sha" in scope:
+        report["driver_sha"] = scope["driver_sha"]
+    return report
 
 
 def main():
@@ -214,7 +222,7 @@ def main():
         parser.add_argument("--" + name)
     args = parser.parse_args()
     if any(args.out.resolve().is_relative_to(root.resolve()) for root in
-           (args.scope, args.ce_source, inventory.ROOT, args.bundle) if root):
+           (args.scope, args.ce_source, inventory.ROOT.parent, inventory.ROOT / "server", args.bundle) if root):
         parser.error("output must be outside source and input directories")
     evidence = (args.bundle, args.receipt, args.reference_origin, args.candidate_origin, args.commit)
     if any(v is not None for v in evidence) and not all(evidence):

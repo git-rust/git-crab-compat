@@ -19,8 +19,12 @@ FILES = {"receipt.json", "build.log", "forge-server"}
 
 
 def git(env, *args):
-    return subprocess.run(["git", "--no-replace-objects", "-C", ROOT, "-c", "core.hooksPath=/dev/null",
-                           "-c", "core.fsmonitor=false", *args], env=env, check=True, timeout=60,
+    server = ROOT / "server"
+    ledger.require(server.is_symlink() and server.resolve() != ROOT.parent and (server/".git").exists(),
+                   "missing server checkout")
+    return subprocess.run(["git", "--no-replace-objects", "-C", server, "--git-dir=.git",
+                           "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args],
+                          env=env, check=True, timeout=60,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
 
 
@@ -71,7 +75,8 @@ def manifest(out, pins, compilers):
 
 
 def private(out):
-    ledger.require(out.resolve() == out and not out.is_relative_to(ROOT)
+    ledger.require(out.resolve() == out and not out.is_relative_to(ROOT.parent)
+                   and not out.is_relative_to((ROOT / "server").resolve())
                    and out.parent.stat().st_uid == os.getuid() and not out.parent.stat().st_mode & 0o022,
                    "private build directory required")
 
