@@ -114,19 +114,26 @@ class Observation
     [git, stores, "#{root}/registry/gitlab-registry.crt"]
   end
 
-  def forge
+  def forge(restartable)
     @stage = :processes
     root = '/lab/forge'
     uid = 65534
     process('1', uid)
-    raise unless read('/proc/1/cmdline').split("\0").first == '/inputs/forge-server'
+    server = '1'
+    if restartable
+      server = read("#{root}/server.pid").strip
+      raise if server == '1'
+      process(server, uid)
+      raise unless read("/proc/#{server}/status").lines.any? { |line| line.split == %w[PPid: 1] }
+    end
+    raise unless read("/proc/#{server}/cmdline").split("\0").first == '/inputs/forge-server'
     %w[postgres registry].each do |name|
       pid = read("#{root}/#{name}.pid").strip
       process(pid, uid)
       raise unless realpath("/proc/#{pid}/exe") == realpath("/opt/gitlab/embedded/bin/#{name}")
     end
     @stage = :mail
-    env = read('/proc/1/environ').split("\0")
+    env = read("/proc/#{server}/environ").split("\0")
     raise unless env.include?('FORGE_SENDMAIL=/bin/false')
     @stage = :storage
     dev = mount('/lab')
@@ -141,13 +148,13 @@ class Observation
 
   def observe(side)
     @stage = :inputs
-    raise unless %w[ce forge].include?(side)
+    raise unless %w[ce forge forge-restartable].include?(side)
     @stage = :limits
     cpu = read('/sys/fs/cgroup/cpu.max').split
     memory = read('/sys/fs/cgroup/memory.max').strip
     raise unless cpu == %w[300000 100000] && memory == '12884901888'
     ns = network(side == 'ce' ? 8080 : 18450)
-    uid, stores, path = side == 'ce' ? ce : forge
+    uid, stores, path = side == 'ce' ? ce : forge(side == 'forge-restartable')
     @stage = :key
     certificate = OpenSSL::X509::Certificate.new(read(path))
     { uid: uid, netns: ns, cpu_max: cpu.first.to_i, memory_bytes: memory.to_i,

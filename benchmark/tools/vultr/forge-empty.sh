@@ -4,6 +4,7 @@ umask 077
 
 forge_empty() {
     local inputs=$1 lab=$2 dir=$2/forge binary=$1/forge-server digest
+    [[ $# == 2 || ( $# == 3 && $3 == --restartable ) ]] || return 1
     [[ $(id -u) == 65534 && $(id -g) == 65534 ]] || return 1
     [[ -d $lab && -O $lab && ! -L $lab && -x $binary && -f $binary && ! -L $binary ]] || return 1
     [[ ${APPROVED_BINARY_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || return 1
@@ -35,10 +36,23 @@ forge_empty() {
     export FORGE_WEBHOOK_LOCAL_ORIGINS=http://127.0.0.1:18770
     DATABASE_URL="postgres://bench:$(<"$dir/password")@127.0.0.1:18452/postgres?sslmode=disable"
     export DATABASE_URL
+    if [[ $# == 3 ]]; then
+        local child restart=0 status=0
+        trap 'restart=1' USR1
+        "$binary" serve > "$dir/first.log" 2>&1 &
+        child=$!
+        echo "$child" > "$dir/server.pid"
+        wait "$child" || :
+        trap - USR1
+        [[ $restart == 1 ]] || return 1
+        kill -TERM "$child"
+        wait "$child" || status=$?
+        [[ $status == 0 || $status == 143 ]] || return 1
+    fi
     exec "$binary" serve > "$dir/server.log" 2>&1
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     export PATH=/opt/gitlab/embedded/bin:/usr/bin:/bin
-    forge_empty /inputs /lab
+    forge_empty /inputs /lab "$@"
 fi

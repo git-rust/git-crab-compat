@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 IMAGE = "gitlab/gitlab-ce:19.6.2-ce.0@sha256:926ff73d53698c1e3724e65a8be5cc980bd18104f87db6d8d461c6f7a84d7bba"
 IMAGE_ID = "sha256:f0e3d703314267518b87f9b46d8065c51e4023d7769f255c1471d16a15922831"
 RUBY = "/opt/gitlab/embedded/bin/ruby"
+_RESTARTS = {}
 REGISTRY = """
 path = "/var/opt/gitlab/gitlab-rails/shared/registry"
 config = YAML.safe_load_file("/var/opt/gitlab/registry/config.yml")
@@ -33,14 +34,14 @@ end
 """
 
 
-def docker(*args, timeout=30, probe=False):
+def docker(*args, timeout=30, probe=False, failure_codes=()):
     observer = "/inputs/observe.rb" in args
     try:
         proc = subprocess.run(
             ["docker", "--host", "unix:///var/run/docker.sock", *args],
             env={"PATH": os.environ["PATH"], "LC_ALL": "C"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE if observer else subprocess.DEVNULL, timeout=timeout,
+            stderr=subprocess.PIPE if observer or failure_codes else subprocess.DEVNULL, timeout=timeout,
         )
     except InterruptedError:
         raise
@@ -52,6 +53,9 @@ def docker(*args, timeout=30, probe=False):
             if re.fullmatch(rb"observe_(network|limits|processes|storage|mail|key|callback|inputs)", code):
                 raise RuntimeError(code.decode())
             raise RuntimeError("observation_failed")
+        for code in failure_codes:
+            if proc.stderr == code.encode() + b"\n":
+                raise RuntimeError(code)
         if probe:
             return None
         raise RuntimeError("docker_" + args[0])
@@ -117,8 +121,12 @@ def cleanup(label, cid):
 
 
 @contextmanager
-def container(side: str, inputs: Path):
+def container(side: str, inputs: Path, *, restartable=False):
     options = arguments(side)
+    if type(restartable) is not bool or (restartable and side != "forge"):
+        raise RuntimeError("invalid_restart")
+    if restartable:
+        options.append("--restartable")
     label = "gitcrab.preflight=" + secrets.token_hex(16)
     cid = None
     try:
@@ -132,8 +140,11 @@ def container(side: str, inputs: Path):
         if owned(label) != cid:
             raise RuntimeError("container_owner")
         docker("start", cid, timeout=90)
+        if side == "ce" or restartable:
+            _RESTARTS[cid] = (side, label)
         yield cid
     finally:
+        _RESTARTS.pop(cid, None)
         try:
             cleanup(label, cid)
         except InterruptedError:
@@ -155,16 +166,24 @@ def wait_ready(cid, url, expected, seconds, marker=False):
     raise RuntimeError("readiness_timeout")
 
 
-def observe(side: str, cid: str) -> dict:
+def observe(side: str, cid: str, *, restartable=False) -> dict:
     if side not in ("ce", "forge") or not re.fullmatch("[0-9a-f]{64}", cid):
         raise RuntimeError("invalid_observation")
+    if type(restartable) is not bool or (restartable and side != "forge"):
+        raise RuntimeError("invalid_restart")
+    return _observe(side, cid, restartable, start_callback=True)
+
+
+def _observe(side, cid, restartable, *, start_callback):
     port = 8080 if side == "ce" else 18450
     wait_ready(cid, f"http://127.0.0.1:{port}/-/readiness", "200", 1200, marker=side == "ce")
     if side == "ce":
         docker("exec", cid, RUBY, "-ryaml", "-e", REGISTRY)
-    docker("exec", "-d", cid, RUBY, "-rsocket", "-e", CALLBACK)
+    if start_callback:
+        docker("exec", "-d", cid, RUBY, "-rsocket", "-e", CALLBACK)
     wait_ready(cid, "http://127.0.0.1:18770/", "204", 30)
-    raw = docker("exec", cid, RUBY, "/inputs/observe.rb", side, timeout=90)
+    mode = "forge-restartable" if restartable else side
+    raw = docker("exec", cid, RUBY, "/inputs/observe.rb", mode, timeout=90)
     try:
         result = json.loads(raw)
     except json.JSONDecodeError:
@@ -172,3 +191,38 @@ def observe(side: str, cid: str) -> dict:
     if not isinstance(result, dict):
         raise RuntimeError("observation_json")
     return result
+
+
+def _pid(cid, path):
+    pid = docker("exec", cid, "cat", path)
+    if not re.fullmatch("[1-9][0-9]*", pid) or pid == "1":
+        raise RuntimeError("invalid_pid")
+    return pid
+
+
+def restart(side: str, cid: str) -> dict:
+    if not isinstance(cid, str) or cid not in _RESTARTS or _RESTARTS[cid][0] != side:
+        raise RuntimeError("invalid_restart")
+    _, label = _RESTARTS.pop(cid)
+    started = docker("inspect", "-f", "{{.State.StartedAt}}", cid)
+    if not started or owned(label) != cid:
+        raise RuntimeError("container_owner")
+    path = "/lab/forge/server.pid" if side == "forge" else "/opt/gitlab/service/puma/supervise/pid"
+    before = _pid(cid, path)
+    if side == "forge":
+        if docker("exec", cid, "readlink", "/proc/1/exe") not in ("/bin/bash", "/usr/bin/bash"):
+            raise RuntimeError("invalid_restart")
+        docker("kill", "--signal=USR1", cid)
+        deadline = time.monotonic() + 60
+        while docker("exec", cid, "readlink", "/proc/1/exe") != "/inputs/forge-server":
+            if time.monotonic() >= deadline:
+                raise RuntimeError("restart_timeout")
+            time.sleep(1)
+    else:
+        docker("exec", cid, "/opt/gitlab/bin/gitlab-ctl", "restart", "puma", timeout=180)
+    facts = _observe(side, cid, False, start_callback=False)
+    if side == "ce" and _pid(cid, path) == before:
+        raise RuntimeError("unchanged_pid")
+    if docker("inspect", "-f", "{{.State.StartedAt}}", cid) != started:
+        raise RuntimeError("container_restarted")
+    return facts

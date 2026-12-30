@@ -34,6 +34,10 @@ class Runtime(unittest.TestCase):
         self.create_error = self.start_error = self.remove_error = False
         self.image_id = runtime.IMAGE_ID
         self.observation = '{"ready":true}'
+        self.started = "2026-01-01T00:00:00Z"
+        self.puma = "37"
+        self.entry = "/usr/bin/bash"
+        self.restart_result = "ok"
         self.enterContext(patch.object(runtime.subprocess, "run", side_effect=self.docker))
 
     def docker(self, argv, **kwargs):
@@ -68,15 +72,29 @@ class Runtime(unittest.TestCase):
             result = CID
         elif args[0] == "start" and self.start_error:
             return subprocess.CompletedProcess(argv, 1, b"private")
+        elif args == ["kill", "--signal=USR1", CID] or args == ["exec", CID, "/opt/gitlab/bin/gitlab-ctl", "restart", "puma"]:
+            if self.restart_result == "failed":
+                return subprocess.CompletedProcess(argv, 1, b"private")
+            if self.restart_result != "unchanged":
+                self.puma = "53"
+                self.entry = "/inputs/forge-server"
+            if self.restart_result == "recreated":
+                self.started += "-recreated"
         elif args[0] == "exec":
             if "curl" in args:
                 result = "204" if "18770" in args[-1] else "200"
+            elif args[2:] == ["cat", "/opt/gitlab/service/puma/supervise/pid"]:
+                result = self.puma
+            elif args[2:] == ["cat", "/lab/forge/server.pid"]:
+                result = "32"
+            elif args[2:] == ["readlink", "/proc/1/exe"]:
+                result = self.entry
             elif "/inputs/observe.rb" in args:
                 if isinstance(self.observation, bytes):
                     return subprocess.CompletedProcess(argv, 2, b"private", self.observation)
                 result = self.observation
         elif args[0] == "inspect":
-            result = "true"
+            result = self.started if "{{.State.StartedAt}}" in args else "true"
         return subprocess.CompletedProcess(argv, 0, (result + "\n").encode() if result else b"")
 
     def test_prepare_and_both_lifecycles(self):
@@ -125,6 +143,61 @@ class Runtime(unittest.TestCase):
         self.assertEqual(sum("-d" in call for call in self.calls if call[0] == "exec"), 2)
         for port in (8080, 18450):
             self.assertTrue(any(f"http://127.0.0.1:{port}/-/readiness" in call for call in self.calls))
+
+    def test_restart_reuses_container_and_callback(self):
+        inputs = runtime.prepare(self.lab)
+        for side in ("ce", "forge"):
+            self.calls.clear()
+            self.entry = "/usr/bin/bash"
+            with runtime.container(side, inputs, restartable=side == "forge") as cid:
+                before = runtime.observe(side, cid, restartable=side == "forge")
+                if side == "forge":
+                    self.assertIn("--restartable", self.calls[0])
+                    self.assertEqual(self.calls[-1][-1], "forge-restartable")
+                self.assertEqual(runtime.restart(side, cid), before)
+                self.assertEqual(sum("-d" in call for call in self.calls), 1)
+                self.assertEqual(sum("/-/readiness" in call[-1] for call in self.calls), 2)
+                self.assertEqual(sum(call[0] == "start" for call in self.calls), 1)
+                self.assertFalse(any(call[0] in ("stop", "restart", "rm") for call in self.calls))
+                self.assertIn(["exec", cid, runtime.RUBY, "/inputs/observe.rb", side], self.calls)
+                with self.assertRaises(RuntimeError):
+                    runtime.restart(side, cid)
+
+    def test_restart_rejects_wrong_side_or_unowned_container(self):
+        inputs = runtime.prepare(self.lab)
+        for side, cid in (("ce", CID), ("forge", OTHER), ("invalid", CID), ("ce", "-d")):
+            with self.assertRaises(RuntimeError):
+                runtime.restart(side, cid)
+        with self.assertRaises(RuntimeError), runtime.container("ce", inputs, restartable=True):
+            self.fail("unexpected launch")
+        for side, option in (("ce", True), ("forge", "true")):
+            with self.assertRaises(RuntimeError):
+                runtime.observe(side, CID, restartable=option)
+        with runtime.container("forge", inputs, restartable=True) as cid:
+            self.entry = "/inputs/forge-server"
+            with self.assertRaises(RuntimeError):
+                runtime.restart("forge", cid)
+        with runtime.container("forge", inputs) as cid, self.assertRaises(RuntimeError):
+            runtime.restart("forge", cid)
+        with runtime.container("forge", inputs, restartable=True) as cid:
+            with self.assertRaises(RuntimeError):
+                runtime.restart("ce", cid)
+            self.owned = ""
+            with self.assertRaises(RuntimeError):
+                runtime.restart("forge", cid)
+        self.assertFalse(any(call[0] == "kill" or "restart" in call for call in self.calls))
+
+    def test_restart_requires_new_application_and_same_container(self):
+        inputs = runtime.prepare(self.lab)
+        for side in ("ce", "forge"):
+            for result in ("failed", "unchanged", "recreated"):
+                self.restart_result = result
+                self.entry = "/usr/bin/bash"
+                with self.subTest(side=side, result=result), runtime.container(side, inputs, restartable=side == "forge") as cid:
+                    runtime.observe(side, cid, restartable=side == "forge")
+                    with patch.object(runtime.time, "sleep"), patch.object(runtime.time, "monotonic",
+                            side_effect=range(0, 100000, 10)), self.assertRaises(RuntimeError):
+                        runtime.restart(side, cid)
 
     def test_containerd_returns_pinned_manifest_id(self):
         self.image_id = runtime.IMAGE.split("@")[1]
@@ -206,6 +279,16 @@ class Runtime(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "readiness"):
                 runtime.observe("ce", CID)
         self.assertFalse(any("-d" in call for call in self.calls))
+
+    def test_fixture_failure_accepts_only_exact_codes(self):
+        for stderr, expected in ((b"fail-accounts\n", "fail-accounts"), (b"fail-accounts private\n", "docker_exec"),
+                                 (b"private\nfail-accounts\n", "docker_exec"), (b"fail-unknown\n", "docker_exec")):
+            response = subprocess.CompletedProcess([], 1, b"private body", stderr)
+            with self.subTest(stderr=stderr), patch.object(runtime.subprocess, "run", return_value=response) as run:
+                with self.assertRaisesRegex(RuntimeError, "^" + expected + "$"):
+                    runtime.docker("exec", CID, runtime.RUBY, "/inputs/project_fixture.rb", "ce", "seed",
+                                   failure_codes=("fail-accounts",))
+                self.assertEqual(run.call_args.kwargs["stderr"], subprocess.PIPE)
 
     def test_observer_failure_discloses_only_known_codes(self):
         for message, code in ((b"observe_mail\n", "observe_mail"),

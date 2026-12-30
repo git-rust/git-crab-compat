@@ -78,11 +78,11 @@ echo ready > "$HOME/launched"
 """)
         self.digest = hashlib.sha256(self.server.read_bytes()).hexdigest()
 
-    def invoke(self, **changes):
+    def invoke(self, *options, **changes):
         env = dict(PATH=str(self.bin), IDENTITY="65534", APPROVED_BINARY_SHA256=self.digest)
         return subprocess.run(
-            ["/bin/bash", "-ec", 'source "$1"; export START_PID=$$; forge_empty "$2" "$3"',
-             "fixture", HERE/"forge-empty.sh", self.inputs, self.lab],
+            ["/bin/bash", "-ec", 'source "$1"; shift; export START_PID=$$; forge_empty "$@"',
+             "fixture", HERE/"forge-empty.sh", self.inputs, self.lab, *options],
             env=env | changes, capture_output=True, text=True, timeout=5,
         )
 
@@ -101,6 +101,33 @@ echo ready > "$HOME/launched"
         self.assertIn(f"rootdirectory: {self.forge}/registry/blobs", config)
         for name in ("password", "registry/issuer.key"):
             self.assertEqual((self.forge/name).stat().st_mode & 0o077, 0)
+
+    def test_restart_executes_the_same_server_without_reinitializing(self):
+        self.executable(self.server, """
+[[ $* == serve && $DATABASE_URL == *synthetic-password* ]] || exit 1
+echo "$$" >> "$HOME/launches"
+if [[ $$ != "$START_PID" ]]; then
+    [[ $PPID == "$START_PID" ]] || exit 1
+    echo persisted > "$HOME/forge/repos/example"
+    trap 'echo stopped > "$HOME/stopped"; exit 0' TERM
+    sleep 0.1
+    kill -USR1 "$PPID"
+    for i in {1..15}; do sleep 0.1; done
+    exit 1
+fi
+[[ -s $HOME/stopped && -s $HOME/forge/repos/example ]] || exit 1
+""")
+        result = self.invoke("--restartable", APPROVED_BINARY_SHA256=hashlib.sha256(self.server.read_bytes()).hexdigest())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, second = (self.lab/"launches").read_text().splitlines()
+        self.assertNotEqual(first, second)
+        self.assertEqual((self.forge/"server.pid").read_text().strip(), first)
+
+    def test_restart_mode_requires_an_explicit_signal(self):
+        self.assertNotEqual(self.invoke("--unknown").returncode, 0)
+        self.assertFalse(self.forge.exists())
+        self.assertNotEqual(self.invoke("--restartable").returncode, 0)
+        self.assertFalse((self.lab/"launched").exists())
 
     def test_wrong_digest_or_user_blocks_before_initialization(self):
         for changes in ({"APPROVED_BINARY_SHA256": "0"*64}, {"APPROVED_BINARY_SHA256": ""}, {"IDENTITY": "0"}):
