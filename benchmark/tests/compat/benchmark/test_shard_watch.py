@@ -1,5 +1,6 @@
 """Bounded private handoff from a frozen schedule to real shard files."""
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -132,6 +133,39 @@ class DeliveryWatch(unittest.TestCase):
         (self.out / "status.json").write_bytes(ledger.encode(status))
         with self.assertRaisesRegex(ValueError, "different observation"):
             self.verify()
+
+    def test_missing_retry_cannot_inherit_the_first_attempt_success(self):
+        point = dict(leg="A", step="reload", side="candidate")
+        first, retry = [row for row in self.batches["rest"]["batch"]["records"]
+                        if point.items() <= row["event"].items()]
+        self.assertEqual((first["event"]["attempt"], retry["event"]["attempt"]), (1, 2))
+        self.assertEqual(first["event"]["state"], "observed")
+        self.assertEqual(first["observation"], {"status": 200})
+        retry["event"]["state"] = "missing"
+        retry["observation"] = {"reason": "no response"}
+        status = self.run_watch()
+        pin = shards.digest(status)
+
+        def snapshot():
+            return {p: p.read_bytes() for p in self.out.rglob("*") if p.is_file()}
+
+        original = snapshot()
+        self.assertEqual(self.verify(pin), status)
+        run, scope, profile, rows = ledger.verify(self.out / "ledger", status["receipt"])
+        index = rows.index((retry["event"], retry["observation"]))
+        rows[index] = (dict(retry["event"], state=first["event"]["state"]), first["observation"])
+        copy = shutil.copytree(self.out, self.root / "substituted", ignore=shutil.ignore_patterns("ledger"))
+        receipt = ledger.seal(copy / "ledger", run, scope, profile, rows)
+        self.assertEqual(ledger.verify(copy / "ledger", receipt)[3], rows)
+        with self.assertRaises(ValueError):
+            ledger.verify(copy / "ledger", status["receipt"])
+
+        changed = dict(status, receipt=receipt)
+        (copy / "status.json").write_bytes(ledger.encode(changed))
+        with self.assertRaisesRegex(ValueError, "different observation"):
+            watch.verify(copy, *self.args, parallel=3, trusted=self.trusted, status_sha256=shards.digest(changed))
+        self.assertEqual(self.verify(pin), status)
+        self.assertEqual(snapshot(), original)
 
     def test_missing_or_changed_primary_artifact(self):
         self.run_watch()
