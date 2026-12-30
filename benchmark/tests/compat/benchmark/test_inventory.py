@@ -401,11 +401,11 @@ head # do
 
     def test_repo_inventory_types_and_representative_owners(self):
         base, web = inv.catalogs({})
-        self.assertEqual(len(web), 145)
+        self.assertEqual(len(web), 149)
         self.assertEqual(len(base["page_entry"]), 358)
         self.assertEqual(len(base["gap"]), 21)
         self.assertEqual(
-            sum(len(rows) for k, rows in base.items() if k not in ("gap", "page_entry")), 4001
+            sum(len(rows) for k, rows in base.items() if k not in ("gap", "page_entry")), 4005
         )
         for key, owner in [
             ("GET /projects/:id/remote_mirrors", "W03"),

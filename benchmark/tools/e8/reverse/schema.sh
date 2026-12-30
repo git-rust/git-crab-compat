@@ -2,14 +2,14 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399) ;;
         *)
             if [[ $version =~ ^[0-9]+$ ]]; then
                 echo "Unsupported SQLx migration $version" >&2
             else
                 echo 'No valid SQLx migration version found.' >&2
             fi
-            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387 or 395.' >&2
+            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395 or 399.' >&2
             return 1 ;;
     esac
 }
@@ -36,6 +36,7 @@ check_candidate_schema() {
         case "$version:$tree" in
             387:ac2d6c7823aaf7635c90c0a35fd047b5ffbeafc2) ;;
             395:a3f1e6bbc79dba8e37b0745b9ad778d13217ea35) ;;
+            399:2f00e67e3423e67d8c10a8269d0050c4f15f7163) ;;
             *) echo "Unexpected SQLx $version migration tree" >&2; return 1 ;;
         esac
     fi
@@ -118,6 +119,10 @@ check_schema() {
                    UNION ALL SELECT 1 FROM public.ci_jobs WHERE resource_group_id IS NOT NULL'
             [318]='SELECT last_edited_by FROM public.wiki_notes'
             [320]='SELECT starred_since FROM public.project_stars'
+            [396]='SELECT FROM public.project_avatars'
+            [397]='SELECT FROM public.review_work_items'
+            [398]='SELECT created_at FROM public.project_group_links'
+            [399]='SELECT FROM public.wiki_activity'
         )
         local i query='SELECT true'
         for i in "${!unmapped[@]}"; do
@@ -148,7 +153,7 @@ SQL
     if (( version > 320 )); then
         check_early_state "$version" || return 1
         check_late_state || return 1
-        if [[ $version == 395 ]]; then
+        if [[ $version == 395 || $version == 399 ]]; then
             check_current_state || return 1
         fi
     fi
@@ -169,12 +174,13 @@ check_sqlx_history() {
         echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     fi
-    if [[ $version == 387 || $version == 395 ]]; then
+    if [[ $version == 387 || $version == 395 || $version == 399 ]]; then
         local digest
         digest=$(sha256sum <<<"$expected") || return 1
         case "$version:${digest%% *}" in
             387:691dbc21ebea6e404b96a982adfdac44072db8c7fc2c9b3b2f79e9f25e5419e1) ;;
             395:d2c643c5049b1d94ddfe8277c70128fbd1a8581538ebe27a176d7f8133909996) ;;
+            399:f7c67ce52e931e20be50aabb83c5bfb151e4f82c333917a31659651387723ef3) ;;
             *) echo "Unexpected SQLx $version checksums" >&2; return 1 ;;
         esac
     fi

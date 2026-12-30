@@ -49,9 +49,9 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395):
+        for end in (387, 395, 399):
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396):
+        for end in (386, 388, 394, 396, 397, 398, 400):
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
         for text, expected in ((help_text, True), (b"--preflight\n", False),

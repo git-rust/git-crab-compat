@@ -121,9 +121,9 @@ PY
 DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
-[[ $current_version == 395 ]]
+[[ $current_version == 399 ]]
 current_count=$(check_sqlx_history migrations "$current_version")
-[[ $current_count == 343 ]]
+[[ $current_count == 347 ]]
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
 grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
 (
@@ -259,7 +259,7 @@ echo 'Verified dump recovery for projects, requests, repository health, daily fe
 # Only the disposable ledger is changed to simulate earlier or invalid histories.
 # Migration 393 is absent. A failed row above the previous endpoint must
 # invalidate that prefix even when its last successful migration is correct.
-for previous in 394 {392..383}; do
+for previous in {398..394} {392..383}; do
     source_sql -c "UPDATE _sqlx_migrations SET success=false WHERE version=$current_version"
     if check_sqlx_history migrations "$previous" 2>"$root/error"; then exit 1; fi
     grep -q 'history does not match' "$root/error"
@@ -272,7 +272,7 @@ for previous in 394 {392..383}; do
     current_version=$previous
     current_count=$((current_count - 1))
     [[ $(check_sqlx_history migrations "$current_version") == "$current_count" ]]
-    if [[ $current_version == 387 ]]; then continue; fi
+    if [[ $current_version == 387 || $current_version == 395 ]]; then continue; fi
     if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $current_version" "$root/error"
 done
@@ -289,7 +289,7 @@ if check_sqlx_history "$root/missing363" 383 2>"$root/error"; then
     exit 1
 fi
 grep -Fxq 'Expected SQLx migration 363, found 364.' "$root/error"
-echo 'Verified 343 SQLx rows through 0395, prefixes down to 0383, and rejection of invalid histories.'
+echo 'Verified 347 SQLx rows through 0399, prefixes down to 0383, and rejection of invalid histories.'
 reject_snapshot() {
     if check_schema migrations "$version" "${git_id:-}" "${wiki_head:-}" 2>"$root/error"; then
         echo "Accepted $version with $1" >&2

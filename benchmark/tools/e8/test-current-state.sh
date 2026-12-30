@@ -9,13 +9,13 @@ INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,
 SELECT id,'probe','test',0,ARRAY['echo fixture'],'{}','{}','success',now() FROM ci_pipelines;
 UPDATE accounts SET updated_at=created_at+interval '1 microsecond' WHERE username='reader';
 SQL
-[[ $(check_schema migrations 395 "$git_id" "$wiki_head") == 343 ]]
+[[ $(check_schema migrations 399 "$git_id" "$wiki_head") == 347 ]]
 source_inventory >"$root/current.counts"
 source_sql -d template1 -c 'CREATE DATABASE current_copy TEMPLATE template0'
 pg_dump --no-owner --no-acl -d current_state | source_sql -d current_copy >/dev/null
 export PGDATABASE=current_copy
 source_inventory | cmp - "$root/current.counts"
-[[ $(check_schema migrations 395 "$git_id" "$wiki_head") == 343 ]]
+[[ $(check_schema migrations 399 "$git_id" "$wiki_head") == 347 ]]
 [[ $(source_sql -c "SELECT updated_at=created_at+interval '1 microsecond' FROM accounts WHERE username='reader'") == t ]]
 source_sql -f tools/e8/reverse-ci.sql |
     jq -e '.unsupported==false and .pipelines==1 and .jobs==1 and .history[0].builds[0].name=="probe"' >/dev/null
@@ -23,8 +23,8 @@ source_sql -f tools/e8/reverse-ci.sql |
 deny_current() {
     local expected=$1 change=$2 restore=$3
     source_sql -c "$change"
-    if check_schema migrations 395 "$git_id" "$wiki_head" 2>"$root/error"; then
-        echo "Accepted 395 with $change" >&2
+    if check_schema migrations 399 "$git_id" "$wiki_head" 2>"$root/error"; then
+        echo "Accepted 399 with $change" >&2
         exit 1
     fi
     grep -Fq "$expected" "$root/error" || { cat "$root/error" >&2; exit 1; }
@@ -68,12 +68,24 @@ deny_current '394 CI job services' "UPDATE ci_jobs SET services='[{\"name\":\"po
     "UPDATE ci_jobs SET services='[]'"
 deny_current '395 CI job retry_remaining' 'UPDATE ci_jobs SET retry_remaining=1' 'UPDATE ci_jobs SET retry_remaining=0'
 
-for table in membership_requests project_repository_health; do
+deny_current 'additional project data' \
+    "INSERT INTO project_avatars VALUES ('$git_id','image/png','x')" 'DELETE FROM project_avatars'
+deny_current 'additional project data' \
+    'INSERT INTO review_work_items(review_id,issue_id) SELECT r.id,i.id FROM reviews r JOIN issues i USING(project_id)' \
+    'DELETE FROM review_work_items'
+deny_current 'additional project data' \
+    "INSERT INTO project_group_links(project_id,group_id,group_access) SELECT '$git_id',id,20 FROM namespaces LIMIT 1" \
+    'DELETE FROM project_group_links'
+deny_current 'additional project data' \
+    "INSERT INTO wiki_activity(seq,slug,actor,action) SELECT seq,slug,'tester','created' FROM wiki_edits" \
+    'DELETE FROM wiki_activity'
+
+for table in membership_requests project_repository_health project_avatars review_work_items wiki_activity; do
     deny_current "$table" "ALTER TABLE $table RENAME TO absent" "ALTER TABLE absent RENAME TO $table"
 done
 for field in projects.remove_source_branch_after_merge namespaces.request_access_enabled projects.request_access_enabled \
         accounts.updated_at projects.skip_branch_pipelines_for_mrs projects.group_runners_enabled \
-        ci_jobs.services ci_jobs.retry_remaining; do
+        ci_jobs.services ci_jobs.retry_remaining project_group_links.created_at; do
     table=${field%.*}
     column=${field#*.}
     deny_current "$column" "ALTER TABLE $table RENAME COLUMN $column TO absent" \
@@ -83,9 +95,9 @@ deny_current 'history does not match' 'UPDATE _sqlx_migrations SET success=false
     'UPDATE _sqlx_migrations SET success=true WHERE version=388'
 deny_current 'history does not match' 'UPDATE _sqlx_migrations SET version=393 WHERE version=394' \
     'UPDATE _sqlx_migrations SET version=394 WHERE version=393'
-[[ $(check_schema migrations 395 "$git_id" "$wiki_head") == 343 ]]
+[[ $(check_schema migrations 399 "$git_id" "$wiki_head") == 347 ]]
 source_sql -c "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
-    VALUES(396,'future',true,sha384('future'::bytea),0)"
-if check_schema migrations 396 "$git_id" "$wiki_head" 2>"$root/error"; then exit 1; fi
-grep -Fxq 'Unsupported SQLx migration 396' "$root/error"
-echo 'Verified the restored 395 fixture and rejected unsupported state, missing schema and invalid histories.'
+    VALUES(400,'future',true,sha384('future'::bytea),0)"
+if check_schema migrations 400 "$git_id" "$wiki_head" 2>"$root/error"; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 400' "$root/error"
+echo 'Verified the restored 399 fixture and rejected unsupported state, missing schema and invalid histories.'

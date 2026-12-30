@@ -72,9 +72,10 @@ SQL
     esac
 }
 STUB
-for mode in seed reverse current; do
+for mode in seed reverse current wiki; do
     export TEST_SCHEMA=387
     if [[ $mode == current ]]; then export TEST_SCHEMA=395; fi
+    if [[ $mode == wiki ]]; then export TEST_SCHEMA=399; fi
     export FBASE=$root/$mode
     mkdir "$FBASE"
     echo fixture >"$FBASE/admin.hdr"
@@ -111,7 +112,7 @@ for mode in seed reverse current; do
     cmp "$FBASE/creds.json" "$root/creds"
     if [[ $mode != seed ]]; then
         [[ $(db -c 'SELECT count(*) FROM projects') == 4 ]]
-        if [[ $TEST_SCHEMA == 395 ]]; then
+        if [[ $TEST_SCHEMA == 395 || $TEST_SCHEMA == 399 ]]; then
             [[ $(db -c 'SELECT count(*) FROM projects WHERE remove_source_branch_after_merge') == 4 ]]
         else
             [[ $(db -c 'SELECT count(*) FROM projects WHERE remove_source_branch_after_merge IS NULL') == 4 ]]
