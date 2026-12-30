@@ -22,7 +22,7 @@ import test_shards
 ROOT = Path(__file__).resolve().parents[3]
 DIRECTORY = "tests/compat/benchmark"
 PREFIX = "compat.benchmark."
-SPEC = importlib.util.spec_from_file_location("scenario_runner", ROOT / "scripts/compat.py")
+SPEC = importlib.util.spec_from_file_location("scenario_runner", ROOT / "driver.py")
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 

@@ -14,7 +14,6 @@ import candidate
 def private_record(first, final, report):
     profile, capacity = test_capacity.fixture(run_id=final["run_id"])
     env = profile["environment"]
-    env["clients"].update(curl="curl fixture", ssh="ssh fixture")
     env["forge"].update(first["environment"]["forge"])
     env["driver_revision"] = first["environment"]["driver_revision"]
     for doc in (first, final, report):

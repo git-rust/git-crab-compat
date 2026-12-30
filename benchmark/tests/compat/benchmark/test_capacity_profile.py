@@ -28,7 +28,6 @@ def series(stage):
 def example():
     report, observations = deepcopy(test_capacity.fixture())
     report["passed"] = True
-    report["environment"]["clients"].update(curl="fixture", ssh="fixture")
     source = deepcopy(test_capacity.client_input(report))
     for label in "AB":
         for side in ("ce", "forge"):

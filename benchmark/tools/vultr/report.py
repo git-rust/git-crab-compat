@@ -33,16 +33,92 @@ def budget_status(budget):
     return "passed" if budget.get("passed") is True and budget.get("misses") == [] else "failed"
 
 
+def schema_diagnostic(forward, reverse):
+    # The paired driver expects these two specific schema failures before conversion.
+    if not forward or not reverse:
+        return "missing"
+    if (all(row.get("restore") == "passed" and row.get("passed") is False
+            and row.get("compatible") is False and row.get("projects") == 4 for row in (forward, reverse))
+            and forward.get("startup") == "blocked before SQLx migration"
+            and forward.get("projects_id") == "bigint" and forward.get("sqlx_migrations_absent") is True
+            and forward.get("error") == "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+            and reverse.get("sqlstate") == "42P07"):
+        return "passed"
+    return "failed"
+
+
+def performance(data, status):
+    if not data or status == "skipped":
+        return {"status": "missing"}
+
+    def measured(row, fields):
+        nonlocal status
+        values = {key: row.get(key) for key in fields}
+        if None in values.values():
+            status = "missing"
+        return values
+
+    result = {"resources": {}}
+    for side in capacity.SIDES:
+        result[side] = {}
+        for op in OPERATIONS:
+            values = data[side].get(op, {})
+            row = measured(values, COUNTS + TIMES)
+            if op == "ci.pipeline":
+                row["queue_ms"] = measured(values.get("queue_ms", {}), PERCENTILES)
+            result[side][op] = row
+        for window in capacity.WINDOWS:
+            totals = data.get("resources", {}).get(window, {}).get(side, {})
+            result["resources"].setdefault(window, {})[side] = measured(totals, capacity.COUNTERS)
+    return {"status": status, **result}
+
+
+def outcomes(source, public):
+    exchange = source.get("exchange") or {}
+    modes = public.get("transfer_modes", {})
+    rounds = source.get("rounds", {})
+    startup, conversion = {}, {}
+    for direction in capacity.DIRECTIONS:
+        path = exchange.get(direction) or {}
+        direct = (path.get("direct") or {}).get("passed")
+        converted = (path.get("converted") or {}).get("passed")
+        mode = modes.get(direction)
+        startup[direction] = "passed" if direct is True else "failed" if direct is False else "missing"
+        if mode == "converted" and converted is True and direct is False:
+            conversion[direction] = "passed"
+        elif converted is True:
+            conversion[direction] = "blocked"
+        elif converted is False and direct is False and exchange.get("round_b") == "completed":
+            conversion[direction] = "failed"
+        else:
+            conversion[direction] = "missing"
+    replay = exchange.get("round_b")
+    if replay == "blocked before writes":
+        replay = "blocked"
+    elif replay != "interrupted" and (replay != "completed" or not rounds.get("B")):
+        replay = "missing"
+    return {
+        "schema_diagnostic": schema_diagnostic(*((exchange.get(d) or {}).get("direct") for d in capacity.DIRECTIONS)),
+        "direct_startup": startup,
+        "conversion": conversion,
+        "replay": replay,
+        "performance": {k: performance(public.get(k), public.get("budgets", {}).get(k, "missing")) for k in "AB"},
+        "full_replacement": "not_assessed" if source.get("direct_passed") is True and all(
+            modes.get(d) == "direct" and startup[d] == "passed" for d in capacity.DIRECTIONS) else "NO-GO",
+    }
+
+
 def observations(source):
     result = {}
     for key in ("passed", "direct_passed"):
         if type(source.get(key)) is bool:
             result[key] = source[key]
-    recovery = source.get("recovery", {}).get("interval") or {}
+    recovery = (source.get("recovery") or {}).get("interval") or {}
     result["interval"] = numbers(recovery, ("fence_to_reads_ms", "fence_to_writes_ms"))
     if "budgets" in source:
-        result["budgets"] = {name: budget_status(source["budgets"][name])
-                             for name in "AB" if name in source["budgets"]}
+        budgets = source["budgets"] or {}
+        result["budgets"] = {name: budget_status(budgets[name]) if type(budgets[name].get("passed")) is bool
+                             else "missing" for name in "AB" if budgets.get(name) is not None}
     if "transfer_modes" in source:
         modes = source["transfer_modes"]
         result["transfer_modes"] = {key: modes[key] for key in capacity.DIRECTIONS
@@ -53,14 +129,14 @@ def observations(source):
             continue
         result[name] = {}
         for side in capacity.SIDES:
-            rows = data.get("load", {}).get(side, {})
-            result[name][side] = {op: metrics(op, rows[op]) for op in OPERATIONS if op in rows}
+            rows = (data.get("load") or {}).get(side) or {}
+            result[name][side] = {op: metrics(op, rows[op] or {}) for op in OPERATIONS if op in rows}
         if "resources" in data:
             windows = result[name]["resources"] = {}
             for window in capacity.WINDOWS:
-                pair = data["resources"].get(window, {})
-                windows[window] = {side: numbers(pair[side]["total"], capacity.COUNTERS)
-                                   for side in capacity.SIDES if side in pair and "total" in pair[side]}
+                pair = (data["resources"] or {}).get(window) or {}
+                windows[window] = {side: numbers(pair[side]["total"] or {}, capacity.COUNTERS)
+                                   for side in capacity.SIDES if pair.get(side) and "total" in pair[side]}
     return result
 
 
@@ -154,6 +230,10 @@ def summarize(mode, stages, failed, raw, *, build=None, windows=None):
                     or env["forge"]["sha256"] != build["server_sha256"]):
                 raise ValueError("Unexpected server or benchmark build")
         report["e8"] = observations(source)
+        if source:
+            view = outcomes(source, report["e8"])
+            view["performance"] = {name: row["status"] for name, row in view["performance"].items()}
+            report["outcomes"] = view
         if windows:
             report["observer"] = observer_windows(source, json.loads(windows, object_pairs_hook=capacity.unique))
         if not failed:
@@ -181,6 +261,14 @@ def main():
     report.update(build, provider="vultr", plan=PLAN, region=REGION)
     (directory / "benchmark.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     summary = f"Workload passed = {report['workload_passed']}. Last stage = {report['last_stage']}."
+    if "outcomes" in report:
+        view = report["outcomes"]
+        summary += f"\n\nSchema diagnostic: {view['schema_diagnostic']}"
+        for label, rows in (("Direct startup", view["direct_startup"]), ("Conversion", view["conversion"])):
+            summary += f"\n\n{label} — CE to GitCrab: {rows['ce_to_forge']}, GitCrab to CE: {rows['forge_to_ce']}"
+        summary += f"\n\nReplay: {view['replay']}"
+        summary += f"\n\nPerformance A: {view['performance']['A']}, B: {view['performance']['B']}"
+        summary += f"\n\nFull replacement: {view['full_replacement']}"
     print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print(f"### Vultr {report['mode']} on `{PLAN}` in `{REGION}`\n\n{summary}", file=out)

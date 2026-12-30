@@ -16,6 +16,14 @@ def paired():
     from test_capacity import fixture
     data, _ = fixture()
     data.update(passed=True, direct_passed=False, failures=[])
+    for direction in report.capacity.DIRECTIONS:
+        path = data["exchange"][direction]
+        path["direct"].update(passed=False, restore="passed", projects=4, compatible=False)
+        path["converted"] = {"passed": True, "complete": True, "single_checkpoint": True}
+    data["exchange"]["ce_to_forge"]["direct"].update(
+        startup="blocked before SQLx migration", projects_id="bigint", sqlx_migrations_absent=True,
+        error="incompatible schema: projects.id is bigint, GitCrab requires UUID")
+    data["exchange"]["forge_to_ce"]["direct"].update(sqlstate="42P07", error="private")
     return data
 
 
@@ -91,6 +99,8 @@ class Report(unittest.TestCase):
         self.assertEqual(out["e8"]["budgets"]["B"], "skipped")
         self.assertNotIn("private", json.dumps(out))
         self.assertNotIn("B", out["e8"])
+        self.assertEqual(out["outcomes"]["performance"], {"A": "missing", "B": "missing"})
+        self.assertEqual(out["outcomes"]["replay"], "missing")
         totals = out["e8"]["A"]["resources"]["load"]["ce"]
         self.assertTrue({"disk_write_bytes", "tcp_rx_bytes", "cpu_ms"}.isdisjoint(totals))
 
@@ -115,6 +125,18 @@ class Report(unittest.TestCase):
                 report.main()
                 result = json.loads((Path(work) / "benchmark.json").read_text())
                 self.assertEqual(result["provider"], "vultr")
+                checks = result["outcomes"]
+                self.assertEqual(checks["schema_diagnostic"], "passed")
+                self.assertEqual(checks["direct_startup"], dict.fromkeys(report.capacity.DIRECTIONS, "failed"))
+                self.assertEqual(checks["conversion"], dict.fromkeys(report.capacity.DIRECTIONS, "passed"))
+                self.assertEqual(checks["replay"], "completed")
+                self.assertEqual(checks["performance"], {"A": "passed", "B": "passed"})
+                self.assertEqual(checks["full_replacement"], "NO-GO")
+                self.assertNotIn("private", json.dumps(result) + summary.read_text())
+                for item in ("Schema diagnostic: passed", "CE to GitCrab: failed", "GitCrab to CE: failed",
+                             "Conversion", "CE to GitCrab: passed", "GitCrab to CE: passed", "Replay: completed",
+                             "Performance A: passed, B: passed", "Full replacement: NO-GO"):
+                    self.assertIn(item, summary.read_text())
                 self.assertEqual(result["plan"], report.PLAN)
                 self.assertEqual(result["region"], report.REGION)
                 self.assertEqual(len(result["observer"]["windows"]), 4)

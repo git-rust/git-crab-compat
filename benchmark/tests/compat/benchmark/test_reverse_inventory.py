@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import conversion
 import ledger
 import reverse_inventory as reverse
 import schema
@@ -38,26 +39,45 @@ def keys():
 class ReverseInventory(unittest.TestCase):
     def test_pinned_targets_have_distinct_catalog_keys_and_source_lines(self):
         rows = reverse.review()
+        # The 3e2b4bb9 inventory ends with its own 388 after a gap at 384–387.
+        server = schema.ROOT / "server"
+        files = {str(p.relative_to(server)): p.read_bytes() for p in (server / "migrations").rglob("*.sql")
+                 if int(p.name.split("_")[0]) <= 383}
+        files["migrations/0388_ci_skip_branch_pipelines_for_mrs.sql"] = (
+            b"ALTER TABLE projects ADD COLUMN ci_skip_branch_pipelines_for_mrs boolean NOT NULL DEFAULT false;\n")
         expected = {}
-        for path in (schema.ROOT / "migrations").rglob("*.sql"):
-            version = int(path.name.split("_")[0])
+        for path, sql in files.items():
+            version = int(Path(path).name.split("_")[0])
             self.assertNotIn(version, expected)
-            expected[version] = dict(source=str(path.relative_to(schema.ROOT)),
-                                     sha384=sha384(path.read_bytes()).hexdigest())
+            expected[version] = dict(source=path, sha384=sha384(sql).hexdigest())
         self.assertEqual([item["version"] for item in rows], sorted(n for n in expected if n > 320))
         result = reverse.inspect(expected, archive_for(expected), {}, keys(), False)
         self.assertEqual(result["impact"], rows)
         self.assertEqual(len(keys()), sum(len(item["objects"]) for item in rows))
         for item in rows:
-            path = schema.ROOT / item["source"]
-            self.assertEqual(path.parent, schema.ROOT / "migrations")
+            path = Path(item["source"])
+            self.assertEqual(path.parent, Path("migrations"))
             self.assertEqual(int(path.name.split("_")[0]), item["version"])
-            sql = path.read_bytes()
+            sql = files[item["source"]]
             self.assertEqual(sha384(sql).hexdigest(), item["sha384"])
             lines = sql.decode().splitlines()
             for line, kind, rel, name in item["objects"]:
                 self.assertGreater(line, 0)
                 self.assertIn((name or rel).split("(")[0], lines[line - 1])
+
+    def test_current_server_history_cannot_use_the_historical_inventory(self):
+        head = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
+        current = schema.native_sources(head)
+        self.assertEqual(current[388]["source"], "migrations/0388_project_remove_source_branch.sql")
+        self.assertNotEqual(current[388]["sha384"], reverse.review()[-1]["sha384"])
+        self.assertNotIn(393, current)
+        for end in (387, 395):
+            prefix = {k: v for k, v in current.items() if k <= end}
+            self.assertTrue(conversion.history(prefix, archive_for(prefix)["sqlx_applied"])["valid"])
+            del prefix[384]
+            self.assertFalse(conversion.history(prefix, archive_for(prefix)["sqlx_applied"])["valid"])
+        with self.assertRaisesRegex(ValueError, "unreviewed SQLx sequence"):
+            reverse.inspect(current, archive_for(current), {}, keys(), True)
 
     def test_supported_prefixes_and_first_unsupported(self):
         for version in (311, 315, 320):

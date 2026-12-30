@@ -18,9 +18,9 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "3ec292bddbcb8550dc6e4a5b1282c6e31ea34c0f5562f6b98cc1a2d66c3f21ac",
-    "forward.sh": "62a997fb45b31c4ac30c55024cd39046e111e50af616b5c5a20f96479f5f9506",
-    "paired.sh": "b8ab63e4de81fade23e591146addf0385947665fde84d5a8e11f4a74044ed89c",
+    "reverse/schema.sh": "a121167da6e71491f9d63ee7f3fc53a9bbcf8f0079af4e79532e57e7a7aaea56",
+    "forward.sh": "32977e414fc2cf482d4cf85523a4faf8e51ac5f157bdcaa782d18f28610ae4b9",
+    "paired.sh": "38fe59a5d1fbe172c37cd64eefc11056d56e39c84e95fb9e4184d8eecbc5f02b",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
@@ -51,20 +51,29 @@ PHASES = ("direct_b", "direct_c", "migration_only", "converted_forward",
           "converted_reverse", "converted_round_b")
 
 
+def reviewed_gate(name, revision="HEAD"):
+    path = schema.ROOT / "tools/e8" / name
+    raw = schema.git(schema.ROOT.parent, "cat-file", "blob", f"{revision}:benchmark/tools/e8/{name}")
+    snapshot.require(snapshot.digest(raw) == GATES[name] and path.resolve(strict=True) == path
+                     and path.is_file() and path.read_bytes() == raw, "unreviewed E8 gate")
+    return raw
+
+
 def verify_drivers(candidate):
-    for name, pin in GATES.items():
-        path = "tools/e8/" + name
-        snapshot.require(snapshot.digest(schema.git(schema.ROOT, "cat-file", "blob", candidate+":"+path))
-                         == pin == snapshot.digest((schema.ROOT / path).read_bytes()),
-                         "candidate or driver has an unreviewed E8 gate")
+    ledger.hexadecimal(candidate, 40)
+    head = schema.git(schema.ROOT.parent, "rev-parse", "HEAD").decode().strip()
+    ledger.hexadecimal(head, 40)
+    link = schema.git(schema.ROOT / "server", "ls-tree", candidate, "--", "tools/ce")
+    snapshot.require(link == f"160000 commit {head}\ttools/ce\n".encode(), "candidate gitlink mismatch")
+    for name in GATES:
+        reviewed_gate(name, head)
+    return head
 
 
 def gate(action, parameter, versions=()):
     """Invoke only the official read-only shell functions, never paired.sh."""
-    script = schema.ROOT / "tools/e8/reverse/schema.sh"
-    snapshot.require(snapshot.digest(script.read_bytes()) == GATES["reverse/schema.sh"], "gate drift")
-    command = """set -euo pipefail
-source tools/e8/reverse/schema.sh
+    script = reviewed_gate("reverse/schema.sh")
+    command = "set -euo pipefail\n" + script.decode() + """
 case "$1" in
   candidate) check_candidate_schema "$2" --require-local ;;
   version) check_schema_version "$2" ;;
@@ -107,8 +116,9 @@ def history(expected, rows):
     errors = schema.check_history(expected, rows)
     # A missing file and a missing row at the same position can agree with each
     # other. Validate their common supported prefix against E8 independently.
-    end = min(max(expected), 320)
-    prefix = gate("prefix", end, versions) if gate("version", end) else None
+    latest = max(expected)
+    end = latest if latest in (387, 395) else min(latest, 320)
+    prefix = gate("prefix", end, (v for v in versions if v <= end)) if gate("version", end) else None
     return dict(rows=len(rows), last=versions[-1] if versions else None,
                 errors=errors, supported_prefix=prefix, valid=not errors and prefix is True)
 
@@ -178,25 +188,27 @@ def importer(binary):
                                 env=dict(PATH=os.environ["PATH"], LC_ALL="C", HOME=home, TMPDIR=home),
                                 stdin=subprocess.DEVNULL, capture_output=True)
     snapshot.require(result.returncode == 0, "importer help unavailable")
-    return bool(re.search(rb"^\s*--preflight(?:\s|$)", result.stdout, re.M))
+    return all(re.search(rb"^\s*" + flag + rb"(?:\s|$)", result.stdout, re.M)
+               for flag in (b"--preflight", b"--preserve-source-ids"))
 
 
 def preflight(args):
     binary = args.binary.resolve(strict=True)
     verify_binary(binary, args.binary_sha256)
     _, rails, expected = schema.sources(args.ce_source, args.candidate)
-    verify_drivers(args.candidate)
+    driver = verify_drivers(args.candidate)
+    tree = schema.git(schema.ROOT / "server", "rev-parse", args.candidate+":migrations")
     metadata = dict(candidate=args.candidate, binary_sha256=args.binary_sha256,
-                    migrations_tree=schema.git(schema.ROOT, "rev-parse", args.candidate+":migrations").decode().strip(),
+                    migrations_tree=tree.decode().strip(),
                     ce=schema.CE, version="19.6.2", structure_sha256=schema.STRUCTURE)
     archive = d02_input(args.d02, metadata, rails, expected)
     allowed = gate("candidate", args.candidate)
     table = boundaries(expected)
     first = next((v for v in sorted(expected) if v > 320), None)
     affected = None
-    if first is not None:
+    if not allowed and first is not None:
         path = expected[first]["source"]
-        ddl = schema.git(schema.ROOT, "cat-file", "blob", args.candidate+":"+path)
+        ddl = schema.git(schema.ROOT / "server", "cat-file", "blob", args.candidate+":"+path)
         created = re.findall(rb"^CREATE TABLE ([a-z_][a-z0-9_]*)\s*\(", ddl, re.M)
         affected = dict(version=first, source=path, created_tables=[x.decode() for x in created])
     cli = importer(binary)
@@ -212,7 +224,7 @@ def preflight(args):
         elif control["contents"]["nonreplayable"]:
             failures.append("native_contents")
     return dict(kind="e8_preflight", inputs=metadata, gates=GATES, d02=archive, fresh_native=control,
-                driver=schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip(),
+                driver=driver,
                 implementation_sha256=snapshot.digest(Path(__file__).read_bytes()),
                 paired_prerequisites="blocked" if failures else "needs_checkpoint", failures=failures,
                 forward=dict(source_max=max(rails), expected_max=MARKER, importer_preflight=cli,

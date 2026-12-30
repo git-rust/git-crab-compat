@@ -30,7 +30,7 @@ def sources(candidate, directory):
     conversion.verify_drivers(candidate)
     directory.mkdir()
     expected = {}
-    for path, data in schema.blobs(schema.ROOT, candidate, ["migrations"]):
+    for path, data in schema.blobs(schema.ROOT / "server", candidate, ["migrations"]):
         match = re.fullmatch(r"migrations/([0-9]{4})_[A-Za-z0-9_]+\.sql", path)
         snapshot.require(match and int(match[1]) not in expected, "invalid SQLx entry")
         expected[int(match[1])] = dict(source=path, sha384=hashlib.sha384(data).hexdigest())
@@ -51,8 +51,7 @@ def first_unsupported(expected, folder):
 
 
 def script(name):
-    raw = (schema.ROOT / "tools/e8" / name).read_bytes()
-    snapshot.require(snapshot.digest(raw) == conversion.GATES[name], "unreviewed gate")
+    raw = conversion.reviewed_gate(name)
     if name == "forward.sh":
         # The complete driver provisions servers. Extract only its read-only function.
         profile = raw.split(b"\ncheck_profile() {\n")[1].split(b"\n}\n", 1)[0].decode()
@@ -163,7 +162,7 @@ def classify(result, version, count):
     snapshot.require(result.returncode == 1 and not result.stdout, "reverse gate failed")
     messages = {
         f"Unsupported SQLx migration {version}\nReverse conversion requires a complete SQLx history "
-        "ending at 284-311 or 315-320.": "unsupported",
+        "ending at 284-311 or 315-320, or a pinned tree at 387 or 395.": "unsupported",
         f"SQLx migration history does not match the supported GitCrab schema through {version}.": "history",
         "Cannot replay unexpected wiki page on CE": "wiki",
         "Cannot replay migration state on CE": "migration_runs",
@@ -188,6 +187,8 @@ def reverse(env, folder, expected, version, head, control="baseline"):
 
 def controls(fwd, rev, end):
     """Keep SQL mismatches distinct from an error running the laboratory."""
+    if end in (387, 395):
+        return False
     forward_cases = {"baseline": (True, True), "marker": (False, True), "release_links": (True, False)}
     reverse_cases = {(v, "baseline"): "accepted" for v in (311, 315, 320)}
     reverse_cases.update({(v, "baseline"): "unsupported" for v in (321, end)})
@@ -210,6 +211,7 @@ def run(candidate):
         first = first_unsupported(expected, folder)
         boundaries = conversion.boundaries(expected)
         allowed = conversion.gate("candidate", candidate)
+        snapshot.require(not allowed, "extended E8 state checks require a complete checkpoint")
         with snapshot.cluster(base) as env:
             postgres = snapshot.sql(env, "SHOW server_version_num").strip().decode()
             fwd = [forward(env, name) for name in ("baseline", "marker", "release_links")]

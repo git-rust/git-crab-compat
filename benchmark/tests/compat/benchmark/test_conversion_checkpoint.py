@@ -36,7 +36,7 @@ class CheckpointControls(unittest.TestCase):
 
     def test_refusal_is_specific_to_the_selected_version(self):
         err = (b"Unsupported SQLx migration 321\nReverse conversion requires a complete SQLx "
-               b"history ending at 284-311 or 315-320.\n")
+               b"history ending at 284-311 or 315-320, or a pinned tree at 387 or 395.\n")
         self.assertEqual(checkpoint.classify(response(1, stderr=err), 321, 292), "unsupported")
         with self.assertRaises(snapshot.CheckpointError):
             checkpoint.classify(response(1, stderr=err), 320, 291)
@@ -106,16 +106,20 @@ class CheckpointControls(unittest.TestCase):
                    for name in ("baseline", "marker", "release_links")]
         reverse = [dict(version=v, control="baseline", gate=gate, history={"valid": True})
                    for v, gate in ((311, "accepted"), (315, "accepted"), (320, "accepted"),
-                                   (321, "unsupported"), (387, "unsupported"))]
+                                   (321, "unsupported"), (383, "unsupported"))]
         reverse.extend(dict(version=320, control=name, gate=gate, history={"valid": gate != "history"})
                        for name, gate in (("checksum", "history"), ("gap", "history"), ("wiki", "wiki"),
                                           ("name", "nonreplayable"), ("migration_runs", "migration_runs")))
-        self.assertTrue(checkpoint.controls(forward, reverse, 387))
-        self.assertFalse(checkpoint.controls(forward, reverse[:-1], 387))
-        self.assertFalse(checkpoint.controls(forward[1:], reverse, 387))
-        self.assertFalse(checkpoint.controls(forward, reverse, 383))
+        self.assertTrue(checkpoint.controls(forward, reverse, 383))
+        self.assertFalse(checkpoint.controls(forward, reverse[:-1], 383))
+        self.assertFalse(checkpoint.controls(forward[1:], reverse, 383))
+        self.assertFalse(checkpoint.controls(forward, reverse, 388))
+        for pinned in (387, 395):
+            reverse[4]["version"] = pinned
+            self.assertFalse(checkpoint.controls(forward, reverse, pinned))
+        reverse[4]["version"] = 383
         reverse[-1]["gate"] = "accepted"
-        self.assertFalse(checkpoint.controls(forward, reverse, 387))
+        self.assertFalse(checkpoint.controls(forward, reverse, 383))
 
 
 if __name__ == "__main__":

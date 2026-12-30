@@ -20,6 +20,45 @@ def records(end=320):
 
 
 class Conversion(unittest.TestCase):
+    def test_candidate_gitlink_must_name_this_companion(self):
+        git = conversion.schema.git
+        root = conversion.schema.ROOT
+        candidate = "a"*40
+        head = git(root.parent, "rev-parse", "HEAD").strip()
+        link = b"160000 commit " + head + b"\ttools/ce\n"
+
+        def read(repo, *args):
+            if repo == root / "server":
+                self.assertEqual(args, ("ls-tree", candidate, "--", "tools/ce"))
+                return record
+            return git(repo, *args)
+
+        with patch.object(conversion.schema, "git", read):
+            record = link
+            self.assertEqual(conversion.verify_drivers(candidate), head.decode())
+            for record in (b"", link.replace(head, b"0"*40), link.replace(b"160000 commit", b"040000 tree")):
+                with self.subTest(record=record), self.assertRaisesRegex(snapshot.CheckpointError, "gitlink"):
+                    conversion.verify_drivers(candidate)
+
+    def test_unreviewed_companion_blob_or_file_is_rejected(self):
+        with patch.object(conversion.schema, "git", return_value=b"different blob"):
+            with self.assertRaises(snapshot.CheckpointError):
+                conversion.gate("version", 320)
+        with patch.object(Path, "read_bytes", return_value=b"different file"):
+            with self.assertRaises(snapshot.CheckpointError):
+                conversion.gate("version", 320)
+
+    def test_pinned_endpoints_and_paired_importer(self):
+        for end in (387, 395):
+            self.assertTrue(conversion.gate("version", end))
+        for end in (386, 388, 394, 396):
+            self.assertFalse(conversion.gate("version", end))
+        help_text = b"    --preflight\n    --preserve-source-ids\n"
+        for text, expected in ((help_text, True), (b"--preflight\n", False),
+                               (b"--preserve-source-ids\n", False)):
+            with patch.object(conversion.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=text)):
+                self.assertIs(conversion.importer("fixture"), expected)
+
     def test_driver_boundaries(self):
         expected, _ = records(383)
         table = {row["version"]: row for row in conversion.boundaries(expected)}
@@ -109,16 +148,23 @@ class Conversion(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             args = SimpleNamespace(binary=Path(__file__), candidate="a"*40, native=False,
                      binary_sha256=snapshot.digest(Path(__file__).read_bytes()), d02=folder, ce_source=folder)
-            with (patch.object(conversion.schema, "sources", return_value=(b"", {conversion.MARKER: {}}, records()[0])),
-                  patch.object(conversion.schema, "git", return_value=b"a"*40),
-                  patch.object(conversion, "verify_drivers"), patch.object(conversion, "gate", return_value=True),
-                  patch.object(conversion, "d02_input", return_value={"history": {"valid": True}}),
-                  patch.object(conversion, "importer", return_value=True)):
-                result = conversion.preflight(args)
-        self.assertEqual(result["paired_prerequisites"], "needs_checkpoint")
-        self.assertEqual(set(result["execution"].values()), {"not_run"})
-        self.assertEqual(len(result["execution"]), 6)
-        self.assertEqual(result["forward"]["installed_marker"], "unknown")
+            server = conversion.schema.ROOT / "server"
+            head = conversion.schema.git(server, "rev-parse", "HEAD").decode().strip()
+            current = conversion.schema.native_sources(head)
+            for expected in (records()[0], current):
+                with (self.subTest(end=max(expected)),
+                      patch.object(conversion.schema, "sources", return_value=(b"", {conversion.MARKER: {}}, expected)),
+                      patch.object(conversion.schema, "git", return_value=b"a"*40),
+                      patch.object(conversion, "verify_drivers", return_value="b"*40),
+                      patch.object(conversion, "gate", return_value=True),
+                      patch.object(conversion, "d02_input", return_value={"history": {"valid": True}}),
+                      patch.object(conversion, "importer", return_value=True)):
+                    result = conversion.preflight(args)
+                    self.assertEqual(result["paired_prerequisites"], "needs_checkpoint")
+                    self.assertEqual(set(result["execution"].values()), {"not_run"})
+                    self.assertEqual(len(result["execution"]), 6)
+                    self.assertEqual(result["forward"]["installed_marker"], "unknown")
+                    self.assertIsNone(result["reverse"]["first_beyond_supported"])
 
 
 if __name__ == "__main__":

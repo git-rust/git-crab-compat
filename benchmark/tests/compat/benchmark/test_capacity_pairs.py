@@ -265,7 +265,7 @@ class Pairs(unittest.TestCase):
     def test_changed_client_in_both_source_and_report(self):
         docs = exchange(1, BEFORE)
         for doc in docs[:2]:
-            doc["environment"]["clients"]["curl"] = "changed"
+            doc["environment"]["clients"]["curl"] = "8.15.0"
         self.replace(1, docs)
         with self.assertRaisesRegex(ValueError, "environment"):
             self.replay()

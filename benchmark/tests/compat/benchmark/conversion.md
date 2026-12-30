@@ -4,6 +4,23 @@ D05 checks whether a candidate can reach checkpoint inspection with the reviewed
 E8 drivers. It leaves all six execution records at `not_run`, including direct B
 and C, migration diagnostics, both conversions and the converted replay.
 
+## Which revision is checked?
+
+Run from the prepared companion checkout. The candidate commit in
+`benchmark/server` must pin this companion HEAD under `tools/ce`. The
+preflight checks each of the four reviewed files against its SHA-256,
+its companion Git blob under `benchmark/tools/e8/` and its local bytes.
+The importer must advertise both `--preflight` and `--preserve-source-ids`.
+
+The [schema gate](../../../tools/e8/reverse/schema.sh) accepts complete
+prefixes ending at 284–311 or 315–320. It also checks the exact server
+migration tree for 387 or 395. Matching a version number alone cannot
+approve either tree. Version 388 is rejected. The historic inventory from
+`3e2b4bb9` describes a different migration at 388 and omits 384–387.
+Its offline checks cover that inventory only. The synthetic D05 projection
+stops before starting PostgreSQL for a candidate that needs the extended
+state checks. Those checks require the complete E8 checkpoint.
+
 ## Local check
 
 Follow the [D02 setup](schema.md) and keep its private report directory. Use
@@ -34,7 +51,7 @@ indicates invalid inputs, an unreviewed E8 driver or a lab error. Exit 0
 still requires the populated checkpoint, proof of its provenance and the
 complete converter checks. No exit code establishes compatibility.
 
-## Scope of the evidence
+## Historical controls through 383
 
 At GitCrab `081422cca658d93bf91da1ad61c395ce94e3cf08` and FOSS 19.6.2
 `1d622aeef067af01274e9569ac3760c8c15c7e1d` the expected controls are
@@ -66,7 +83,7 @@ can require separate investigation even when the paired gate refuses the
 candidate. Data reconciliation and converted replay need verified clones
 and distinct evidence for each direction.
 
-Use the [reverse inventory](reverse_inventory.md) to trace every reviewed migration beyond the E8 limit to its native D02 catalog keys.
+Use the [reverse inventory](reverse_inventory.md) to trace the reviewed historical migrations after 320 to their native D02 catalog keys.
 
 [Reconcile both directions](conversion_readiness.md) offline with the retained
 native preflight, synthetic controls and D02 receipts before preparing a clone.
