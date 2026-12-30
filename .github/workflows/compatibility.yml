@@ -35,12 +35,30 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: git-rust/git-crab
-          ref: 6c90a9a60481ab86b559bf059a257e83b9e32ca6
+          ref: fca7efdd5c05320d99bea155539c7581d1edcf90
           path: gitcrab-server
           persist-credentials: false
       - name: Prepare the benchmark workspace
         working-directory: git-crab-compat/benchmark
         run: python3 -B run prepare "$GITHUB_WORKSPACE/gitcrab-server"
+      - name: Verify the Linux exchange clock
+        working-directory: git-crab-compat/benchmark
+        run: |
+          python3 -B - <<'PY'
+          import time
+          import uuid
+          from tools.e8.exchange_clock import BOOT
+
+          try:
+              clock = time.CLOCK_BOOTTIME
+              time.clock_gettime_ns(clock)
+              resolution = time.clock_getres(clock)
+              uuid.UUID(BOOT.read_text().strip())
+          except (AttributeError, OSError, ValueError):
+              raise SystemExit("Linux CLOCK_BOOTTIME and a readable boot ID are required") from None
+          if not 0 < resolution <= 0.001:
+              raise SystemExit("CLOCK_BOOTTIME must have a resolution of 1 ms or finer")
+          PY
       - name: Install the pinned Rust toolchain and Ruff
         run: |
           channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' gitcrab-server/rust-toolchain.toml)
@@ -71,8 +89,8 @@ jobs:
         working-directory: git-crab-compat/benchmark
         run: |
           ruff check --no-cache --config ruff.toml run *.py tools/e8 tools/vultr tests/compat/benchmark tests/compat/db_swap
-          python3 -B -m unittest discover -s tools/e8
-          python3 -B -m unittest test_run test_report
+          python3 -B -m unittest discover -v -s tools/e8
+          python3 -B -m unittest -v test_run test_report
       - name: Check scenario registrations and run offline compatibility tests
         working-directory: git-crab-compat/benchmark
         run: |

@@ -1101,7 +1101,32 @@ fn recovery_interval(exchange: &Value) -> Result<Value> {
         reads - start >= phases,
         "recovery shorter than transfer phases"
     );
-    Ok(json!({"fence_to_reads_ms":reads-start,"fence_to_writes_ms":writes-start}))
+    let (to_reads, to_writes) = if fence.get("fence_start_ns").is_none()
+        && resume.get("reads_verified_ns").is_none()
+        && resume.get("writes_verified_ns").is_none()
+    {
+        (reads - start, writes - start)
+    } else {
+        const NS_PER_MS: u64 = 1_000_000;
+        let ns = |row: &Value, key: &str, expected_ms: u64| {
+            row[key]
+                .as_str()
+                .filter(|s| !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|&n| n <= i64::MAX as u64 && n / NS_PER_MS == expected_ms)
+                .with_context(|| format!("missing or inconsistent {key}"))
+        };
+        let start = ns(fence, "fence_start_ns", start)?;
+        let reads = ns(resume, "reads_verified_ns", reads)?;
+        let writes = ns(resume, "writes_verified_ns", writes)?;
+        // The strictly ordered millisecond floors also order the raw readings.
+        (
+            (reads - start).div_ceil(NS_PER_MS),
+            (writes - start).div_ceil(NS_PER_MS),
+        )
+    };
+    ensure!(to_reads < to_writes, "out-of-order recovery intervals");
+    Ok(json!({"fence_to_reads_ms":to_reads,"fence_to_writes_ms":to_writes}))
 }
 
 fn evaluate(input: &Value) -> Value {
@@ -1534,6 +1559,89 @@ mod tests {
                 .contains(&json!("A: inconsistent UI comparison"))
         );
         assert_eq!(result["budgets"]["A"]["passed"], false);
+    }
+
+    fn precise_exchange() -> Value {
+        json!({
+            "round_b":"completed",
+            "checkpoint":{"attempt":"b".repeat(32), "fence_start_ms":10_000_000_000_u64,
+                "fence_start_ns":"10000000000500000", "freeze_and_storage_ms":160,
+                "dump_and_direct_ms":20, "conversion_ms":5},
+            "resume":{"attempt":"b".repeat(32), "conversion_and_restart_ms":620,
+                "reads_verified_ms":10_000_000_900_u64, "reads_verified_ns":"10000000900500000",
+                "writes_verified_ms":10_000_600_000_u64, "writes_verified_ns":"10000600000500000"}
+        })
+    }
+
+    #[test]
+    fn recovery_rounds_elapsed_nanoseconds_up_after_subtraction() -> Result<()> {
+        let mut exchange = precise_exchange();
+        assert_eq!(
+            recovery_interval(&exchange)?,
+            json!({"fence_to_reads_ms":900,"fence_to_writes_ms":600_000})
+        );
+        exchange["resume"]["reads_verified_ns"] = json!("10000000900500001");
+        exchange["resume"]["writes_verified_ns"] = json!("10000600000500001");
+        assert_eq!(
+            recovery_interval(&exchange)?,
+            json!({"fence_to_reads_ms":901,"fence_to_writes_ms":600_001})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_requires_complete_consistent_nanosecond_readings() -> Result<()> {
+        for (row, key, ms) in [
+            ("checkpoint", "fence_start_ns", "fence_start_ms"),
+            ("resume", "reads_verified_ns", "reads_verified_ms"),
+            ("resume", "writes_verified_ns", "writes_verified_ms"),
+        ] {
+            let mut exchange = precise_exchange();
+            exchange[row]
+                .as_object_mut()
+                .context("clock row")?
+                .remove(key)
+                .context("clock reading")?;
+            assert!(recovery_interval(&exchange).is_err(), "missing {key}");
+            exchange[row][key] = Value::Null;
+            assert!(recovery_interval(&exchange).is_err(), "null {key}");
+            let mut exchange = precise_exchange();
+            exchange[row][ms] = json!(exchange[row][ms].as_u64().context("clock ms")? + 1);
+            assert!(recovery_interval(&exchange).is_err(), "inconsistent {ms}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_requires_canonical_positive_signed_range_strings() {
+        let mut exchange = precise_exchange();
+        for invalid in [
+            json!(10_000_600_000_500_000_u64),
+            json!("010000600000500000"),
+            json!("+10000600000500000"),
+            json!("10000600000500000 "),
+            json!("0"),
+        ] {
+            exchange["resume"]["writes_verified_ns"] = invalid;
+            assert!(recovery_interval(&exchange).is_err());
+        }
+        exchange["resume"]["writes_verified_ms"] = json!(9_223_372_036_854_u64);
+        exchange["resume"]["writes_verified_ns"] = json!("9223372036854775807");
+        assert!(recovery_interval(&exchange).is_ok());
+        exchange["resume"]["writes_verified_ns"] = json!("9223372036854775808");
+        assert!(recovery_interval(&exchange).is_err());
+    }
+
+    #[test]
+    fn recovery_keeps_phase_bounds_and_strict_rounded_order() {
+        let mut exchange = precise_exchange();
+        exchange["resume"]["conversion_and_restart_ms"] = json!(800);
+        assert!(recovery_interval(&exchange).is_err());
+        let mut exchange = precise_exchange();
+        exchange["resume"]["reads_verified_ns"] = json!("10000000900500001");
+        exchange["resume"]["writes_verified_ms"] = json!(10_000_000_901_u64);
+        exchange["resume"]["writes_verified_ns"] = json!("10000000901000000");
+        assert!(recovery_interval(&exchange).is_err());
     }
 
     #[test]

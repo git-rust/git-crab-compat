@@ -109,7 +109,7 @@ export E7_LABEL
 e8_verify_checkpoint "$CHECKPOINT" "$E8_A"
 export PGHOST=$FBASE PGPORT=18559 PGUSER=bench PGDATABASE=postgres
 export CE_REVERSE_CREDS=$FBASE/creds.json E8_SLOT=b
-started=$(e8_clock_ms)
+started_ns=$(e8_clock_ns)
 mkdir -m700 "$FBASE"
 
 convert_ce() (
@@ -147,8 +147,8 @@ failed=0
 wait "$left" || failed=1
 wait "$right" || failed=1
 (( failed == 0 ))
-finished=$(e8_clock_ms)
-E8_CONVERSION_MS=$((finished - started))
+finished_ns=$(e8_clock_ns)
+E8_CONVERSION_MS=$((finished_ns / 1000000 - started_ns / 1000000))
 export E8_CONVERSION_MS
 echo "$E8_CONVERSION_MS" > "$E8_LAB/transfer.ms"
 for dir in "$FBASE" "$E8_OUTPUT"; do
