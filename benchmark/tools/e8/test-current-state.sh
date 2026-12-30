@@ -71,7 +71,7 @@ deny_current '395 CI job retry_remaining' 'UPDATE ci_jobs SET retry_remaining=1'
 deny_current 'additional project data' \
     "INSERT INTO project_avatars VALUES ('$git_id','image/png','x')" 'DELETE FROM project_avatars'
 deny_current 'additional project data' \
-    'INSERT INTO review_work_items(review_id,issue_id) SELECT r.id,i.id FROM reviews r JOIN issues i USING(project_id)' \
+    'INSERT INTO review_work_items(review_id,issue_id,closes) SELECT r.id,i.id,true FROM reviews r JOIN issues i USING(project_id)' \
     'DELETE FROM review_work_items'
 deny_current 'additional project data' \
     "INSERT INTO project_group_links(project_id,group_id,group_access) SELECT '$git_id',id,20 FROM namespaces LIMIT 1" \
