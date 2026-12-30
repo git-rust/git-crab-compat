@@ -53,6 +53,11 @@ def host_limits(root):
 
 
 def cgroup(root):
+    counters, _ = _read_cgroup(root)
+    return counters
+
+
+def _read_cgroup(root):
     def counter(value):
         c.require(re.fullmatch('[0-9]+', value), 'invalid cgroup counter')
         return int(value)
@@ -64,9 +69,11 @@ def cgroup(root):
     pressure = (root / 'io.pressure').read_text().splitlines()
     full, = [line.split()[1:] for line in pressure if line.startswith('full ')]
     total = c.unique([item.split('=') for item in full])['total']
-    return {'oom': counter(events['oom']), 'oom_kill': counter(events['oom_kill']),
-            'memory_high': counter(events['high']), 'cpu_throttled': counter(fields('cpu.stat')['nr_throttled']),
-            'io_full_us': counter(total)}
+    cpu = fields('cpu.stat')
+    counters = {'oom': counter(events['oom']), 'oom_kill': counter(events['oom_kill']),
+                'memory_high': counter(events['high']), 'cpu_throttled': counter(cpu['nr_throttled']),
+                'io_full_us': counter(total)}
+    return counters, counter(cpu['usage_usec'])
 
 
 class Window:
@@ -176,22 +183,29 @@ def observe(run, window, budget, db):
     origin = time.monotonic_ns() + stamp * 1_000_000 - time.time_ns()
     due = 0
     end = None
-    while True:
+    last_usage = 0
+
+    def poll_clock():
+        nonlocal end
         if end is None and stop.exists() and stop.stat().st_size:
             end = int(stop.read_text()) - stamp
             c.require(end > 0, 'invalid stop barrier')
+        return (time.monotonic_ns() - origin) // 1_000_000
+
+    while True:
+        elapsed = poll_clock()
         tick = due if end is None else min(due, end)
-        elapsed = (time.monotonic_ns() - origin) // 1_000_000
         if elapsed < tick:
             time.sleep(min(0.01, (tick - elapsed) / 1000))
             continue
-        if elapsed - tick >= 1000:
-            window.missed((elapsed - tick) // 1000)
-        boundary = tick == end or tick == 0
-        if boundary and elapsed - tick >= 100:
-            window.missed(1)
-        if not boundary and end is not None and elapsed >= end:
-            window.missed(1)
+        closing = tick == end
+        boundary = closing or tick == 0
+
+        def in_slot(now):
+            return 0 <= now - tick < (100 if boundary else 1000) and (closing or end is None or now < end)
+
+        if not in_slot(elapsed):
+            window.missed(max(1, (elapsed - tick) // 1000))
         for side in c.SIDES:
             try:
                 db[side].stdin.write(SQL)
@@ -199,15 +213,23 @@ def observe(run, window, budget, db):
             except OSError:
                 window.data['database'][side]['lost_samples'] += 1
                 raise
+            sent = poll_clock()
+            if not in_slot(sent):
+                window.missed(max(1, (sent - tick) // 1000))
 
         def sample():
+            nonlocal last_usage
             c.require(host_limits(root) == budget, 'cgroup budget changed')
-            return cgroup(root)
+            counters, usage = _read_cgroup(root)
+            c.require(in_slot(poll_clock()), 'missed a scheduled sample')
+            c.require(usage >= last_usage, 'cgroup CPU usage counter reset')
+            last_usage = usage
+            return counters
 
         # The two edges use the shared E8 clock. Other offsets use the actual request start.
         readers = {side: (lambda side=side: receive(db[side].stdout)) for side in c.SIDES}
         window.observe(tick if boundary else elapsed, sample, readers)
-        if tick == end:
+        if closing:
             return end
         due += 1000
 

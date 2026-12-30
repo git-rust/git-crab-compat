@@ -158,6 +158,34 @@ class Sampling(unittest.TestCase):
             for side in c.SIDES:
                 self.assertEqual(window.data['database'][side]['lost_samples'], 1)
 
+    def observe_at_midpoint(self, change):
+        db = {side: SimpleNamespace(stdin=io.BytesIO(), stdout=None) for side in c.SIDES}
+        stream = db['ce'].stdin
+
+        def flush():
+            # The first poll is at zero, so request 31 starts in the 30th second.
+            if stream.tell() == 31 * len(sample.SQL):
+                change()
+
+        window = sample.Window(self.budget)
+        with (self.clock(), patch.object(sample, 'CG', self.root), patch.object(stream, 'flush', flush),
+              patch.object(sample, 'receive', return_value=session())):
+            elapsed = sample.observe(self.root, window, self.budget, db)
+        return elapsed, window.data['samples']
+
+    def test_flush_delay_cannot_move_a_cgroup_read_into_the_next_second(self):
+        self.assertEqual(self.observe_at_midpoint(lambda: sample.time.sleep(0.999)), (60010, 62))
+        with self.assertRaisesRegex(ValueError, 'missed'):
+            self.observe_at_midpoint(lambda: sample.time.sleep(1.001))
+
+    def test_cpu_usage_reset_with_unchanged_throttle_count(self):
+        def usage(value):
+            (self.root / 'cpu.stat').write_text(f'usage_usec {value}\nnr_throttled 20\n')
+
+        self.assertEqual(self.observe_at_midpoint(lambda: usage(2500)), (60010, 62))
+        with self.assertRaisesRegex(ValueError, 'reset'):
+            self.observe_at_midpoint(lambda: usage(0))
+
     def test_signal_at_the_shared_stop_can_follow_both_process_clocks(self):
         db = {side: SimpleNamespace(stdin=io.BytesIO(), stdout=None) for side in c.SIDES}
         window = sample.Window(self.budget)
