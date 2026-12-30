@@ -53,15 +53,16 @@ class Preflight(unittest.TestCase):
         self.payload = preflight_payload()
         self.build = dict(server_checkout_revision="a"*40, server_revision="a"*40, server_sha256="b"*64)
 
-    def publish(self, raw, *, invalid=False):
+    def publish(self, raw, *, invalid=False, revisions=None):
         work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         base = work / "vultr"
         base.mkdir()
         (base / "stages").write_text("\n".join(PREFLIGHT))
         (base / "results").write_text(raw)
         summary = work / "summary"
-        with (patch.dict(os.environ, MODE="preflight", SERVER_SHA="a"*40, GITHUB_SHA="c"*40,
-                         CANDIDATE_SHA="a"*40, RUNNER_TEMP=str(work), GITHUB_STEP_SUMMARY=str(summary)),
+        env = dict(MODE="preflight", SERVER_SHA="a"*40, GITHUB_SHA="c"*40,
+                   CANDIDATE_SHA="a"*40, RUNNER_TEMP=str(work), GITHUB_STEP_SUMMARY=str(summary))
+        with (patch.dict(os.environ, env | (revisions or {}), clear=True),
               patch("sys.argv", ["report.py", "0", "b"*64]), patch("sys.stdout") as stdout):
             if invalid:
                 with self.assertRaises(ValueError):
@@ -70,6 +71,16 @@ class Preflight(unittest.TestCase):
                 report.main()
         public = (work / "benchmark.json").read_text()
         return json.loads(public), public + summary.read_text() + str(stdout.write.call_args_list)
+
+    def test_release_report_binds_driver_and_server_to_distinct_sources(self):
+        release = dict(GITHUB_REPOSITORY="git-rust/git-crab", GITHUB_SHA="a"*40)
+        raw = json.dumps(self.payload)
+        result, public = self.publish(raw, revisions=release | {"DRIVER_SHA": "c"*40})
+        self.assertEqual(result["revision"], "c"*40)
+        self.assertIn(f"Benchmark revision `{'c'*40}`", public)
+        for change in ({}, dict(DRIVER_SHA=""), dict(DRIVER_SHA="c"*40, GITHUB_SHA="b"*40)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.publish(raw, revisions=release | change)
 
     def test_invalid_evidence_fails_with_a_safe_summary(self):
         result, public = self.publish('{"private":"not a report"}', invalid=True)
@@ -233,7 +244,7 @@ class Report(unittest.TestCase):
             record["windows_sha256"] = report.capacity.windows_digest(record["input_sha256"], record["rounds"])
             (base / "windows").write_text(json.dumps(record))
             summary = Path(work) / "summary"
-            with patch.dict(os.environ, MODE="performance", SERVER_SHA="d" * 40, GITHUB_SHA="a" * 40, CANDIDATE_SHA="b" * 40,
+            with patch.dict(os.environ, clear=True, MODE="performance", SERVER_SHA="d" * 40, GITHUB_SHA="a" * 40, CANDIDATE_SHA="b" * 40,
                             RUNNER_TEMP=work, GITHUB_STEP_SUMMARY=str(summary)), \
                     patch("sys.argv", ["report.py", "0", "c" * 64]), patch("sys.stdout"):
                 report.main()

@@ -1,34 +1,18 @@
-name: GitLab CE Compatibility and Performance Benchmark on Vultr
+name: GitLab CE compatibility for a published GitCrab release
 
 on:
   pull_request:
     paths:
       - .github/workflows/benchmark*.yml
       - benchmark/**
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      mode:
-        description: Check only the firewall or run a workload on one Frankfurt VM (8 vCPUs, 32 GB)
-        type: choice
-        required: true
-        default: smoke
-        options: [firewall, smoke, preflight, compatibility, performance, full]
-      use_schema_387:
-        description: Use the pinned 053c3b6e server for paired exchange only (performance and full)
-        type: boolean
-        default: false
-      confirm_cost:
-        description: Authorize one Vultr VM at up to $0.33/hour before tax until destroyed
-        type: boolean
-        default: false
+      published_attempt:
+        type: string
         required: true
 
 permissions:
   contents: read
-
-defaults:
-  run:
-    working-directory: benchmark
 
 jobs:
   checks:
@@ -37,117 +21,88 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
+          submodules: ${{ github.event_name == 'workflow_dispatch' }}
           persist-credentials: false
       - name: Test without cloud credentials
+        working-directory: ${{ github.event_name == 'pull_request' && 'benchmark' || 'tools/ce/benchmark' }}
         run: |
           python3 -B -m unittest discover -s tools/vultr
-          ruby tools/vultr/test_observe.rb
+          for test in tools/vultr/test_*.rb; do ruby "$test"; done
           shellcheck -S warning -x -P . tools/vultr/*.sh
           bash tools/vultr/terraform.sh test
-      - name: Check the requested workload and billing consent
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          MODE: ${{ inputs.mode }}
-          CONFIRMED: ${{ inputs.confirm_cost }}
-          USE_SCHEMA_387: ${{ inputs.use_schema_387 }}
-        run: |
-          case "$MODE/$CONFIRMED" in
-            preflight/true)
-              [[ $USE_SCHEMA_387 == false ]] || { echo "Preflight requires GitCrab main. Clear use_schema_387."; exit 1; }
-              ;;
-            firewall/false|smoke/true|compatibility/true|performance/true|full/true) ;;
-            *) echo "Select confirm_cost only for modes that rent a VM."; exit 1 ;;
-          esac
 
   benchmark:
     needs: checks
     if: >-
-      github.event_name == 'workflow_dispatch' && (inputs.mode == 'firewall' || inputs.confirm_cost) &&
-      github.repository == 'git-rust/git-crab-compat' && github.ref == 'refs/heads/main' && github.ref_protected
+      github.repository == 'git-rust/git-crab' &&
+      github.workflow_ref == 'git-rust/git-crab/.github/workflows/dockerhub.yml@refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      inputs.published_attempt == github.run_attempt &&
+      github.event.inputs.expected_sha == github.sha
     environment: benchmark
     concurrency:
       group: benchmark
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    defaults:
+      run:
+        working-directory: tools/ce/benchmark
     env:
-      MODE: ${{ inputs.mode }}
+      MODE: compatibility
+      SERVER_SHA: ${{ github.sha }}
+      CANDIDATE_SHA: ${{ github.sha }}
+      PUBLISHED_ATTEMPT: ${{ inputs.published_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.sha }}
+          submodules: true
           persist-credentials: false
+      - name: Verify the published release and pinned benchmark before billing
+        working-directory: .
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+          EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ $PUBLISHED_ATTEMPT == "$GITHUB_RUN_ATTEMPT" && $EXPECTED_SHA == "$GITHUB_SHA" ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          driver=$(git rev-parse HEAD:tools/ce)
+          [[ $driver =~ ^[0-9a-f]{40}$ && $driver == "$(git -C tools/ce rev-parse HEAD)" ]]
+          caller=$(ruby -ryaml -e 'puts YAML.load_file(".github/workflows/dockerhub.yml").fetch("jobs").fetch("benchmark").fetch("uses")')
+          [[ $caller == "git-rust/git-crab-compat/.github/workflows/benchmark.yml@$driver" ]]
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          [[ $VERSION == "$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')" ]]
+          tag="v$VERSION"
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo" | jq -e '.visibility == "public"' >/dev/null
+          gh api "$repo/releases/tags/$tag" | jq -e --arg tag "$tag" '
+            .tag_name == $tag and .draft == false and .prerelease == true and
+            (.published_at | type == "string" and length > 0)' >/dev/null
+          gh api "$repo/git/ref/tags/$tag" | jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" '
+            .ref == ("refs/tags/" + $tag) and .object.type == "commit" and .object.sha == $sha' >/dev/null
+          printf 'DRIVER_SHA=%s\n' "$driver" >> "$GITHUB_ENV"
       - name: Verify access is configured
         env:
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
         run: test -n "$VULTR_API_KEY" || { echo "Missing benchmark VULTR_API_KEY"; exit 1; }
-      - name: Pin GitCrab main independently of the benchmark revision
-        if: inputs.mode != 'firewall'
-        timeout-minutes: 10
-        env:
-          USE_SCHEMA_387: ${{ inputs.use_schema_387 }}
+      - name: Prepare the release checkout and initialize Terraform
         run: |
-          set -euo pipefail
-          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || exit 1
-          server="$RUNNER_TEMP/gitcrab-server"
-          git init -q "$server"
-          git -C "$server" remote add origin https://github.com/git-rust/git-crab.git
-          git -C "$server" fetch --no-tags --depth=1 origin refs/heads/main
-          git -C "$server" checkout -q --detach FETCH_HEAD
-          revision=$(git -C "$server" rev-parse HEAD)
-          [[ $revision =~ ^[0-9a-f]{40}$ ]] || exit 1
-          git -C "$server" submodule update --init --depth 1 -- tools/ce
-          helper=$(git -C "$server" rev-parse HEAD:tools/ce)
-          [[ $helper =~ ^[0-9a-f]{40}$ && $helper == "$(git -C "$server/tools/ce" rev-parse HEAD)" ]] || exit 1
-          ./run prepare "$server"
-          candidate=$revision
-          if [[ ( $MODE == performance || $MODE == full ) && $USE_SCHEMA_387 == true ]]; then
-            candidate=053c3b6e35145867ce0d906c2d7ef1f03aa47f77
-            git -C "$server" fetch --no-tags --depth=1 origin "$candidate"
-          fi
-          printf 'SERVER_SHA=%s\nCANDIDATE_SHA=%s\n' "$revision" "$candidate" >> "$GITHUB_ENV"
-          printf 'Benchmark %s, server checkout %s, candidate %s\n' "$GITHUB_SHA" "$revision" "$candidate"
-      - name: Build the pinned GitCrab server for preflight before billing
-        if: inputs.mode == 'preflight'
-        timeout-minutes: 75
-        env:
-          CARGO_PROFILE_DEV_DEBUG: 0
-          CARGO_INCREMENTAL: 0
-        run: |
-          set -euo pipefail
-          server="$RUNNER_TEMP/gitcrab-server"
-          [[ "$CANDIDATE_SHA" == "$SERVER_SHA" && $(git -C "$server" rev-parse HEAD) == "$SERVER_SHA" ]] || exit 1
-          (cd "$server" && cargo build --locked --bin forge-server)
-          install -Dm755 "$server/target/debug/forge-server" target/release/forge-server
-          sha256sum target/release/forge-server | tee "$RUNNER_TEMP/candidate.sha256"
-      - name: Check migrations, test the benchmark and build the server before billing
-        if: inputs.mode == 'performance' || inputs.mode == 'full'
-        timeout-minutes: 75
-        run: |
-          set -euo pipefail
-          source tools/e8/reverse/schema.sh
-          check_candidate_schema "$CANDIDATE_SHA" --require-local
-          candidate="$RUNNER_TEMP/gitcrab-server"
-          if [[ "$CANDIDATE_SHA" != "$SERVER_SHA" ]]; then
-            candidate="$RUNNER_TEMP/schema-387"
-            git -C server worktree add --detach "$candidate" "$CANDIDATE_SHA"
-          fi
-          [[ $(git -C "$candidate" rev-parse HEAD) == "$CANDIDATE_SHA" ]] || exit 1
-          ./run build --release
-          cargo test --locked --release --examples
-          (cd "$candidate" && cargo build --locked --release --bin forge-server)
-          cp "$candidate/target/release/forge-server" target/release/forge-server
-          sha256sum target/release/forge-server | tee "$RUNNER_TEMP/candidate.sha256"
-      - name: Initialize Terraform and prepare the requested mode
-        run: bash tools/vultr/terraform.sh prepare
+          ./run prepare "$GITHUB_WORKSPACE"
+          bash tools/vultr/terraform.sh prepare
       - name: Verify price and apply the Vultr lab with Terraform
         id: provision
         timeout-minutes: 10
         env:
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
-          CONFIRMED: ${{ inputs.confirm_cost }}
+          CONFIRMED: 'true'
         run: python3 -B tools/vultr/lab.py
       - name: Run isolated checks and collect numeric results
-        if: inputs.mode != 'firewall'
         timeout-minutes: 235
         run: bash tools/vultr/remote.sh
       - name: Destroy the lab with Terraform and verify absence by run and attempt
@@ -157,7 +112,7 @@ jobs:
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
         run: python3 -B tools/vultr/cleanup.py --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
       - name: Upload the filtered report
-        if: always() && !cancelled() && inputs.mode != 'firewall' && steps.provision.outcome == 'success'
+        if: always() && !cancelled() && steps.provision.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}

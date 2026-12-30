@@ -11,6 +11,10 @@ from unittest.mock import patch
 import lab
 
 
+RELEASE_WORKFLOW = "git-rust/git-crab/.github/workflows/dockerhub.yml@refs/heads/main"
+FIREWALL_DISPATCH = dict(GITHUB_REPOSITORY="git-rust/git-crab-compat", MODE="firewall", CONFIRMED="false")
+
+
 def page(kind, items, cursor="", total=None):
     return {kind: items, "meta": {"total": len(items) if total is None else total, "links": {"next": cursor}}}
 
@@ -20,10 +24,12 @@ class Provision(unittest.TestCase):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.base = Path(temp) / "vultr"
         self.base.mkdir()
-        self.env = dict(RUNNER_TEMP=temp, MODE="smoke", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+        self.env = dict(RUNNER_TEMP=temp, MODE="compatibility", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
                         GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
-                        GITHUB_REPOSITORY="git-rust/git-crab-compat", GITHUB_REF_PROTECTED="true",
-                        CONFIRMED="true", VULTR_API_KEY="synthetic-key")
+                        GITHUB_REPOSITORY="git-rust/git-crab", GITHUB_REF_PROTECTED="true",
+                        GITHUB_WORKFLOW_REF=RELEASE_WORKFLOW, CONFIRMED="true", VULTR_API_KEY="synthetic-key",
+                        PUBLISHED_ATTEMPT="2", GITHUB_SHA="a" * 40, SERVER_SHA="a" * 40,
+                        CANDIDATE_SHA="a" * 40, DRIVER_SHA="b" * 40)
         self.enterContext(patch.dict(os.environ, self.env, clear=True))
         self.cloud = self.enterContext(patch("lab.cli", side_effect=self.cli))
         self.tf = self.enterContext(patch("lab.terraform", side_effect=self.terraform))
@@ -99,20 +105,23 @@ class Provision(unittest.TestCase):
 
     def test_dispatch_and_confirmation_required(self):
         for key in ("GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_PROTECTED", "GITHUB_REPOSITORY",
-                    "CONFIRMED", "VULTR_API_KEY"):
+                    "GITHUB_WORKFLOW_REF", "CONFIRMED", "VULTR_API_KEY", "PUBLISHED_ATTEMPT",
+                    "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "SERVER_SHA", "CANDIDATE_SHA", "DRIVER_SHA"):
             with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
                 self.check(2)
         self.tf.assert_not_called()
         self.cloud.assert_not_called()
 
-    def test_server_dispatch_cannot_rent_a_companion_lab(self):
-        with patch.dict(os.environ, GITHUB_REPOSITORY="git-rust/git-crab"):
-            self.check(2)
+    def test_server_dispatch_cannot_rent_outside_the_main_release_workflow(self):
+        for workflow in (RELEASE_WORKFLOW + "-other", RELEASE_WORKFLOW.replace("dockerhub", "benchmark"),
+                         RELEASE_WORKFLOW.replace("refs/heads/main", "refs/tags/v0.1.0")):
+            with self.subTest(workflow=workflow), patch.dict(os.environ, GITHUB_WORKFLOW_REF=workflow):
+                self.check(2)
         self.cloud.assert_not_called()
         self.tf.assert_not_called()
 
     def test_firewall_only_has_no_compute_consent_or_keys(self):
-        with patch.dict(os.environ, MODE="firewall", CONFIRMED="false"):
+        with patch.dict(os.environ, FIREWALL_DISPATCH):
             self.assertIn("firewall verified", self.check(0))
         self.assertEqual(self.actions, [lab.GROUP])
         self.assertFalse((self.base / "ip").exists())
@@ -125,23 +134,35 @@ class Provision(unittest.TestCase):
     def test_mode_and_billing_gate_must_agree(self):
         for mode, consent in (("firewall", "true"), ("smoke", "false"), ("other", "true"),
                               ("firewall", ""), ("firewall", "false ")):
-            with self.subTest(mode=mode), patch.dict(os.environ, MODE=mode, CONFIRMED=consent):
+            dispatch = FIREWALL_DISPATCH | {"MODE": mode, "CONFIRMED": consent}
+            with self.subTest(mode=mode), patch.dict(os.environ, dispatch):
                 self.check(2)
         self.tf.assert_not_called()
         self.cloud.assert_not_called()
 
-    def test_preflight_requires_confirmed_vm_on_protected_main(self):
-        with patch.dict(os.environ, MODE="preflight"):
-            for key in ("CONFIRMED", "GITHUB_REF_PROTECTED"):
-                with self.subTest(key=key), patch.dict(os.environ, {key: "false"}):
+    def test_direct_paid_modes_refuse_before_provider_access(self):
+        with patch("lab.provision") as provision:
+            for mode in ("smoke", "preflight", "compatibility", "performance", "full"):
+                with self.subTest(mode=mode), patch.dict(os.environ, MODE=mode,
+                                                          GITHUB_REPOSITORY="git-rust/git-crab-compat"):
                     self.check(2)
-            self.tf.assert_not_called()
-            self.cloud.assert_not_called()
-            self.check(0)
-        self.assertEqual(self.actions, [lab.GROUP, lab.VM])
-        variables = json.loads((self.base / self.name / "lab.auto.tfvars.json").read_text())
-        self.assertTrue(variables["confirmed"])
-        self.assertFalse(variables["firewall_only"])
+            provision.assert_not_called()
+        for mode in ("smoke", "preflight", "performance", "full", "firewall"):
+            with self.subTest(mode=mode), patch.dict(os.environ, MODE=mode):
+                self.check(2)
+        self.tf.assert_not_called()
+        self.cloud.assert_not_called()
+
+    def test_release_rental_requires_current_published_attempt_and_exact_revisions(self):
+        for change in (dict(PUBLISHED_ATTEMPT="1"), dict(PUBLISHED_ATTEMPT="0", GITHUB_RUN_ATTEMPT="0"),
+                       dict(PUBLISHED_ATTEMPT="02"), dict(PUBLISHED_ATTEMPT="١", GITHUB_RUN_ATTEMPT="١"),
+                       dict(SERVER_SHA="c" * 40), dict(CANDIDATE_SHA="c" * 40), dict(GITHUB_SHA="c" * 40),
+                       dict(GITHUB_SHA="A" * 40, SERVER_SHA="A" * 40, CANDIDATE_SHA="A" * 40),
+                       dict(DRIVER_SHA="B" * 40), dict(DRIVER_SHA="b" * 39)):
+            with self.subTest(change=change), patch.dict(os.environ, change):
+                self.check(2)
+        self.tf.assert_not_called()
+        self.cloud.assert_not_called()
 
     def test_firewall_mode_refuses_unexpected_vm_in_plan(self):
         def extra_instance(work, command, *args):
@@ -150,7 +171,7 @@ class Provision(unittest.TestCase):
                                                         for addr in [lab.GROUP, lab.RULE, lab.VM]]})
             return self.terraform(work, command, *args)
         self.tf.side_effect = extra_instance
-        with patch.dict(os.environ, MODE="firewall", CONFIRMED="false"):
+        with patch.dict(os.environ, FIREWALL_DISPATCH):
             self.assertIn("unexpected Terraform changes", self.check(1))
         self.assertEqual(self.actions, [])
 

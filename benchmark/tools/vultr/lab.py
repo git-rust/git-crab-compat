@@ -204,15 +204,22 @@ def provision(name, *, firewall_only):
 
 def main():
     os.umask(0o077)
-    mode = os.environ.get("MODE")
-    firewall_only = mode == "firewall"
-    if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-            or os.environ.get("GITHUB_REPOSITORY") != "git-rust/git-crab-compat"
-            or os.environ.get("GITHUB_REF") != "refs/heads/main"
-            or os.environ.get("GITHUB_REF_PROTECTED") != "true"
-            or mode not in ("firewall", "smoke", "preflight", "compatibility", "performance", "full")
-            or os.environ.get("CONFIRMED") != ("false" if firewall_only else "true")
-            or not os.environ.get("VULTR_API_KEY", "").strip()):
+    env = os.environ
+    firewall_only = (env.get("GITHUB_REPOSITORY") == "git-rust/git-crab-compat"
+                     and env.get("MODE") == "firewall" and env.get("CONFIRMED") == "false")
+    release = (env.get("GITHUB_REPOSITORY") == "git-rust/git-crab"
+               and env.get("GITHUB_WORKFLOW_REF") == "git-rust/git-crab/.github/workflows/dockerhub.yml@refs/heads/main"
+               and env.get("MODE") == "compatibility" and env.get("CONFIRMED") == "true"
+               and re.fullmatch(r"[1-9][0-9]*", env.get("PUBLISHED_ATTEMPT", ""))
+               and env["PUBLISHED_ATTEMPT"] == env.get("GITHUB_RUN_ATTEMPT")
+               and re.fullmatch(r"[0-9a-f]{40}", env.get("DRIVER_SHA", ""))
+               and re.fullmatch(r"[0-9a-f]{40}", env.get("GITHUB_SHA", ""))
+               and env["GITHUB_SHA"] == env.get("SERVER_SHA") == env.get("CANDIDATE_SHA"))
+    if (env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            or env.get("GITHUB_REF") != "refs/heads/main"
+            or env.get("GITHUB_REF_PROTECTED") != "true"
+            or not (firewall_only or release)
+            or not env.get("VULTR_API_KEY", "").strip()):
         print("Check protected main dispatch, mode, cost confirmation and VULTR_API_KEY.", file=sys.stderr)
         return 2
     try:
