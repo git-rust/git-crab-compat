@@ -40,7 +40,7 @@ class TagPages(unittest.TestCase):
         self.assertEqual(len(cases), len({c["step"] for c in cases}))
         self.assertEqual(len(cases), len({(c["role"], c["target"]) for c in cases}))
         self.assertIn("search=%5Erel-", next(c["target"] for c in cases if c["step"] == "filtered"))
-        self.assertEqual("6513d04332e8db051d4924bf83b81513163f03f1a071e6a3b31de136880ae625",
+        self.assertEqual("d16e1a1b9436d9f61dff19dba4c5bc914aa4955c24da52b3115ea4676451c027",
                          rest_local.request_plan_sha256())
         self.assertNotEqual(tags.digest(), rest_local.request_plan_sha256())
 

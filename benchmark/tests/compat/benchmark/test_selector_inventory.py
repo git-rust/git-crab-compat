@@ -78,7 +78,10 @@ class TestSelectors(unittest.TestCase):
 
     def test_t02_legacy_driver_and_version_pins(self):
         data = repository_report()
+        old_plan = "6513d04332e8db051d4924bf83b81513163f03f1a071e6a3b31de136880ae625"
+        legacy = "af47d8ef7614ef75fa40ed140b07397af92da39e"
         for change in (dict(format_version=True), dict(format_version=2),
+                       dict(request_plan_sha256=old_plan), dict(driver_sha=legacy),
                        dict(request_plan_sha256="b" * 64), dict(routes=data["routes"][::-1]),
                        dict(mock=True), dict(unchanged=1), dict(outcome="difference")):
             with self.subTest(change=change), self.assertRaises(ValueError):
@@ -86,8 +89,18 @@ class TestSelectors(unittest.TestCase):
         del data["format_version"], data["request_plan_sha256"]
         with self.assertRaises(ValueError):
             f.parse("rest", data)
-        data["driver_sha"] = "af47d8ef7614ef75fa40ed140b07397af92da39e"
+        data["driver_sha"] = legacy
         self.assertEqual(len(f.parse("rest", data)["steps"]), 110)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "rest.json").write_bytes(ledger.encode(data))
+            summary, rows, steps = s.collect(dict.fromkeys(data["routes"], "W03"), root,
+                                             data["source_sha_declared"], data["binary_sha256"])
+            self.assertEqual(summary["reports"][0]["request_plan_sha256"], old_plan)
+            self.assertFalse(summary["reports"][0]["current"])
+            self.assertEqual(summary["counts"], {"historical_called": 10})
+            self.assertEqual(sum(r["current_steps"] for r in rows), 0)
+            self.assertFalse(any(step["current"] for step in steps))
 
     def test_t02_missing_reordered_or_relabelled_call(self):
         for phase in ("initial", "reloaded"):

@@ -7,7 +7,8 @@ import rest_requests
 import users
 
 
-REST_PLAN = "6513d04332e8db051d4924bf83b81513163f03f1a071e6a3b31de136880ae625"
+REST_PLAN = "d16e1a1b9436d9f61dff19dba4c5bc914aa4955c24da52b3115ea4676451c027"
+REST_LEGACY_PLAN = "6513d04332e8db051d4924bf83b81513163f03f1a071e6a3b31de136880ae625"
 REST_LEGACY = {"da682601458153e832b4c418856d1ea7953ef0ff", "af47d8ef7614ef75fa40ed140b07397af92da39e"}
 # d68f1347 changed the link rendering oracle, preserving the three denial probes.
 WIKI_SHA = "c44f48531a06572a781d9145163bb89e35dcc108db688831a0576fe7e9cb2616"
@@ -192,6 +193,7 @@ def repository(data):
     if "format_version" in data:
         fields.update(("format_version", "request_plan_sha256"))
         ledger.require(type(data["format_version"]) is int and data["format_version"] == 1
+                       and data["driver_sha"] not in REST_LEGACY
                        and data.get("request_plan_sha256") == REST_PLAN, "unknown T02 format or plan")
     else:
         ledger.require(data["driver_sha"] in REST_LEGACY, "unreviewed legacy T02 driver")
