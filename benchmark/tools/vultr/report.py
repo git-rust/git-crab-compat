@@ -290,7 +290,14 @@ def main():
     stages = (base / "stages").read_text().splitlines()
     raw = base / "results"
     windows = base / "windows"
-    build = {"revision": capacity.digest(os.environ["GITHUB_SHA"], 40),
+    caller = os.environ["GITHUB_SHA"]
+    if os.environ.get("GITHUB_REPOSITORY") == "git-rust/git-crab":
+        if os.environ["SERVER_SHA"] != caller or os.environ["CANDIDATE_SHA"] != caller:
+            raise ValueError("Release revision mismatch")
+        driver = os.environ.get("DRIVER_SHA", "")
+    else:
+        driver = caller
+    build = {"revision": capacity.digest(driver, 40),
              "server_checkout_revision": capacity.digest(os.environ["SERVER_SHA"], 40),
              "server_revision": capacity.digest(os.environ["CANDIDATE_SHA"], 40),
              "ce_revision": capacity.CE, "ce_version": "19.6.2"}

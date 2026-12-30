@@ -1,6 +1,7 @@
 name: Remove expired Vultr labs
 
 on:
+  workflow_call:
   schedule:
     - cron: '17,47 * * * *'
   workflow_dispatch:
@@ -20,33 +21,40 @@ permissions:
   contents: read
   actions: read
 
-defaults:
-  run:
-    working-directory: benchmark
-
 jobs:
   sweep:
     if: >-
-      github.repository == 'git-rust/git-crab-compat' && github.ref == 'refs/heads/main' && github.ref_protected &&
-      (github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.event == 'workflow_dispatch' &&
-         github.event.workflow_run.path == '.github/workflows/benchmark.yml' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      ((github.repository == 'git-rust/git-crab-compat' &&
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.status == 'completed' &&
+         github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main' &&
          github.event.workflow_run.head_repository.full_name == github.repository &&
-         github.event.workflow_run.conclusion != 'success'))
+         github.event.workflow_run.conclusion && github.event.workflow_run.conclusion != 'success' &&
+         ((github.repository == 'git-rust/git-crab-compat' &&
+           github.event.workflow_run.path == '.github/workflows/benchmark.yml') ||
+          (github.repository == 'git-rust/git-crab' &&
+           github.workflow_ref == 'git-rust/git-crab/.github/workflows/compat-cleanup.yml@refs/heads/main' &&
+           github.event.workflow_run.name == 'Docker Hub' &&
+           github.event.workflow_run.path == '.github/workflows/dockerhub.yml'))))
     environment: benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ github.repository == 'git-rust/git-crab' && 'tools/ce/benchmark' || 'benchmark' }}
     env:
-      FINISHED_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
-      FINISHED_ATTEMPT: ${{ github.event.workflow_run.run_attempt || inputs.attempt }}
+      FINISHED_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.run_id || github.event.workflow_run.id }}
+      FINISHED_ATTEMPT: ${{ github.event_name == 'workflow_dispatch' && inputs.attempt || github.event.workflow_run.run_attempt }}
     steps:
       - name: Read cleanup code only from the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
+          submodules: ${{ github.repository == 'git-rust/git-crab' }}
           persist-credentials: false
       - name: Verify the selected benchmark attempt has ended
-        if: github.event_name == 'workflow_dispatch' && (inputs.run_id != '' || inputs.attempt != '')
+        if: github.event_name == 'workflow_run' || inputs.run_id != '' || inputs.attempt != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/vultr/check-attempt.sh

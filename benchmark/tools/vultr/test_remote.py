@@ -41,7 +41,7 @@ esac
 class Remote(unittest.TestCase):
     def exercise(self, mode, status, *, missing=None, early_exit="", failed_read=False,
                  failed_report=False, failed_stage="", expected_stage=None, second_manifest_entry=False,
-                 wrong_candidate=False):
+                 wrong_candidate=False, revisions=None):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             tools = Path(__file__).resolve().parents[1]
@@ -60,7 +60,7 @@ class Remote(unittest.TestCase):
             # Use a closed PATH so a missing stub can never fall back to a real SSH client.
             for name in ("bash", "python3", "grep", "cat", "cut", "sha256sum", "tar", "head"):
                 (root / name).symlink_to(shutil.which(name))
-            for name, script in [("ssh", SSH), ("git", '#!/bin/bash\necho "$GITHUB_SHA"\n')]:
+            for name, script in [("ssh", SSH), ("git", '#!/bin/bash\necho "$CHECKOUT_SHA"\n')]:
                 (root / name).write_text(script)
                 (root / name).chmod(0o700)
             base = root / "vultr"
@@ -85,12 +85,13 @@ class Remote(unittest.TestCase):
                        FAILED_REPORT=str(failed_report), FAILED_STAGE=failed_stage, RUNNER_TEMP=work,
                        MODE=mode, GITHUB_STEP_SUMMARY=str(summary),
                        GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
-                       GITHUB_SHA="a" * 40, SERVER_SHA="d" * 40,
+                       CHECKOUT_SHA="a" * 40, GITHUB_SHA="a" * 40, SERVER_SHA="d" * 40,
                        CANDIDATE_SHA=("d" if mode in ("smoke", "preflight") and not wrong_candidate else "b") * 40)
+            env.update(revisions or {})
             run = subprocess.run(["bash", "tools/vultr/remote.sh"], cwd=root, env=env,
                                  capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, status, run.stderr)
-            if missing or second_manifest_entry or wrong_candidate:
+            if missing or second_manifest_entry or wrong_candidate or (revisions and status):
                 self.assertFalse((root / "ssh-args").exists())
                 self.assertFalse((root / "benchmark.json").exists())
                 return None
@@ -102,10 +103,11 @@ class Remote(unittest.TestCase):
                 self.assertIn(value, args)
             self.assertEqual((base / "known_hosts").read_text(), host)
             self.assertTrue(any("/bin/bash tools/vultr/run.sh" in arg for arg in args))
-            self.assertIn(f"cat > /root/host.sh && bash /root/host.sh {env['GITHUB_SHA']} "
+            self.assertIn(f"cat > /root/host.sh && bash /root/host.sh {env['CHECKOUT_SHA']} "
                           f"{env['SERVER_SHA']} {env['CANDIDATE_SHA']}", args)
             systemd = next(arg for arg in args if "systemd-run" in arg)
             self.assertIn("--working-directory=/opt/git-crab-compat/benchmark", systemd)
+            self.assertIn("--setenv=GITHUB_SHA=" + env["CHECKOUT_SHA"], systemd)
             self.assertIn("--setenv=SERVER_SHA=" + env["SERVER_SHA"], systemd)
             self.assertNotIn("VULTR_API_KEY", systemd)
             self.assertFalse((root / "collect").exists())
@@ -138,6 +140,22 @@ class Remote(unittest.TestCase):
         self.assertEqual(report["ce_version"], "19.6.2")
         self.assertTrue(report["workload_passed"])
         self.assertEqual(report["last_stage"], "completed")
+
+    def test_release_uses_benchmark_checkout_for_host_vm_and_report(self):
+        release = dict(GITHUB_REPOSITORY="git-rust/git-crab", GITHUB_SHA="d" * 40, DRIVER_SHA="a" * 40)
+        report = self.exercise("smoke", 0, revisions=release)
+        self.assertEqual(report["revision"], "a" * 40)
+        self.assertEqual(report["server_checkout_revision"], "d" * 40)
+        self.assertEqual(report["server_revision"], "d" * 40)
+
+    def test_release_rejects_unbound_revisions_before_ssh(self):
+        release = dict(GITHUB_REPOSITORY="git-rust/git-crab", GITHUB_SHA="d" * 40)
+        self.exercise("smoke", 1, revisions=release | {"CHECKOUT_SHA": "d" * 40})
+        for change in (dict(DRIVER_SHA=""), dict(DRIVER_SHA="a" * 39, CHECKOUT_SHA="a" * 39),
+                       dict(DRIVER_SHA="b" * 40), dict(GITHUB_SHA="x", SERVER_SHA="x", CANDIDATE_SHA="x"),
+                       dict(GITHUB_SHA="a" * 40), dict(SERVER_SHA="c" * 40), dict(CANDIDATE_SHA="b" * 40)):
+            with self.subTest(change=change):
+                self.exercise("smoke", 1, revisions=release | {"DRIVER_SHA": "a" * 40} | change)
 
     def test_no_stage_file_cannot_pass_or_hide_workload_exit(self):
         for early_exit, status in ((42, 42), (0, 1)):

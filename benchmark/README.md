@@ -113,33 +113,18 @@ Keep archived E8 files intact. The launcher forwards existing `E7_*`, `E8_*` and
 | `E8_FORGE_SHA`, `E8_DRIVER_SHA` | Default to the linked server and companion commits respectively. Keep the companion checkout unchanged across rounds. |
 | `E8_LAB`, `E8_CHECKPOINT`, `E8_DISPOSABLE_CE_ID` | Private run directory, checkpoint location and full disposable container ID. |
 
-## Optional Vultr run
+## Report a difference
 
-The [companion workflow](../.github/workflows/benchmark.yml) accepts `workflow_dispatch` on protected `main`. Follow the [Vultr setup and cleanup guide](tools/vultr/README.md) first. `./run vultr` only points to that guide. The firewall check creates temporary rules without renting a VM.
+When the same action on isolated GitLab FOSS CE 19.6.2 and GitCrab produces different results, search [GitCrab issues](https://github.com/git-rust/git-crab/issues) for the behavior. Update a match or [file a compatibility issue](https://github.com/git-rust/git-crab/issues/new?template=compatibility.yml) for each distinct server defect. Include both revisions, the benchmark SHA, case and phase, actor role, minimal setup, observed results on both sides and a link to the filtered run. Link the issue from the [compatibility checklist](https://github.com/git-rust/git-crab-compat/issues/73).
 
-```bash
-gh workflow run benchmark.yml -R git-rust/git-crab-compat --ref main \
-  -f mode=firewall -F confirm_cost=false
-```
+Keep harness errors, incomplete measurements and infrastructure failures in [the benchmark tracker](https://github.com/git-rust/git-crab-compat/issues). A source expectation alone still needs a paired run. Follow [private reporting instructions](https://github.com/git-rust/git-crab/blob/main/SECURITY.md) for sensitive findings.
 
-**Billable modes.** All other modes require approval to rent the VM and `confirm_cost=true`. The workflow accepts up to $0.33/hour before tax until destruction. Check that the VM and firewall are gone after the run.
+## Vultr checks after publication
 
-Use the [empty lab preflight](tools/vultr/README.md#check-the-empty-lab) to check isolation and cleanup on one disposable VM before creating any projects. It stops before seeding or round A and gives no compatibility or performance verdict.
+When GitCrab's [Docker Hub workflow](https://github.com/git-rust/git-crab/blob/main/.github/workflows/dockerhub.yml) publishes a new GitHub prerelease from protected `main`, it automatically calls the [workflow pinned by `tools/ce`](../.github/workflows/benchmark.yml). Only the publishing attempt can rent a VM. There is no standalone benchmark dispatch or paid retry. `./run vultr` points to the [setup and cleanup guide](tools/vultr/README.md).
 
-```bash
-gh workflow run benchmark.yml -R git-rust/git-crab-compat --ref main \
-  -f mode=preflight -F confirm_cost=true -F use_schema_387=false
-```
-
-Dispatch the paired performance run separately.
-
-```bash
-gh workflow run benchmark.yml -R git-rust/git-crab-compat --ref main \
-  -f mode=performance -F confirm_cost=true
-```
-
-The workflow resolves GitCrab `main` separately from the companion dispatch SHA. If `use_schema_387` is selected for `performance` or `full`, also record the [alternate server commit](https://github.com/git-rust/git-crab/commit/053c3b6e35145867ce0d906c2d7ef1f03aa47f77) used for the exchange.
+The job runs `MODE=compatibility` for CE import, external reviews, CI history and rollback. It skips paired exchange and performance measurements. A pass cannot authorize round A under [ST-037](https://github.com/git-rust/git-crab-compat/issues/73). Budget at least one billable hour and verify removal of both the VM and firewall.
 
 ## Source history
 
-The shared workload, exchange scripts and evaluator came from [GitCrab 70f92737](https://github.com/git-rust/git-crab/tree/70f927376ace56df691dcff37d963dc7d5f05890). The [#852](https://github.com/git-rust/git-crab/issues/852) driver and workload profiles came from [3e2b4bb9](https://github.com/git-rust/git-crab/tree/3e2b4bb9bc7f46b4d8f757de4d997bf05c7e30bd/tests/compat/benchmark). Use the actual build and checkout identities for each result.
+The shared workload, exchange scripts and evaluator came from [GitCrab 70f92737](https://github.com/git-rust/git-crab/tree/70f927376ace56df691dcff37d963dc7d5f05890). The [#21](https://github.com/git-rust/git-crab-compat/issues/21) driver and workload profiles came from [3e2b4bb9](https://github.com/git-rust/git-crab/tree/3e2b4bb9bc7f46b4d8f757de4d997bf05c7e30bd/tests/compat/benchmark). Use the actual build and checkout identities for each result.
