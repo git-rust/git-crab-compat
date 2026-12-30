@@ -32,6 +32,7 @@ fetch_source() (
 /config/routes*
 /config/authz/
 /config/gitlab.yml.example
+/doc/api/
 /public/-/graphql/introspection_result.json
 /spec/
 /qa/qa/specs/
@@ -101,6 +102,7 @@ PY
     stage=source
     if [[ $# == 2 ]]; then fetch_source; fi
     [[ $(git --no-lazy-fetch -C "$ce" rev-parse HEAD) == "$pin" ]]
+    git --no-lazy-fetch -C "$ce" cat-file -e HEAD:doc/api/openapi/openapi_v3.yaml
 
     stage=build
     export CARGO_TARGET_DIR="$work/target"

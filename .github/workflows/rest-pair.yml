@@ -7,6 +7,21 @@ on:
       - benchmark/tools/vultr/rest_*
       - benchmark/tools/vultr/project_accounts.rb
       - benchmark/tools/vultr/prepare-rest.sh
+      - benchmark/tools/vultr/preflight_runtime.py
+      - benchmark/tools/vultr/preflight.py
+      - benchmark/tools/vultr/iid_pair.py
+      - benchmark/tools/vultr/preflight_clock.py
+      - benchmark/tools/vultr/ce.rb
+      - benchmark/tools/vultr/forge-empty.sh
+      - benchmark/tools/vultr/observe.rb
+      - benchmark/tools/e7/registry-service.sh
+      - benchmark/tests/compat/benchmark/ledger.py
+      - benchmark/tests/compat/benchmark/inventory.py
+      - benchmark/tests/compat/benchmark/oracle.py
+      - benchmark/tests/compat/benchmark/rest.py
+      - benchmark/tests/compat/benchmark/rest_requests.py
+      - benchmark/tests/compat/benchmark/rest_branches.py
+      - benchmark/tests/compat/benchmark/rest_client.py
 
 permissions:
   contents: read

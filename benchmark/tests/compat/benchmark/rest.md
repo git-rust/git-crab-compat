@@ -50,8 +50,7 @@ python3 -B "$b/inventory.py" --ce-source "$ce" --e8 "$e8" \
 ## Run the paired REST diagnostic in a pull request (#92)
 
 The [REST workflow](../../../../.github/workflows/rest-pair.yml) runs only on
-pull requests that change the workflow itself or files under
-`benchmark/tools/vultr/` matching `rest_*`, `project_accounts.rb` or `prepare-rest.sh`.
+pull requests that change a file listed in its `paths` filter.
 It builds the pinned GitCrab server on Ubuntu 24.04 x86-64 and records its
 SHA-256. From `benchmark/`, it runs [prepare-rest.sh](../../../tools/vultr/prepare-rest.sh)
 to verify the ten reviewed mappings before starting either container.
