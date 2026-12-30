@@ -21,6 +21,17 @@ With separate checkouts, start in `git-crab-compat/benchmark` and pass the absol
 
 `./run build` builds only the workload, evaluator and CI artifact tools. `./run inventory` writes the contract IDs and planned checks as JSON. A listed contract earns no compatibility credit. To bind a workload to that inventory, see the [scope compiler](tests/compat/benchmark/inventory.md) and [observation ledger](tests/compat/benchmark/ledger.md).
 
+## Run a driver test
+
+After `./run prepare`, run the examples in the [workload guides](tests/compat/benchmark/inventory.md) and [direct database exchange guide](tests/compat/db_swap/README.md) from `benchmark/`. Use the companion test launcher for both suites. For example, these commands exercise the inventory compiler and the database exchange driver with offline fixtures.
+
+```bash
+python3 -B driver.py run compat.benchmark.test_inventory --timeout 90
+python3 -B driver.py run compat.db_swap.test_bench --timeout 90
+```
+
+When adapting an older `scripts/compat.py run` command for these two suites, keep the test ID and timeout. GitCrab's own compatibility tests still run from its checkout.
+
 ## Run the two-way exchange
 
 Use an isolated Linux host and disposable synthetic data. The driver stops writers, copies databases and storage, runs shell jobs and changes the test instances. Keep credentials, logs, dumps and reports in private directories outside both checkouts. Never point the driver at a production instance.
