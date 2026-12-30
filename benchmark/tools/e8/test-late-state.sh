@@ -177,9 +177,15 @@ deny_late '384 pending closing link' \
     'DELETE FROM review_closing_candidates'
 
 # Changing both the supplied SQL and its applied digest must still fail.
-cp -R migrations "$root/altered"
-printf '\n' >>"$root/altered/0387_project_shared_runners.sql"
-digest=$(sha384sum "$root/altered/0387_project_shared_runners.sql")
+cp -RH migrations "$root/altered"
+altered_sql=$root/altered/0387_project_shared_runners.sql
+[[ ! -L $root/altered && -f $altered_sql && ! -L $altered_sql &&
+   ! $altered_sql -ef migrations/0387_project_shared_runners.sql ]] || {
+    echo 'Expected an independent copy of migration 387' >&2
+    exit 1
+}
+printf '\n' >>"$altered_sql"
+digest=$(sha384sum "$altered_sql")
 source_sql -c "UPDATE _sqlx_migrations SET checksum=decode('${digest%% *}','hex') WHERE version=387"
 if check_sqlx_history "$root/altered" 387 2>"$root/error"; then exit 1; fi
 grep -Fxq 'Unexpected SQLx 387 checksums' "$root/error"
