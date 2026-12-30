@@ -2,6 +2,8 @@
 
 These helpers compare [GitCrab](https://github.com/git-rust/git-crab) with GitLab FOSS CE 19.6.2 and support migration rehearsals. GitCrab builds and runs without this repository or Ruby.
 
+Start with the [GitLab CE Compatibility and Performance Benchmark](benchmark/README.md) to inspect contract IDs, run the two-way database and storage exchange, or read an archived report. The summary separates schema diagnostics, direct startup, conversion, replay and performance.
+
 ## Use from GitCrab
 
 Run these commands from the GitCrab checkout. The submodule pins the helpers to the revision expected by that checkout.
@@ -17,7 +19,7 @@ Use [GitLab FOSS revision 1d622ae](https://gitlab.com/gitlab-org/gitlab-foss/-/t
 | [api](api) | Validate REST responses with `json_schemer` 2.4.0 and export Rails routes | [REST comparisons](https://github.com/git-rust/git-crab/blob/main/tests/compat/README.md#rest-responses) |
 | [qa](qa) | Run pinned GitLab QA suites and collect metadata with the upstream bundle | [GitLab QA](https://github.com/git-rust/git-crab/blob/main/tests/compat/README.md#upstream-gitlab-qa) |
 | [gitaly](gitaly) | Run Gitaly labs and load the profile and work item bridges inside CE | [Adapter labs](https://github.com/git-rust/git-crab/blob/main/interop/gitaly/README.md) |
-| [migration](migration) | Export external diffs and rehearse conversions on isolated snapshots | [External diffs](https://github.com/git-rust/git-crab/blob/main/docs/migration.md#external-merge-request-diffs) and [exchange](https://github.com/git-rust/git-crab/blob/main/tools/e8/exchange.md) |
+| [migration](migration) | Export external diffs and rehearse conversions on isolated snapshots | [External diffs](https://github.com/git-rust/git-crab/blob/main/docs/migration.md#external-merge-request-diffs) and [exchange](benchmark/README.md#run-the-two-way-exchange) |
 
 ## Develop
 
