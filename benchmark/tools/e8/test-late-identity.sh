@@ -292,7 +292,7 @@ if [[ -n ${FORGE_BIN:-} ]]; then
             'access_level',m.access_level,'state',m.state,'expires_at',m.expires_at,'created_at',m.created_at AT TIME ZONE 'UTC',
             'forge_import_restricted',false) FROM members m ORDER BY id" > "$source/members"
     "$FORGE_BIN" import-accounts --source "$source/accounts" --source-instance "$E7_LABEL" > "$work/users.tsv"
-    [[ $(src -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') == 395 ]]
+    [[ $(src -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') == 399 ]]
     git init -q -b main "$root/git"
     git -C "$root/git" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
     git -C "$root/git" bundle create "$root/source.bundle" --all
