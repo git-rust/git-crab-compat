@@ -212,10 +212,10 @@ def summarize(mode, stages, failed, raw, *, build=None, windows=None):
     if mode in ("performance", "full"):
         sequence.append("paired")
     sequence.append("completed")
-    if not stages or stages != sequence[:len(stages)] or (not failed and stages != sequence):
+    if stages != sequence[:len(stages)] or (not failed and stages != sequence):
         raise ValueError("Missing or unexpected workload stages")
-    report = {"mode": mode, "last_stage": stages[-1], "workload_passed": not failed}
-    checks = report["checks"] = dict.fromkeys(sequence[:-1], "skipped")
+    report = {"mode": mode, "last_stage": stages[-1] if stages else "unavailable", "workload_passed": not failed}
+    checks = report["checks"] = dict.fromkeys(sequence[:-1], "skipped" if stages else "missing")
     for stage in stages:
         if stage in checks:
             checks[stage] = "failed" if failed and stage == stages[-1] else "passed"

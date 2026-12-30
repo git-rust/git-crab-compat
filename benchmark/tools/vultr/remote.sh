@@ -44,7 +44,11 @@ remote "systemd-run --quiet --wait --collect --pipe --slice=gitcrab.slice \
   --setenv=GITHUB_REF=$GITHUB_REF --setenv=GITHUB_EVENT_NAME=$GITHUB_EVENT_NAME \
   --setenv=SERVER_SHA=$SERVER_SHA --setenv=CANDIDATE_SHA=$CANDIDATE_SHA --setenv=APPROVED_BINARY_SHA256=$digest /bin/bash tools/vultr/run.sh \
   > /var/tmp/gc-run/workload.log 2>&1" </dev/null || status=$?
-remote 'head -c 1024 /var/tmp/gc-run/stages' > "$base/stages"
+if ! remote 'head -c 1024 /var/tmp/gc-run/stages' > "$base/stages" || [[ ! -s $base/stages ]]; then
+    echo 'Workload stages unavailable.' >&2
+    : > "$base/stages"
+    (( status != 0 )) || status=1
+fi
 if grep -Fxq paired "$base/stages"; then
     remote 'cd /var/tmp/gc-run/paired && for f in b/results/report.json a/results/report.json; do
         if test -s "$f"; then head -c 8388608 "$f"; break; fi

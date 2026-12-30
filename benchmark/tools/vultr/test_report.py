@@ -165,8 +165,17 @@ class Report(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     report.main()
 
+    def test_missing_stages_only_allowed_for_failed_workload(self):
+        result = report.summarize("performance", [], True, b'{"passed":true}')
+        self.assertFalse(result["workload_passed"])
+        self.assertEqual(result["last_stage"], "unavailable")
+        self.assertEqual(result["checks"], dict.fromkeys(PAIRED[:-1], "missing"))
+        self.assertNotIn("e8", result)
+        with self.assertRaises(ValueError):
+            report.summarize("performance", [], False, None)
+
     def test_reject_stage_injection_or_skipped_work(self):
-        for stages in [[], ["::warning::test"], ["cgroup", "completed"]]:
+        for stages in [["::warning::test"], ["cgroup", "completed"]]:
             with self.assertRaises(ValueError):
                 report.summarize("smoke", stages, True, None)
         short = ["cgroup", "clients", "smoke", "completed"]
