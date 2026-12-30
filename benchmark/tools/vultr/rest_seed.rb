@@ -1,0 +1,129 @@
+require 'base64'
+require 'tmpdir'
+require_relative 'project_accounts'
+
+module RestSeed
+  # The same empty tree, message and identities as rest_local.seed and git_ops._environment.
+  COMMIT = '8435a507ac234293fcf1488a4c75543444bb79c6'.freeze
+  PROJECT = 'swap-lab/sample'.freeze
+
+  module_function
+
+  def git_path
+    bin = '/opt/gitlab/embedded/bin'
+    versions = Dir.glob("#{bin}/gitaly-git*").select { |p| p.match?(%r{/gitaly-git(-v?[0-9.]+)?\z}) }
+    candidates = ["#{bin}/git", *versions, *Dir.glob('/opt/gitlab/embedded/libexec/gitaly/git*/git')]
+    candidates.find { |path| File.file?(path) && File.executable?(path) } || raise('missing embedded Git')
+  end
+
+  def git(root, *args, auth: {})
+    env = { 'PATH' => '/opt/gitlab/embedded/bin:/usr/bin:/bin', 'HOME' => root, 'LC_ALL' => 'C',
+            'GIT_CONFIG_NOSYSTEM' => '1', 'GIT_CONFIG_GLOBAL' => '/dev/null', 'GIT_TERMINAL_PROMPT' => '0',
+            'GIT_ALLOW_PROTOCOL' => 'http', 'GIT_CEILING_DIRECTORIES' => File.dirname(root) }
+    %w[AUTHOR COMMITTER].each do |role|
+      env["GIT_#{role}_NAME"] = 'Swap owner'
+      env["GIT_#{role}_EMAIL"] = 'swapowner@example.invalid'
+      env["GIT_#{role}_DATE"] = '2024-01-01T00:00:00Z'
+    end
+    out, _, status = Open3.capture3(env.merge(auth), git_path, '-c', 'http.followRedirects=false',
+                                    *args, chdir: root, unsetenv_others: true)
+    raise 'fixture Git failed' unless status.success?
+    out
+  end
+
+  def auth(username, token)
+    value = Base64.strict_encode64("#{username}:#{token}")
+    { 'GIT_CONFIG_COUNT' => '1', 'GIT_CONFIG_KEY_0' => 'http.extraHeader',
+      'GIT_CONFIG_VALUE_0' => "Authorization: Basic #{value}" }
+  end
+
+  def remote(side)
+    "http://127.0.0.1:#{ProjectAccounts::PORTS.fetch(side)}/#{PROJECT}.git"
+  end
+
+  def refs(side, username, token)
+    Dir.mktmpdir do |root|
+      git(root, 'ls-remote', '--symref', remote(side), auth: auth(username, token))
+    end
+  end
+
+  def push(side, username, token)
+    Dir.mktmpdir do |root|
+      git(root, 'init', '--template=', '--initial-branch=main')
+      git(root, 'commit', '--allow-empty', '-m', 'T02 branch fixture [skip ci]')
+      git(root, 'branch', 'zulu')
+      raise 'unexpected root commit' unless git(root, 'rev-parse', 'HEAD').strip == COMMIT
+      yield 'seed-push' if block_given?
+      git(root, 'push', '--atomic', remote(side), 'main', 'zulu', auth: auth(username, token))
+    end
+    yield 'seed-refs' if block_given?
+    expected = ["ref: refs/heads/main\tHEAD", "#{COMMIT}\tHEAD", "#{COMMIT}\trefs/heads/main", "#{COMMIT}\trefs/heads/zulu"]
+    raise 'unexpected refs' unless refs(side, username, token).lines(chomp: true).sort == expected.sort
+  end
+
+  def configure_ce(pid)
+    script = <<~RUBY_SCRIPT
+      project = Project.find(#{pid})
+      abort unless Project.count == 1 && project.full_path == 'swap-lab/sample' && project.private?
+      Feature.disable(:use_new_branches_finder_api)
+      Feature.disable(:branch_list_keyset_pagination)
+      Feature.enable(:only_positive_pagination_values)
+      abort unless Feature.enabled?(:use_new_branches_finder_api, project) == false
+      abort unless Feature.enabled?(:branch_list_keyset_pagination, project) == false
+      abort unless Feature.enabled?(:only_positive_pagination_values, project) == true
+    RUBY_SCRIPT
+    _, _, status = Open3.capture3('/opt/gitlab/bin/gitlab-rails', 'runner', '-', stdin_data: script)
+    raise 'CE fixture flags' unless status.success?
+  end
+
+  def request(side, token, path, body = nil)
+    status, data = ProjectAccounts.request(side, token, body ? 'POST' : 'GET', path, body)
+    raise 'unexpected fixture response' unless status == (body ? 201 : 200)
+    data
+  end
+
+  def id(row)
+    value = row.fetch('id')
+    raise 'invalid id' unless value.is_a?(Integer) && value.positive?
+    value
+  end
+
+  def create(side, &progress)
+    yield 'seed-accounts' if block_given?
+    accounts = ProjectAccounts.create(side)
+    tokens = { 'owner' => accounts.fetch('owner'), 'reporter' => accounts.fetch('reporter'),
+               'outsider' => accounts.fetch('developer') }
+    yield 'seed-actors' if block_given?
+    actors = tokens.transform_values { |token| request(side, token, '/user') }
+    ids = actors.transform_values { |actor| id(actor) }
+    raise 'duplicate actor' unless ids.values.uniq.size == 3
+    owner = tokens.fetch('owner')
+    yield 'seed-empty' if block_given?
+    %w[/groups /projects].each { |path| raise 'nonempty fixture' unless request(side, owner, path) == [] }
+    yield 'seed-group' if block_given?
+    group = request(side, owner, '/groups', 'name' => 'swap-lab', 'path' => 'swap-lab', 'visibility' => 'private')
+    raise 'unexpected group' unless group.values_at('path', 'visibility') == %w[swap-lab private]
+    yield 'seed-project' if block_given?
+    project = request(side, owner, '/projects', 'namespace_id' => id(group), 'name' => 'sample',
+                      'path' => 'sample', 'visibility' => 'private', 'default_branch' => 'main',
+                      'repository_access_level' => 'enabled', 'merge_requests_access_level' => 'enabled',
+                      'initialize_with_readme' => false, 'auto_devops_enabled' => false, 'builds_access_level' => 'disabled')
+    pid = id(project)
+    raise 'unexpected project' unless project.values_at('path_with_namespace', 'visibility') == [PROJECT, 'private']
+    yield 'seed-grant' if block_given?
+    members = "/projects/#{pid}/members"
+    request(side, owner, members, 'user_id' => ids['reporter'], 'access_level' => 20)
+    levels = request(side, owner, "#{members}/all").to_h { |row| [id(row), row.fetch('access_level')] }
+    raise 'unexpected access' unless levels[ids['reporter']] == 20 && !levels.key?(ids['outsider'])
+    if side == 'ce'
+      yield 'seed-flags' if block_given?
+      configure_ce(pid)
+    end
+    yield 'seed-git' if block_given?
+    push(side, actors.fetch('owner').fetch('username'), owner, &progress)
+    yield 'seed-ci' if block_given?
+    status, updated = ProjectAccounts.request(side, owner, 'PUT', "/projects/#{pid}", 'builds_access_level' => 'enabled')
+    raise 'CI enable failed' unless status == 200 && id(updated) == pid && updated['builds_access_level'] == 'enabled'
+    { 'tokens' => tokens, 'ids' => ids, 'project' => pid, 'commit' => COMMIT }
+  end
+end

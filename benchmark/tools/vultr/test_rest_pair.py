@@ -1,0 +1,268 @@
+"""Synthetic REST pair. All Docker, clock and evidence operations are local doubles."""
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import preflight_runtime
+import rest_pair
+
+IDS = {"ce": "a" * 64, "forge": "b" * 64}
+LABELS = {"ce": "c" * 32, "forge": "d" * 32}
+SCRIPTS = ("project_accounts.rb", "rest_seed.rb", "rest_observer.rb", "rest_fixture.rb")
+SUMMARY = '{"behavioral_passes":0,"statuses":{"match":30},"slice_match":true}'
+
+
+class Pair(unittest.TestCase):
+    def new_lab(self):
+        self.lab = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.lab / "reviewed").mkdir()
+        self.inputs = self.lab / "inputs"
+        self.inputs.mkdir()
+        self.runtime.prepare.return_value = self.inputs
+        self.events = []
+
+    def setUp(self):
+        self.runtime = self.enterContext(patch.object(rest_pair, "runtime"))
+        self.new_lab()
+        for name in SCRIPTS:
+            (self.lab / name).write_bytes(b"fixture")
+        self.enterContext(patch.object(rest_pair, "HERE", self.lab))
+        self.stdout = self.enterContext(redirect_stdout(StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(StringIO()))
+        self.runtime.RUBY = "/opt/gitlab/embedded/bin/ruby"
+        self.runtime.container.side_effect = self.container
+        self.runtime.observe.side_effect = self.facts
+        self.runtime.docker.side_effect = self.docker
+        self.owners = {"gitcrab.preflight=" + LABELS[side]: cid for side, cid in IDS.items()}
+        self.runtime.owned.side_effect = self.owners.get
+        self.states = {cid: f"{cid} true 2026-01-01T00:00:00Z {LABELS[side]} none" for side, cid in IDS.items()}
+        self.clock = self.enterContext(patch.object(rest_pair.preflight_clock, "verify"))
+        self.clock.return_value = dict(start_ns="1000000000", end_ns="1010000000", resolution_ns=1,
+                                       boot_sha256="e"*64, restarted=True, missing_rejected=True, changed_rejected=True)
+        self.evidence = Mock()
+        self.enterContext(patch.dict(sys.modules, rest_evidence=self.evidence))
+        self.evidence.capture.side_effect = self.capture
+        self.evidence.verify.side_effect = self.verify
+        self.expected = object()
+        self.summary = SUMMARY
+        self.seeds = {side: {"project": i, "commit": "f"*40} for i, side in enumerate(IDS, 1)}
+        self.response = dict(status=404, headers={}, body={"message": "private"}, transport=True,
+                             fixture_ok=True, effects=[])
+        self.finish = "ready"
+        self.cleanup_failure = self.change = self.error = None
+        self.fail_at = ("ce", "read")
+
+    @contextmanager
+    def container(self, side, inputs):
+        self.assertEqual(inputs, self.inputs)
+        self.events.append("start-" + side)
+        try:
+            yield IDS[side]
+        finally:
+            self.events.append("cleanup-" + side)
+            if self.cleanup_failure == side:
+                raise RuntimeError("private")
+
+    def facts(self, side, cid):
+        self.assertEqual(cid, IDS[side])
+        ce = side == "ce"
+        stores = dict.fromkeys(rest_pair.preflight.STORES, 11 if ce else 12)
+        if ce:
+            stores["keys"] = 13
+        return dict(uid=999 if ce else 65534, netns=21 if ce else 22, cpu_max=300000,
+                    memory_bytes=12884901888, stores=stores, key_sha256=LABELS[side]*2)
+
+    def docker(self, *args, **kwargs):
+        if args[0] == "inspect":
+            self.assertIn(".State.StartedAt", args[-2])
+            self.assertIn(".State.Running", args[-2])
+            self.assertIn("gitcrab.preflight", args[-2])
+            self.assertIn(".HostConfig.NetworkMode", args[-2])
+            return self.states[args[-1]]
+        side, action = args[4:6]
+        self.assertEqual(args[:4], ("exec", IDS[side], self.runtime.RUBY, "/inputs/rest_fixture.rb"))
+        self.assertIn("fail-" + action, kwargs["failure_codes"])
+        self.events.append(action + "-" + side)
+        if self.error and self.fail_at == (side, action):
+            failure = subprocess.CompletedProcess(args, 1, b"", (self.error + "\n").encode())
+            with patch.object(subprocess, "run", return_value=failure):
+                return preflight_runtime.docker(*args, **kwargs)
+        if action == "seed":
+            return json.dumps(self.seeds[side])
+        if action == "read":
+            self.assertIn("fail-observer", kwargs["failure_codes"])
+            self.assertEqual(args[6:], self.current)
+            return json.dumps(self.response)
+        self.assertEqual(action, "finish")
+        return self.finish
+
+    def capture(self, lab, initial, seeds, request):
+        self.assertEqual(lab, self.lab)
+        self.assertEqual(initial, {side: self.facts(side, cid) for side, cid in IDS.items()})
+        self.assertEqual(seeds, self.seeds)
+        self.events.append("capture")
+        if self.change:
+            self.change()
+        for side in ("reference", "candidate"):
+            for role, method, target in self.plan:
+                self.current = (role, method, target)
+                self.assertEqual(request(side, role, target, method),
+                                 dict(self.response, method=method, request=target))
+        return self.expected
+
+    @property
+    def plan(self):
+        return json.loads((self.inputs / "rest_plan.json").read_text())
+
+    def verify(self, lab, expected):
+        self.assertEqual(lab, self.lab)
+        self.assertIs(expected, self.expected)
+        self.assertEqual(self.events[-2:], ["cleanup-forge", "cleanup-ce"])
+        self.events.append("verify")
+        return self.summary
+
+    def rejected(self):
+        if self.events:
+            self.new_lab()
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertNotIn("private", self.stderr.getvalue())
+        self.assertEqual(self.events[-2:], ["cleanup-forge", "cleanup-ce"])
+        self.evidence.verify.assert_not_called()
+
+    def test_exact_plan_and_both_cleanups_before_summary(self):
+        self.assertEqual(rest_pair.main([str(self.lab)]), 0, self.stderr.getvalue())
+        self.assertEqual(self.stdout.getvalue(), SUMMARY + "\n")
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual({p.name for p in self.inputs.iterdir()}, {*SCRIPTS, "rest_plan.json"})
+        for p in self.inputs.iterdir():
+            self.assertEqual(p.stat().st_mode & 0o777, 0o644)
+        plan = rest_pair.rest_requests
+        expected = {(role, route.split()[0], target) for role in plan.ROLES for route in plan.ROUTES
+                    for target in plan.targets(role, route).values()}
+        self.assertEqual([tuple(row) for row in self.plan], sorted(expected))
+        self.assertEqual(self.events, ["start-ce", "start-forge", "seed-ce", "seed-forge", "capture",
+                                       *(["read-ce"] * len(expected)), *(["read-forge"] * len(expected)),
+                                       "finish-ce", "finish-forge", "cleanup-forge", "cleanup-ce", "verify"])
+
+    def test_isolation_failure_prevents_writes(self):
+        with patch.object(rest_pair.preflight, "controls", side_effect=ValueError("private")):
+            self.rejected()
+        self.assertNotIn("seed-ce", self.events)
+
+    def test_difference_keeps_verified_summary_but_fails(self):
+        self.summary = '{"behavioral_passes":0,"statuses":{"match":29,"difference":1},"slice_match":false}'
+        self.assertEqual(rest_pair.main([str(self.lab)]), 1)
+        self.assertEqual(self.stdout.getvalue(), self.summary + "\n")
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_invalid_clock_prevents_provisioning(self):
+        self.clock.return_value["restarted"] = False
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.runtime.container.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_changed_commit_prevents_capture(self):
+        self.seeds["forge"]["commit"] = "0"*40
+        self.rejected()
+        self.evidence.capture.assert_not_called()
+
+    def test_untyped_project_prevents_capture(self):
+        self.seeds["ce"]["project"] = True
+        self.rejected()
+        self.evidence.capture.assert_not_called()
+
+    def test_allowlisted_response_preserves_negative_observer_facts(self):
+        self.response.update(transport=False, fixture_ok=False, effects=["unexpected"])
+        self.summary = '{"behavioral_passes":0,"statuses":{"lab_error":30},"slice_match":false}'
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), self.summary + "\n")
+
+    def test_incomplete_or_unverified_data_has_no_summary(self):
+        self.evidence.verify.side_effect = ValueError("private")
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), "verify\n")
+
+    def test_invalid_oracle_takes_priority_over_difference(self):
+        self.summary = '{"statuses":{"match":28,"difference":1,"invalid_oracle":1},"slice_match":false}'
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), self.summary + "\n")
+
+    def test_rejects_replaced_stopped_or_relabelled_container_before_read(self):
+        cid = IDS["ce"]
+        original = self.states[cid]
+        for old, new in ((cid, IDS["forge"]), ("true", "false"), ("2026", "2027"),
+                         (LABELS["ce"], LABELS["forge"]), ("none", "bridge")):
+            with self.subTest(field=old):
+                self.states[cid] = original
+                self.change = lambda: self.states.update({cid: original.replace(old, new)})
+                self.rejected()
+                self.assertIn("capture", self.events)
+                self.assertNotIn("read-ce", self.events)
+
+    def test_ownership_loss_stops_before_read(self):
+        self.change = self.owners.clear
+        self.rejected()
+        self.assertNotIn("read-ce", self.events)
+
+    def test_unplanned_target_never_reaches_fixture(self):
+        self.evidence.capture.side_effect = lambda *a: a[-1]("reference", "anonymous", "/private", "GET")
+        self.rejected()
+        self.assertNotIn("read-ce", self.events)
+
+    def test_observer_cannot_replace_method_or_request(self):
+        self.response["method"] = "POST"
+        self.rejected()
+        self.assertNotIn("read-forge", self.events)
+
+    def test_only_known_failure_code_is_public(self):
+        self.error = "fail-observer"
+        self.rejected()
+        self.assertEqual(self.stderr.getvalue(), "read-ce fail-observer\n")
+
+    def test_seed_and_observer_failure_codes_include_the_failing_side(self):
+        for action, side, prefix, steps in (
+            ("seed", "ce", "seed", "accounts actors empty group project grant flags git push refs ci"),
+            ("read", "forge", "observer", "project owner reporter outsider tags pipelines children mrs comments refs"),
+            ("seed", "forge", "observer", "owner"),
+            ("finish", "ce", "observer", "refs"),
+        ):
+            for step in steps.split():
+                code = f"{prefix}-{step}"
+                with self.subTest(side=side, action=action, code=code):
+                    self.fail_at = (side, action)
+                    self.error = code
+                    self.rejected()
+                    self.assertEqual(self.stderr.getvalue().splitlines()[-1], f"{action}-{side} {code}")
+
+    def test_raw_failure_detail_stays_private(self):
+        for detail in ("fail-observer private", "observer-owner\nprivate", "seed-private"):
+            with self.subTest(detail=detail):
+                self.error = detail
+                self.rejected()
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "read-ce")
+
+    def test_bad_finish_prevents_verification(self):
+        self.finish = "ready private"
+        self.rejected()
+
+    def test_cleanup_failure_prevents_verification(self):
+        for side in IDS:
+            with self.subTest(side=side):
+                self.cleanup_failure = side
+                self.rejected()
+                self.assertIn("finish-forge", self.events)
+
+    def test_interruption_restores_handlers(self):
+        previous = signal.getsignal(signal.SIGTERM)
+        self.change = lambda: signal.raise_signal(signal.SIGTERM)
+        self.rejected()
+        self.assertEqual(signal.getsignal(signal.SIGTERM), previous)

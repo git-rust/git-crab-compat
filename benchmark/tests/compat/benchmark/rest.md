@@ -47,6 +47,34 @@ python3 -B "$b/inventory.py" --ce-source "$ce" --e8 "$e8" \
     --reviews "$work/register/review.jsonl" --out "$work/reviewed"
 ```
 
+## Run the paired REST diagnostic in a pull request (#92)
+
+The [REST workflow](../../../../.github/workflows/rest-pair.yml) runs only on
+pull requests that change the workflow itself or files under
+`benchmark/tools/vultr/` matching `rest_*`, `project_accounts.rb` or `prepare-rest.sh`.
+It builds the pinned GitCrab server on Ubuntu 24.04 x86-64 and records its
+SHA-256. From `benchmark/`, it runs [prepare-rest.sh](../../../tools/vultr/prepare-rest.sh)
+to verify the ten reviewed mappings before starting either container.
+
+[rest_pair.py](../../../tools/vultr/rest_pair.py) seeds separate, loopback-only
+GitLab CE 19.6.2 and GitCrab instances. On CE, [the seed](../../../tools/vultr/rest_seed.rb)
+disables `use_new_branches_finder_api` and `branch_list_keyset_pagination`,
+enables `only_positive_pagination_values` and verifies all three for the project.
+The comparison covers only this configuration.
+
+One attempt covers ten routes and three roles. The F02 ledger records **104
+observations** on leg A (52 per side) and **520 blocked entries** across the
+five other legs. F01 remains blocked. Even 30 matches give no Round A credit
+and leave `behavioral_passes` at zero.
+
+After container cleanup, `rest_pair.py` verifies the private bundle. Exit 0 means
+all 30 cases matched. Exit 1 means at least one difference. Exit 2 means the
+comparison was incomplete or invalid. CI retains a filtered JSON summary
+with counts, hashes and first differences when available. On a capture failure,
+CI logs the stage and any recognized error code. Credentials stay in the
+disposable containers. The exit trap deletes the private directory under
+`$RUNNER_TEMP` that holds raw responses and evidence. CI uploads no artifacts.
+
 ## Run the read-only slice
 
 The [repository adapter](rest_branches.py) needs an isolated A pair, private
