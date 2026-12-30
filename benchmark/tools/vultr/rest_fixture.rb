@@ -12,9 +12,18 @@ class RestFixture
 
   class UniqueFields < Hash
     def []=(key, value)
-      raise if key?(key)
+      raise JSON::ParserError if key?(key)
       super
     end
+  end
+
+  # Older json versions rely on []=, newer ones may merge keys before object_class runs.
+  STRICT_JSON = { object_class: UniqueFields, allow_duplicate_key: false }.freeze
+  REJECTS_DUPLICATES = begin
+    JSON.parse('{"a":1,"a":2}', **STRICT_JSON)
+    false
+  rescue JSON::ParserError
+    true
   end
 
   def initialize(side, seed, observer, path: nil, plan: '/inputs/rest_plan.json')
@@ -25,6 +34,7 @@ class RestFixture
 
   def cli(phase, *args)
     @failure = 'fail-read'
+    raise unless REJECTS_DUPLICATES
     case phase
     when 'seed'
       @failure = 'fail-seed'
@@ -83,7 +93,7 @@ class RestFixture
     File.open(@path, File::RDONLY | File::NOFOLLOW) do |file|
       stat = file.stat
       raise unless stat.file? && stat.owned? && stat.nlink == 1 && (stat.mode & 0o777) == 0o600
-      JSON.parse(file.read, object_class: UniqueFields)
+      JSON.parse(file.read, **STRICT_JSON)
     end
   end
 
@@ -128,7 +138,7 @@ class RestFixture
         raw << chunk
       end
       raise if head && !raw.empty?
-      body = JSON.parse(raw, object_class: UniqueFields) unless head
+      body = JSON.parse(raw, **STRICT_JSON) unless head
       raise unless head || body.is_a?(Hash) || body.is_a?(Array)
       result = { status: Integer(response.code), headers: headers, body: body, transport: true }
     end

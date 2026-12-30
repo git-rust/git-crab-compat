@@ -117,7 +117,7 @@ class RestFixtureTest < Minitest::Test
 
   def test_failure_does_not_export_private_data
     invoke('seed')
-    [['{'], ['true'], ['{"a":1,"a":2}'], ['{"name":"reader-key"}'],
+    [['{'], ['true'], ['{"name":"reader-key"}'],
      ['[' + ' ' * (256 * 1024 - 1), ']']].each do |chunks|
       @chunks = chunks
       invoke('read', *GET, failure: 'fail-read')
@@ -125,6 +125,18 @@ class RestFixtureTest < Minitest::Test
     end
     @chunks = ['[' + ' ' * (256 * 1024 - 2), ']']
     assert_equal [], JSON.parse(invoke('read', *GET)).fetch('body')
+  end
+
+  def test_duplicate_keys_in_responses_and_saved_state
+    invoke('seed')
+    ['{"a":1,"a":2}', '[{"data":{"a":1,"\u0061":2}}]'].each do |body|
+      @chunks = [body]
+      invoke('read', *GET, failure: 'fail-read')
+      assert_equal %i[request check], @events.last(2)
+    end
+    File.write(@path, File.read(@path).sub('{', '{"project":17,'))
+    invoke('read', *GET, failure: 'fail-read')
+    assert_equal 2, @events.count(:request)
   end
 
   def test_every_phase_requires_observer_confirmation
