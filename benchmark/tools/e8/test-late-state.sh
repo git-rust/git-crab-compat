@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by test-schema.sh for the isolated 387 and 395 databases.
+# Sourced by test-schema.sh for the isolated 387 and 399 databases.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
 [[ ( $PGDATABASE == late_state || $PGDATABASE == current_state ) && $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]

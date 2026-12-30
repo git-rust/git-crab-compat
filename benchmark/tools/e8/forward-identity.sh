@@ -67,7 +67,7 @@ SQL
 check_forward_receipts() {
     local schema
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $schema == 387 || $schema == 395 ]] || return 0
+    [[ $schema == 387 || $schema == 395 || $schema == 399 ]] || return 0
     [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
        $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
         echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
@@ -82,7 +82,7 @@ forward_identity() {
     case $schema in
         28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) [[ ! -e $file ]]; return ;;
         387) current=false ;;
-        395) current=true ;;
+        395|399) current=true ;;
         *) echo 'Unsupported target schema for CE identity recovery.' >&2; return 1 ;;
     esac
     if [[ ! -e $file ]]; then

@@ -162,7 +162,7 @@ def classify(result, version, count):
     snapshot.require(result.returncode == 1 and not result.stdout, "reverse gate failed")
     messages = {
         f"Unsupported SQLx migration {version}\nReverse conversion requires a complete SQLx history "
-        "ending at 284-311 or 315-320, or a pinned tree at 387 or 395.": "unsupported",
+        "ending at 284-311 or 315-320, or a pinned tree at 387, 395 or 399.": "unsupported",
         f"SQLx migration history does not match the supported GitCrab schema through {version}.": "history",
         "Cannot replay unexpected wiki page on CE": "wiki",
         "Cannot replay migration state on CE": "migration_runs",
@@ -187,7 +187,7 @@ def reverse(env, folder, expected, version, head, control="baseline"):
 
 def controls(fwd, rev, end):
     """Keep SQL mismatches distinct from an error running the laboratory."""
-    if end in (387, 395):
+    if end in (387, 395, 399):
         return False
     forward_cases = {"baseline": (True, True), "marker": (False, True), "release_links": (True, False)}
     reverse_cases = {(v, "baseline"): "accepted" for v in (311, 315, 320)}

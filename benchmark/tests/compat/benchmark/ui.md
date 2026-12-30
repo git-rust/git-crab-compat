@@ -19,15 +19,15 @@ diagnostic. Editing both the inventory and lock cannot establish provenance.
 
 ## What the two families measure
 
-- `ui.jsonl` contains 358 page entries and 145 web states keyed by `(kind,id)`.
+- `ui.jsonl` contains 358 page entries and 149 web states keyed by `(kind,id)`.
   Each state retains the original path, aliases, role, action, template, expected
   requests, handler, test and known differences. E8 assignments retain their
   original role and client separately. The proposed Chromium matrix is recorded
   alongside the actual locked clients and roles.
-- 128 states map to 108 different page entries. In the route manifest, `=`
+- 132 states map to 112 different page entries. In the route manifest, `=`
   selects the action and an explicit entry selects that bundle. The other 17
   states, including `explore/project topic`, have no declared page script.
-  They still need a browser check. 250 entries await route review. A filename
+  They still need a browser check. 246 entries await route review. A filename
   alone does not determine a URL. See CE `app/helpers/webpack_helper.rb` lines
   54–93 for action normalization, variant selection and parent lookup.
 - `ui.json` records scope, catalog digest and unresolved work. A successful

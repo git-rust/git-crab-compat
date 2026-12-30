@@ -71,7 +71,7 @@ class ReverseInventory(unittest.TestCase):
         self.assertEqual(current[388]["source"], "migrations/0388_project_remove_source_branch.sql")
         self.assertNotEqual(current[388]["sha384"], reverse.review()[-1]["sha384"])
         self.assertNotIn(393, current)
-        for end in (387, 395):
+        for end in (387, 395, 399):
             prefix = {k: v for k, v in current.items() if k <= end}
             self.assertTrue(conversion.history(prefix, archive_for(prefix)["sqlx_applied"])["valid"])
             del prefix[384]

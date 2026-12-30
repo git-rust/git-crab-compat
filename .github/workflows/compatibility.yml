@@ -35,7 +35,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: git-rust/git-crab
-          ref: fca7efdd5c05320d99bea155539c7581d1edcf90
+          ref: 19d3158e10b654b193d9730620d992fafbebbfe1
           path: gitcrab-server
           persist-credentials: false
       - name: Prepare the benchmark workspace

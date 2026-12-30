@@ -7,7 +7,7 @@ EXPECTED = {
     "rest": (1544, 311, "T02"),
     "graphql_operations": (991, 193, "T03"),
     "graphql_roots": (953, 30, "T03"),
-    "web_state": (145, 55, "T04"),
+    "web_state": (149, 55, "T04"),
     "page_entry": (358, None, "T04"),
     "gap": (21, None, None),
 }
