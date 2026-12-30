@@ -96,16 +96,10 @@ jobs:
                       stage = "cleanup-forge"
                   stage = "cleanup-ce"
           except Exception as error:
-              codes = {
-                  "docker_pull", "docker_image", "docker_create", "docker_start", "docker_inspect",
-                  "docker_ps", "docker_exec", "docker_rm", "image_id", "binary_digest", "invalid_lab",
-                  "container_stopped", "container_owner", "container_cleanup", "readiness_timeout",
-                  "observation_failed", "observation_json", "observe_network", "observe_limits",
-                  "observe_processes", "observe_storage", "observe_mail", "observe_key",
-                  "observe_callback", "observe_inputs",
-              }
-              reason = str(error) if isinstance(error, RuntimeError) else ""
-              print("Preflight failed during " + stage, reason if reason in codes else "")
+              reason = error.args[0] if type(error) is RuntimeError and len(error.args) == 1 else None
+              if type(reason) is str and reason in preflight.RUNTIME_CODES:
+                  stage += " " + reason
+              print("Preflight failed during " + stage)
               sys.exit(1)
           print("Empty pair checks passed")
           PY
@@ -139,6 +133,7 @@ jobs:
           import os
           from pathlib import Path
           import tempfile
+          import preflight
           import preflight_runtime as runtime
 
           try:
@@ -147,20 +142,14 @@ jobs:
                   data = b"synthetic preflight input"
                   (lab / "forge-server").write_bytes(data)
                   os.environ["APPROVED_BINARY_SHA256"] = hashlib.sha256(data).hexdigest()
-                  try:
-                      runtime.prepare(lab)
-                  except RuntimeError as error:
-                      if str(error) != "image_id":
-                          raise
-                      failure = True
-                  else:
-                      failure = False
+                  runtime.prepare(lab)
                   actual = runtime.docker("image", "inspect", "--format", "{{.Id}}", runtime.IMAGE)
-                  labels = {runtime.IMAGE.split("@")[1]: "manifest", runtime.IMAGE_ID: "config"}
-                  print("image_id", labels.get(actual, "neither"))
-                  if failure or actual not in labels:
-                      raise SystemExit(1)
+                  if actual != runtime.IMAGE.split("@")[1]:
+                      raise RuntimeError("image_id")
+                  print("image_id manifest")
           except Exception as error:
-              codes = {"docker_pull", "docker_image", "binary_digest", "invalid_lab"}
-              raise SystemExit(str(error) if str(error) in codes else "prepare_failed") from None
+              reason = error.args[0] if type(error) is RuntimeError and len(error.args) == 1 else None
+              if type(reason) is str and reason in preflight.RUNTIME_CODES:
+                  raise SystemExit(reason) from None
+              raise SystemExit("prepare_failed") from None
           PY

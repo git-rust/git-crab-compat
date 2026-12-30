@@ -75,7 +75,9 @@ def prepare(lab: Path) -> Path:
         dst.chmod(0o644)
     inputs.chmod(0o755)
     docker("pull", "--platform", "linux/amd64", IMAGE, timeout=1200)
-    if docker("image", "inspect", "--format", "{{.Id}}", IMAGE) != IMAGE_ID:
+    # Classic Docker reports the config ID, containerd the pinned manifest digest.
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", IMAGE)
+    if image_id not in (IMAGE_ID, IMAGE.split("@")[1]):
         raise RuntimeError("image_id")
     return inputs
 
