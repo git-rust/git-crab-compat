@@ -210,7 +210,7 @@ def main():
             or os.environ.get("GITHUB_REPOSITORY") != "git-rust/git-crab-compat"
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("GITHUB_REF_PROTECTED") != "true"
-            or mode not in ("firewall", "smoke", "compatibility", "performance", "full")
+            or mode not in ("firewall", "smoke", "preflight", "compatibility", "performance", "full")
             or os.environ.get("CONFIRMED") != ("false" if firewall_only else "true")
             or not os.environ.get("VULTR_API_KEY", "").strip()):
         print("Check protected main dispatch, mode, cost confirmation and VULTR_API_KEY.", file=sys.stderr)

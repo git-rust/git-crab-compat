@@ -1,4 +1,5 @@
 """Publish only named observations, never a lab document, exception or log."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -203,10 +204,44 @@ def observer_windows(source, record):
     return {"windows": result, "misses": sorted(misses)}
 
 
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def preflight_observations(raw, build):
+    import preflight
+
+    if not build or capacity.digest(build.get("server_revision"), 40) != build.get("server_checkout_revision"):
+        raise ValueError("Unexpected preflight server")
+    capacity.digest(build.get("server_sha256"))
+    if not raw or len(raw) > 65536:
+        raise ValueError("Missing or oversized preflight report")
+    payload = json.loads(raw, object_pairs_hook=capacity.unique)
+    preflight.validate(payload)
+    roles = {payload["interrupted"]: "interrupted"}
+    trials = []
+    for index, pair in enumerate(payload["trials"], 1):
+        trial = {"inventory_sha256": fingerprint(pair)}
+        for side in capacity.SIDES:
+            facts = pair[side]
+            roles[facts["cid"]] = f"{side}{index}"
+            trial[side] = {
+                "uid": facts["uid"], "cpu_max": facts["cpu_max"], "memory_bytes": facts["memory_bytes"],
+                "key_sha256": facts["key_sha256"], "stores_sha256": fingerprint(facts["stores"]),
+                "netns_sha256": fingerprint(facts["netns"]),
+            }
+        trials.append(trial)
+    clock = ("start_ns", "end_ns", "resolution_ns", "boot_sha256", "restarted", "missing_rejected", "changed_rejected")
+    return {"clock": {key: payload["clock"][key] for key in clock}, "trials": trials,
+            "cleanup": [roles[cid] for cid in payload["cleanup"]],
+            "shared_id_rejected": payload["shared_id_rejected"],
+            "shared_volume_rejected": payload["shared_volume_rejected"]}
+
+
 def summarize(mode, stages, failed, raw, *, build=None, windows=None):
-    if mode not in ("smoke", "performance", "compatibility", "full"):
+    if mode not in ("smoke", "performance", "compatibility", "full", "preflight"):
         raise ValueError("Unexpected workload")
-    sequence = ["cgroup", "clients", "smoke"]
+    sequence = ["cgroup", "preflight"] if mode == "preflight" else ["cgroup", "clients", "smoke"]
     if mode in ("compatibility", "full"):
         sequence += ["build", "import", "reviews", "history", "rollback"]
     if mode in ("performance", "full"):
@@ -219,6 +254,12 @@ def summarize(mode, stages, failed, raw, *, build=None, windows=None):
     for stage in stages:
         if stage in checks:
             checks[stage] = "failed" if failed and stage == stages[-1] else "passed"
+    if mode == "preflight":
+        report.update(behavioral_passes=0, round_a="not_started")
+        if not failed:
+            report["preflight"] = preflight_observations(raw, build)
+        elif "preflight" in stages:
+            checks["preflight"] = "failed"
     if "paired" in stages:
         source = json.loads(raw, object_pairs_hook=capacity.unique) if raw else {}
         if source and build:
@@ -255,12 +296,21 @@ def main():
              "ce_revision": capacity.CE, "ce_version": "19.6.2"}
     if sys.argv[2] != "none":
         build["server_sha256"] = capacity.digest(sys.argv[2])
-    report = summarize(os.environ["MODE"], stages, int(sys.argv[1]) != 0,
-                       raw.read_bytes() if raw.exists() else None, build=build,
-                       windows=windows.read_bytes() if windows.exists() else None)
+    mode, failed = os.environ["MODE"], int(sys.argv[1]) != 0
+    try:
+        report = summarize(mode, stages, failed, raw.read_bytes() if raw.exists() else None,
+                           build=build, windows=windows.read_bytes() if windows.exists() else None)
+    except (ValueError, RecursionError):
+        if mode != "preflight" or failed:
+            raise
+        report = summarize(mode, stages, True, None)
     report.update(build, provider="vultr", plan=PLAN, region=REGION)
     (directory / "benchmark.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     summary = f"Workload passed = {report['workload_passed']}. Last stage = {report['last_stage']}."
+    if report["mode"] == "preflight":
+        summary += f"\n\nPreflight {report['checks']['preflight']}. Round A did not start. Behavioral passes = 0."
+        if "preflight" in report:
+            summary += "\n\nVerified two isolation trials, five container removals and clock recovery."
     if "outcomes" in report:
         view = report["outcomes"]
         summary += f"\n\nSchema diagnostic: {view['schema_diagnostic']}"
@@ -278,6 +328,8 @@ def main():
             print(f"\nCompatibility checkout `{report['server_checkout_revision']}`", file=out)
         print(f"\nServer revision `{report['server_revision']}`", file=out)
         print("\nCheck the cleanup step to confirm the Vultr instance was removed.", file=out)
+    if not failed and not report["workload_passed"]:
+        raise ValueError("Invalid preflight evidence")
 
 
 if __name__ == "__main__":

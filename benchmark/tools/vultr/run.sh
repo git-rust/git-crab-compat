@@ -17,6 +17,14 @@ stage cgroup
 python3 -B tools/e8/capacity_sample.py --check-host
 limits=(/sys/fs/cgroup/{cpu.max,memory.max,cpuset.cpus.effective})
 docker run --rm --network none alpine:3.22 cat "${limits[@]}" | cmp - <(cat "${limits[@]}")
+if [[ $MODE == preflight ]]; then
+    stage preflight
+    [[ $SERVER_SHA == "$CANDIDATE_SHA" && $APPROVED_BINARY_SHA256 =~ ^[a-f0-9]{64}$ ]]
+    source tools/vultr/clients.sh
+    python3 -B tools/vultr/preflight.py
+    stage completed
+    exit 0
+fi
 stage clients
 source tools/vultr/clients.sh
 (

@@ -42,6 +42,7 @@ A previous instance tagged `gitcrab-e8` also blocks a new rental.
 | Mode | Checks on the VM |
 | --- | --- |
 | `smoke` | Docker and host cgroup limits, PSI counters, PostgreSQL init and offline CE evidence controls |
+| `preflight` | [Empty lab isolation, clock and cleanup checks](#check-the-empty-lab) before any project writes |
 | `compatibility` | Smoke plus the isolated CE import, external reviews, CI history and both rollback rehearsals |
 | `performance` | Smoke plus the [paired database and storage exchange](../e8/exchange.md) with capacity sampling |
 | `full` | Compatibility followed by performance if all prior stages pass |
@@ -91,6 +92,26 @@ windows against process samples. A failed gate stays red even if
 measurements exist. Setup failures can leave no report. The report
 excludes raw captures, database dumps and credentials. Complete CE parity,
 write downtime and independent rollback evidence require further review.
+
+## Check the empty lab
+
+On protected `main`, [dispatch the workflow](../../README.md#optional-vultr-run)
+with `mode=preflight`, `confirm_cost=true` and `use_schema_387=false`.
+Before renting the VM, Actions checks the GitCrab checkout against the
+resolved GitCrab `main` SHA, builds a debug `forge-server` and records its
+SHA-256. The VM verifies the binary digest before launch.
+
+On one disposable VM, the driver interrupts one setup and then starts
+two fresh pairs in turn. Both sides use the same pinned GitLab CE 19.6.2
+Docker image with `--network none`, 3 CPUs and 12 GiB of memory per container.
+The GitCrab side runs the verified server binary. The driver creates no
+projects and skips seeding, `./run compare` and round A.
+
+Check the driver (`revision`) and server (`server_revision`) commits in the
+filtered `benchmark.json`. Review `preflight` for isolation checks,
+`CLOCK_BOOTTIME` continuity across a sampler restart and the container
+cleanup journal for each attempt. Verify [VM and firewall removal](#cleanup-and-recovery)
+separately. A pass covers lab preparation only.
 
 ## Cleanup and recovery
 

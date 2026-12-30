@@ -3,10 +3,10 @@
 set -euo pipefail
 umask 077
 [[ $EUID != 0 && $LAB == /* && -d $LAB && -O $LAB && ! -L $LAB && $(stat -c %a "$LAB") == 700 ]]
-case $MODE in smoke|compatibility|performance|full) ;; *) return 2 ;; esac
+case $MODE in preflight|smoke|compatibility|performance|full) ;; *) return 2 ;; esac
 export PATH="/usr/lib/postgresql/17/bin:$PATH"
 [[ $(postgres --version) == 'postgres (PostgreSQL) 17.'* ]]
-[[ $MODE != smoke ]] || return 0
+[[ $MODE != smoke && $MODE != preflight ]] || return 0
 
 bench_fetch() {
     curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 300 "$1" -o "$2"

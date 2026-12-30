@@ -5,9 +5,18 @@ umask 077
 [[ $GITHUB_REF == refs/heads/main && $GITHUB_EVENT_NAME == workflow_dispatch ]]
 [[ $GITHUB_SHA =~ ^[a-f0-9]{40}$ && $GITHUB_SHA == "$(git rev-parse HEAD)" ]]
 [[ $SERVER_SHA =~ ^[a-f0-9]{40}$ && $CANDIDATE_SHA =~ ^[a-f0-9]{40}$ ]]
-case $MODE in smoke|compatibility|performance|full) ;; *) exit 2 ;; esac
+case $MODE in preflight|smoke|compatibility|performance|full) ;; *) exit 2 ;; esac
 base=${RUNNER_TEMP:?}/vultr
 [[ -s $base/ip && -s $base/client && -s $base/known_hosts ]] || { echo 'Missing Vultr SSH configuration' >&2; exit 1; }
+digest=none
+if [[ $MODE == preflight ]]; then
+    binary=target/release/forge-server
+    [[ $SERVER_SHA == "$CANDIDATE_SHA" && -f $binary && -x $binary && ! -L $binary ]] || exit 1
+    manifest=$(<"$RUNNER_TEMP/candidate.sha256")
+    [[ $manifest =~ ^([a-f0-9]{64})[[:blank:]]{2}target/release/forge-server$ ]] || exit 1
+    digest=${BASH_REMATCH[1]}
+    printf '%s  %s\n' "$digest" "$binary" | sha256sum -c - >/dev/null
+fi
 ip=$(<"$base/ip")
 [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
 remote() {
@@ -27,8 +36,10 @@ echo 'Installing system packages'
 remote "cat > /root/install.sh && bash /root/install.sh $MODE" < tools/vultr/install.sh > "$base/packages.log"
 echo 'Preparing the pinned checkout and shared cgroup'
 remote "cat > /root/host.sh && bash /root/host.sh $GITHUB_SHA $SERVER_SHA $CANDIDATE_SHA" < tools/vultr/host.sh > "$base/host.log"
-digest=none
-if [[ $MODE == performance || $MODE == full ]]; then
+if [[ $MODE == preflight ]]; then
+    tar -C target/release -cf - forge-server |
+        remote 'runuser -u bench -- tar -C /var/tmp/gc-run -xf -'
+elif [[ $MODE == performance || $MODE == full ]]; then
     sha256sum --check "$RUNNER_TEMP/candidate.sha256"
     digest=$(cut -d' ' -f1 "$RUNNER_TEMP/candidate.sha256")
     [[ $digest =~ ^[a-f0-9]{64}$ ]]
@@ -49,7 +60,24 @@ if ! remote 'head -c 1024 /var/tmp/gc-run/stages' > "$base/stages" || [[ ! -s $b
     : > "$base/stages"
     (( status != 0 )) || status=1
 fi
-if grep -Fxq paired "$base/stages"; then
+if [[ $MODE == preflight ]]; then
+    if ! remote 'path=/var/tmp/gc-run/preflight.json
+        test -f "$path" && test ! -L "$path" && test -s "$path" &&
+        test "$(wc -c < "$path")" -le 65536 && head -c 65536 /var/tmp/gc-run/preflight.json' \
+        </dev/null > "$base/results" || [[ ! -s $base/results ]]; then
+        echo 'Preflight evidence unavailable.' >&2
+        : > "$base/results"
+        (( status != 0 )) || status=1
+    fi
+    if (( status != 0 )); then
+        if preflight_stage=$(remote 'head -c 64 /var/tmp/gc-run/preflight-stage' </dev/null); then
+            case $preflight_stage in
+                clock|prepare|interrupt|provision-ce|provision-forge|observe-ce|observe-forge|isolation|cleanup-forge|cleanup-ce|validate)
+                    printf 'Preflight stopped at %s.\n' "$preflight_stage" >&2 ;;
+            esac
+        fi
+    fi
+elif grep -Fxq paired "$base/stages"; then
     remote 'cd /var/tmp/gc-run/paired && for f in b/results/report.json a/results/report.json; do
         if test -s "$f"; then head -c 8388608 "$f"; break; fi
     done' > "$base/results" || { (( status != 0 )) || status=1; }
@@ -59,5 +87,7 @@ if grep -Fxq paired "$base/stages"; then
         (( status != 0 )) || status=1
     fi
 fi
-python3 -B tools/vultr/report.py "$status" "$digest"
+report_status=0
+python3 -B tools/vultr/report.py "$status" "$digest" || report_status=$?
+if [[ $MODE != preflight || $status == 0 ]] && (( report_status != 0 )); then exit "$report_status"; fi
 exit "$status"

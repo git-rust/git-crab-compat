@@ -10,6 +10,27 @@ import report
 
 
 PAIRED = ["cgroup", "clients", "smoke", "paired", "completed"]
+PREFLIGHT = ["cgroup", "preflight", "completed"]
+
+
+def preflight_payload():
+    clock = dict(start_ns="1000000000", end_ns="1010000000", resolution_ns=1,
+                 boot_sha256="a"*64, restarted=True, missing_rejected=True, changed_rejected=True)
+    trials = []
+    cleanup = ["1"*64]
+    for offset in (2, 4):
+        trial = {}
+        for i, side in enumerate(("ce", "forge")):
+            stores = dict.fromkeys(("db", "git", "registry", "keys", "objects", "queue", "cache"), 81801 + i)
+            if side == "ce":
+                stores["keys"] = 81803
+            trial[side] = dict(uid=998 if side == "ce" else 65534, netns=4026532901 + i,
+                               cpu_max=300000, memory_bytes=12884901888, stores=stores,
+                               key_sha256=str(offset + i + 4)*64, cid=str(offset + i)*64)
+        trials.append(trial)
+        cleanup.extend([trial["forge"]["cid"], trial["ce"]["cid"]])
+    return dict(clock=clock, interrupted=cleanup[0], trials=trials, cleanup=cleanup,
+                shared_id_rejected=True, shared_volume_rejected=True)
 
 
 def paired():
@@ -25,6 +46,99 @@ def paired():
         error="incompatible schema: projects.id is bigint, GitCrab requires UUID")
     data["exchange"]["forge_to_ce"]["direct"].update(sqlstate="42P07", error="private")
     return data
+
+
+class Preflight(unittest.TestCase):
+    def setUp(self):
+        self.payload = preflight_payload()
+        self.build = dict(server_checkout_revision="a"*40, server_revision="a"*40, server_sha256="b"*64)
+
+    def publish(self, raw, *, invalid=False):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        base = work / "vultr"
+        base.mkdir()
+        (base / "stages").write_text("\n".join(PREFLIGHT))
+        (base / "results").write_text(raw)
+        summary = work / "summary"
+        with (patch.dict(os.environ, MODE="preflight", SERVER_SHA="a"*40, GITHUB_SHA="c"*40,
+                         CANDIDATE_SHA="a"*40, RUNNER_TEMP=str(work), GITHUB_STEP_SUMMARY=str(summary)),
+              patch("sys.argv", ["report.py", "0", "b"*64]), patch("sys.stdout") as stdout):
+            if invalid:
+                with self.assertRaises(ValueError):
+                    report.main()
+            else:
+                report.main()
+        public = (work / "benchmark.json").read_text()
+        return json.loads(public), public + summary.read_text() + str(stdout.write.call_args_list)
+
+    def test_invalid_evidence_fails_with_a_safe_summary(self):
+        result, public = self.publish('{"private":"not a report"}', invalid=True)
+        self.assertFalse(result["workload_passed"])
+        self.assertIn("Preflight failed", public)
+        self.assertNotIn("private", public)
+
+    def test_public_report_contains_only_checked_facts(self):
+        result, public = self.publish(json.dumps(self.payload))
+        self.assertTrue(result["workload_passed"])
+        self.assertEqual(result["checks"], {"cgroup": "passed", "preflight": "passed"})
+        self.assertEqual(result["server_sha256"], "b"*64)
+        self.assertEqual(result["round_a"], "not_started")
+        self.assertEqual(result["behavioral_passes"], 0)
+        self.assertNotIn("e8", result)
+        self.assertIn("Round A", public)
+        proof = result["preflight"]
+        self.assertEqual(proof["cleanup"], ["interrupted", "forge1", "ce1", "forge2", "ce2"])
+        self.assertEqual(proof["clock"], self.payload["clock"])
+        self.assertTrue(proof["shared_id_rejected"])
+        self.assertTrue(proof["shared_volume_rejected"])
+        for pair, trial in zip(proof["trials"], self.payload["trials"], strict=True):
+            self.assertRegex(pair["inventory_sha256"], "^[a-f0-9]{64}$")
+            for side in ("ce", "forge"):
+                for key in ("uid", "memory_bytes", "cpu_max", "key_sha256"):
+                    self.assertEqual(pair[side][key], trial[side][key])
+                for key in ("stores_sha256", "netns_sha256"):
+                    self.assertRegex(pair[side][key], "^[a-f0-9]{64}$")
+        for private in [*self.payload["cleanup"], "4026532901", "81801", "81802", "81803"]:
+            self.assertNotIn(private, public)
+
+    def test_preflight_requires_complete_stages_and_pinned_build(self):
+        raw = json.dumps(self.payload)
+        for stages in (PREFLIGHT[:-1], ["preflight", "completed"], PAIRED, [*PREFLIGHT, "private"]):
+            with self.subTest(stages=stages), self.assertRaises(ValueError):
+                report.summarize("preflight", stages, False, raw, build=self.build)
+        for build in (None, {}, self.build | {"server_revision": "e"*40},
+                      self.build | {"server_sha256": "bad"}, dict.fromkeys(self.build, None)):
+            with self.subTest(build=build), self.assertRaises(ValueError):
+                report.summarize("preflight", PREFLIGHT, False, raw, build=build)
+
+    def test_failed_preflight_cannot_claim_success_or_expose_raw_data(self):
+        for stages in ([], PREFLIGHT[:-1], PREFLIGHT):
+            result = report.summarize("preflight", stages, True, b'{"error":"private"}', build=self.build)
+            self.assertFalse(result["workload_passed"])
+            self.assertEqual(result["checks"]["preflight"], "failed" if stages else "missing")
+            self.assertNotIn("private", json.dumps(result))
+            self.assertNotIn("preflight", result)
+
+    def test_preflight_rejects_missing_ambiguous_or_untrusted_evidence(self):
+        raw = json.dumps(self.payload)
+        duplicate = raw.replace('"uid":', '"uid": 998, "uid":', 1)
+        for i, data in enumerate((None, b"", b"{", b"[]", b"null", duplicate, raw + " "*65536)):
+            with self.subTest(case=i), self.assertRaises(ValueError):
+                report.summarize("preflight", PREFLIGHT, False, data, build=self.build)
+        for path, value in [(("trials", 1, "ce", "log"), "private"), (("clock", "restarted"), 1),
+                            (("clock", "end_ns"), "1"), (("trials", 0, "forge", "uid"), True),
+                            (("trials", 1, "forge", "stores", "db"), 81801),
+                            (("trials", 1, "ce", "netns"), 4026532902), (("clock", "boot_sha256"), "1"*64),
+                            (("trials", 0, "ce", "key_sha256"), "3"*64),
+                            (("trials", 0, "ce", "memory_bytes"), 1),
+                            (("trials", 0, "forge", "cid"), "1"*64), (("cleanup", 1), "2"*64),
+                            (("shared_volume_rejected",), False), (("shared_id_rejected",), 1)]:
+            row = data = deepcopy(self.payload)
+            for key in path[:-1]:
+                row = row[key]
+            row[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                report.summarize("preflight", PREFLIGHT, False, json.dumps(data), build=self.build)
 
 
 class Report(unittest.TestCase):
