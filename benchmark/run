@@ -25,7 +25,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 SHARED = """
-src frontend migrations scripts tests/fixtures tests/visual
+src migrations scripts tests/fixtures tests/visual
 tests/smoke.py tests/v4.py tests/import_repo.py tests/issues.py tests/issue_metadata.py
 tests/milestones.py tests/review_api.py tests/review_metadata.py
 tests/compat/route_inventory.py tests/compat/rest_contract_catalog.py tests/compat/public_tracking.py
@@ -43,7 +43,12 @@ def prepare(path):
     server = path.resolve(strict=True)
     if not (server / "Cargo.toml").is_file() or Path(git("-C", server, "rev-parse", "--show-toplevel")) != server:
         raise ValueError(f"expected a GitCrab checkout root at {server}")
-    links = {Path("server"): server}
+    frontend = server / "tools/frontend"
+    if not frontend.is_dir():
+        frontend = server / "frontend"
+    if not frontend.is_dir():
+        raise ValueError(f"expected tools/frontend or frontend under {server}")
+    links = {Path("server"): server, Path("frontend"): frontend}
     links.update({Path(name): server / name for name in SHARED})
     # The companion may itself live at GitCrab/tools/ce.
     for name in ("api", "gitaly", "migration", "qa"):

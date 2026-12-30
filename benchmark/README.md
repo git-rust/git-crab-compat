@@ -17,7 +17,11 @@ cd tools/ce/benchmark
 ./run inventory
 ```
 
-With separate checkouts, start in `git-crab-compat/benchmark` and pass the absolute path of the GitCrab checkout to `./run prepare`. Run the remaining commands from this directory. Preparation creates ignored links to the server sources, migrations, frontend, fixtures and helpers. It prints `server_sha` and `benchmark_sha`. Keep both with the server binary digest and the CE revision `1d622aeef067af01274e9569ac3760c8c15c7e1d`. Record the revision that built the actual server if it differs from the linked checkout.
+With separate checkouts, start in `git-crab-compat/benchmark` and pass the absolute path of the GitCrab checkout to `./run prepare`. Run the remaining commands from this directory.
+
+Preparation creates ignored links to the server sources, migrations, frontend, fixtures and helpers. The GraphQL examples always read `benchmark/frontend`. This link points to GitCrab's `tools/frontend` when present and to `frontend` on older revisions. If you switch layouts, inspect the existing link before removing it and running `./run prepare` again. The launcher refuses to overwrite a conflicting link or file.
+
+Keep the printed `server_sha` and `benchmark_sha` with the server binary digest and the CE revision `1d622aeef067af01274e9569ac3760c8c15c7e1d`. Record the revision that built the actual server if it differs from the linked checkout.
 
 `./run build` builds only the workload, evaluator and CI artifact tools. `./run inventory` writes the contract IDs and planned checks as JSON. A listed contract earns no compatibility credit. To bind a workload to that inventory, see the [scope compiler](tests/compat/benchmark/inventory.md) and [observation ledger](tests/compat/benchmark/ledger.md).
 

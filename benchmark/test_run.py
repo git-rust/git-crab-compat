@@ -67,6 +67,33 @@ class Run(unittest.TestCase):
             self.assertEqual((self.bench / link).resolve(strict=True), self.server / link)
         self.assertFalse((self.bench / "tools/ce").is_symlink())
 
+    def test_prepare_links_relocated_frontend_for_graphql_examples(self):
+        frontend = self.server / "tools/frontend"
+        (self.server / "frontend").rename(frontend)
+        query = Path("vendor/gitlab/projects/commits/graphql/queries/commit_details.query.graphql")
+        (frontend / query).parent.mkdir(parents=True)
+        (frontend / query).write_text("query { __typename }")
+        for _ in range(2):
+            self.invoke("prepare", self.server)
+            self.assertEqual((self.bench / "frontend").readlink(), frontend)
+            self.assertEqual((self.bench / "frontend" / query).read_text(), "query { __typename }")
+
+    def test_separate_companion_prefers_tools_over_leftover_frontend(self):
+        companion = self.root / "Separate companion"
+        self.bench.parent.rename(companion)
+        self.bench = companion / "benchmark"
+        self.run = self.bench / "run"
+        (self.server / "tools/frontend").mkdir()
+        self.invoke("prepare", self.server)
+        self.assertEqual((self.bench / "frontend").readlink(), self.server / "tools/frontend")
+        self.assertEqual((self.bench / "tools/ce/qa").readlink(), companion / "qa")
+
+    def test_missing_frontend_directory_leaves_checkout_unprepared(self):
+        (self.server / "frontend").rmdir()
+        (self.server / "frontend").touch()
+        self.invoke("prepare", self.server, code=2)
+        self.assertFalse((self.bench / "server").is_symlink())
+
     def test_reject_relative_missing_and_conflicting_targets_before_linking(self):
         self.invoke("prepare", self.server.name, code=2)
         self.invoke("prepare", self.root / "absent", code=2)

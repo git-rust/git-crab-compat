@@ -64,10 +64,7 @@ bench_clients() {
         "$root/driver.zip" 98c73c3882ea75f7783d6e746ce5e9d03e81132a28c40394e68a52859acd9fa2
     unzip -qj "$root/driver.zip" chromedriver-linux64/chromedriver -d "$root/bin"
     [[ $("$CHROMIUM" --version) == "Google Chrome $chrome"* && $(chromedriver --version) == "ChromeDriver $chrome "* ]]
-    (
-        cd -P server
-        GITHUB_SHA="$SERVER_SHA" GITHUB_WORKSPACE="$PWD" RUNNER_TEMP="$root" QA_BROWSER=chrome bash deploy/prepare-ce-qa.sh native
-    )
+    bench_prepare_qa "$root"
     export CE_CHECKOUT=$root/paired-native/source BUNDLE_PATH=$root/paired-native/gems
     export PATH="$root/paired-native/ruby/bin:$PATH"
     export NATIVE_QA_RUBY=$root/paired-native/ruby/bin/ruby NATIVE_QA_BUNDLE=$root/paired-native/ruby/bin/bundle
