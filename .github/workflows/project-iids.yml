@@ -7,6 +7,7 @@ on:
       - benchmark/tools/vultr/project_*
       - benchmark/tools/vultr/iid_pair.py
       - benchmark/tools/vultr/preflight.py
+      - benchmark/tools/vultr/preflight_clock.py
       - benchmark/tools/vultr/preflight_runtime.py
       - benchmark/tools/vultr/ce.rb
       - benchmark/tools/vultr/observe.rb

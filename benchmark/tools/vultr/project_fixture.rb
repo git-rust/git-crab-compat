@@ -47,7 +47,18 @@ class ProjectFixture
   def request(role, method, path, expected, body = nil)
     status, data = @accounts.request(@side, @tokens.fetch(role), method, path, body)
     raise unless status.eql?(expected)
+    check_not_found(data) if status == 404
     [status, data]
+  end
+
+  def check_not_found(data)
+    return if data.nil? || data == []
+    data = { 'message' => data } if data.is_a?(String)
+    raise unless data.is_a?(Hash)
+    data.each do |key, text|
+      raise unless %w[message error error_description].include?(key) && text.is_a?(String)
+      raise if PROJECTS.any? { |name| text.include?(marker(name)) }
+    end
   end
 
   def post(path, body)

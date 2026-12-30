@@ -150,6 +150,32 @@ class ProjectFixtureTest < Minitest::Test
     refute File.exist?(@file)
   end
 
+  def test_not_found_accepts_empty_and_error_responses
+    fixture.run('seed')
+    @api.overrides[[1, '/projects/11/members/all/2']] = [404, { 'message' => '404 Member Not Found' }]
+    @api.overrides[[2, '/projects/11']] = [404, { 'error' => 'No such project' }]
+    @api.overrides[[2, '/projects/11/issues']] = [404, []]
+    @api.overrides[[2, '/projects/11/issues/1']] = [404, 'Not found']
+    assert_equal 404, JSON.parse(fixture.run('reload')).dig('reloaded', 'alpha', 'reporter')
+  end
+
+  def test_not_found_rejects_resource_data_without_printing_it
+    issue = { 'project_id' => 11, 'iid' => 1, 'title' => 'example' }
+    [[1, '/projects/11/members/all/2', { 'id' => 2, 'access_level' => 20 }],
+     [2, '/projects/11', { 'id' => 11, 'path' => 'alpha' }],
+     [2, '/projects/11/issues', [issue]],
+     [2, '/projects/11/issues/1', issue],
+     [2, '/projects/11/issues/1', { 'message' => 'Missing ce-origin-alpha' }]].each do |actor, path, body|
+      @api = Accounts.new
+      fixture.run('seed')
+      @api.overrides[[actor, path]] = [404, body]
+      out, err = capture_io { assert_raises(SystemExit) { fixture.cli('reload') } }
+      assert_empty out
+      assert_equal "fail-reload\n", err
+      refute File.exist?(@file)
+    end
+  end
+
   def test_reload_checks_identity_roles_and_both_issue_views
     other = { 'iid' => 1, 'project_id' => 12, 'title' => 'ce-origin-alpha' }
     [[3, '/user', { 'id' => 4 }],
