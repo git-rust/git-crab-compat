@@ -184,6 +184,32 @@ class ObservationTest < Minitest::Test
     assert_raises(RuntimeError) { @lab.observe('forge') }
   end
 
+  def test_restartable_forge_checks_the_child_before_first_write
+    forge
+    expected = @lab.observe('forge')
+    process(1, 65534, '/bin/bash')
+    @data['/lab/forge/server.pid'] = "42\n"
+    process(42, 65534, '/inputs/forge-server')
+    @data['/proc/42/status'] << "PPid:\t1\n"
+    @data['/proc/42/environ'] = @data.delete('/proc/1/environ')
+    assert_raises(RuntimeError) { @lab.observe('forge') }
+    assert_equal expected, @lab.observe('forge-restartable')
+    { '/proc/42/status' => ["PPid:\t11\nUid:\t65534\t65534\t65534\t65534\n",
+                            "PPid:\t1\nUid:\t0\t0\t0\t0\n"],
+      '/proc/42/environ' => ['FORGE_SENDMAIL=/bin/false', 'FORGE_REPOS=/lab/forge/repos'],
+      '/proc/42/cmdline' => ['/bin/bash'],
+      '/lab/forge/server.pid' => ['1', '-1', '42/../1'] }.each do |path, values|
+      original = @data.fetch(path)
+      values.each do |value|
+        @data[path] = value
+        assert_raises(RuntimeError) { @lab.observe('forge-restartable') }
+      end
+      @data[path] = original
+    end
+    @nodes['/lab/forge/repos'].uid = 0
+    assert_raises(RuntimeError) { @lab.observe('forge-restartable') }
+  end
+
   def test_ce_rejects_mail_or_another_service_owner
     ce
     @lab.config['GITLAB_OMNIBUS_CONFIG'].sub!('false', 'true')

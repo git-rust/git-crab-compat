@@ -1,0 +1,60 @@
+name: Project issue IIDs on GitLab CE and GitCrab
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/project-iids.yml
+      - benchmark/tools/vultr/project_*
+      - benchmark/tools/vultr/iid_pair.py
+      - benchmark/tools/vultr/preflight.py
+      - benchmark/tools/vultr/preflight_clock.py
+      - benchmark/tools/vultr/preflight_runtime.py
+      - benchmark/tools/vultr/ce.rb
+      - benchmark/tools/vultr/observe.rb
+      - benchmark/tools/vultr/forge-empty.sh
+      - benchmark/tools/e7/registry-service.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-iids-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  project-iids:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SERVER_SHA: d8266e63bbb9b1a51ad3cb800092502f098682ba
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: companion
+          persist-credentials: false
+      - name: Check out the pinned server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: git-rust/git-crab
+          ref: ${{ env.SERVER_SHA }}
+          path: server
+          persist-credentials: false
+      - name: Verify project-local issue IIDs and access after revocation
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(git -C companion rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git -C server rev-parse HEAD) == "$SERVER_SHA" ]]
+          lab=$(mktemp -d "$RUNNER_TEMP/project-iids.XXXXXXXX")
+          trap 'rm -rf -- "$lab"' EXIT
+          (cd server && CARGO_TARGET_DIR="$lab/target" cargo build --locked --bin forge-server --quiet)
+          APPROVED_BINARY_SHA256=$(sha256sum "$lab/target/debug/forge-server" | cut -d' ' -f1)
+          export APPROVED_BINARY_SHA256
+          mv "$lab/target/debug/forge-server" "$lab/forge-server"
+          rm -rf -- "$lab/target"
+          cd companion/benchmark/tools/vultr
+          python3 -B iid_pair.py "$lab"
