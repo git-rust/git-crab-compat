@@ -109,3 +109,58 @@ jobs:
               sys.exit(1)
           print("Empty pair checks passed")
           PY
+
+  prepare-containerd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Enable the containerd image store before checkout
+        run: |
+          set -euo pipefail
+          trap 'echo docker_setup' ERR
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          config=/etc/docker/daemon.json
+          settings=$(mktemp)
+          trap 'rm -f -- "$settings"' EXIT
+          if sudo test -f "$config"; then sudo cat "$config"; else echo '{}'; fi |
+            jq -e '.features["containerd-snapshotter"] = true' > "$settings"
+          sudo install -Dm600 "$settings" "$config"
+          sudo systemctl restart docker
+          docker info --format '{{json .DriverStatus}}' 2>/dev/null |
+            jq -e 'any(.[]; . == ["driver-type", "io.containerd.snapshotter.v1"])' >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the pinned CE image without starting containers
+        working-directory: benchmark/tools/vultr
+        run: |
+          python3 -B - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import tempfile
+          import preflight_runtime as runtime
+
+          try:
+              with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as work:
+                  lab = Path(work)
+                  data = b"synthetic preflight input"
+                  (lab / "forge-server").write_bytes(data)
+                  os.environ["APPROVED_BINARY_SHA256"] = hashlib.sha256(data).hexdigest()
+                  try:
+                      runtime.prepare(lab)
+                  except RuntimeError as error:
+                      if str(error) != "image_id":
+                          raise
+                      failure = True
+                  else:
+                      failure = False
+                  actual = runtime.docker("image", "inspect", "--format", "{{.Id}}", runtime.IMAGE)
+                  labels = {runtime.IMAGE.split("@")[1]: "manifest", runtime.IMAGE_ID: "config"}
+                  print("image_id", labels.get(actual, "neither"))
+                  if failure or actual not in labels:
+                      raise SystemExit(1)
+          except Exception as error:
+              codes = {"docker_pull", "docker_image", "binary_digest", "invalid_lab"}
+              raise SystemExit(str(error) if str(error) in codes else "prepare_failed") from None
+          PY
