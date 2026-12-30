@@ -112,6 +112,43 @@ class Evidence(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 evidence.check_response(row | changes, row["method"], row["request"])
 
+    def test_reference_link_diagnostic_only_exports_fixed_fields(self):
+        workload = plan.profile()[0]
+        key = workload["case_id"], "first"
+        case = dict(case_id=key[0], first_step=key[1], status="invalid_oracle",
+                    diff=[dict(path="/headers/link/*/*", reason="extra")])
+        rows = {}
+        for side, origin in evidence.ORIGINS.items():
+            query = "page=1&per_page=1&sort=name_asc&id=swap-lab%2Fsample&sha=main&private_name=private_value"
+            links = evidence.branches.links(f'<{origin}{plan.PATH}?{query}>; rel="first"', origin)
+            name = "Link" if side == "reference" else "link"
+            rows[side] = dict(status=200, headers={name: links})
+
+        expected = {"first": dict(page="1", per_page="1", sort="name_asc")}
+        step = dict(id="first", fields={"/headers/link": dict(op="expect", value=expected)})
+
+        def diagnostic():
+            with patch.object(evidence.branches, "policy", return_value={"steps": [step]}):
+                return evidence.diagnostic(case, {key: rows}, {key[0]: workload}, test_rest.OID)
+
+        result = diagnostic()
+        self.assertIs(result["field_equal"], True)
+        self.assertEqual(result["reference_link"], dict(rel="first", extra=3, missing=0, changed=0,
+                                                        id_matches=True, sha_matches=True))
+        for private in ("private_name", "private_value", "swap-lab", "main", "127.0.0.1"):
+            self.assertNotIn(private, json.dumps(result))
+        rows["candidate"]["headers"]["link"]["first"]["sha"] = "other"
+        result = diagnostic()
+        self.assertIs(result["field_equal"], False)
+        self.assertFalse(result["candidate_link"]["sha_matches"])
+        rows["candidate"]["headers"]["link"] = {"first": {"page": "1", "sort": "other"}}
+        self.assertEqual(diagnostic()["candidate_link"], dict(rel="first", extra=0, missing=1, changed=1,
+                                                             id_matches=None, sha_matches=None))
+        rows["candidate"]["headers"]["link"] = None
+        self.assertIsNone(diagnostic()["field_equal"])
+        rows["reference"]["headers"]["Link"] = None
+        self.assertIsNone(diagnostic()["field_equal"])
+
     def test_result_must_cover_all_unique_cases(self):
         pins = self.capture()
         with patch.object(evidence.branches, "evaluate", return_value={"cases": []}), self.assertRaises(ValueError):

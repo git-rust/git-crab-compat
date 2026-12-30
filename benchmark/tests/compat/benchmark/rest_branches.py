@@ -134,9 +134,10 @@ def expectations(route, step):
         return 400, {"/body": {"message": "The branch refname is invalid"}}
     if step in plan.INVALID:
         return 400, {"/body": {"error": plan.INVALID[step][1]}}
+    project = PROJECT.lstrip("/")
     if route == plan.ROUTE:
         page, total, name, search = plan.PAGES[step]
-        fields = page_fields(page, total, sort="name_asc", **({"search": search} if search else {}))
+        fields = page_fields(page, total, id=project, sort="name_asc", **({"search": search} if search else {}))
         fields["/size"] = int(name is not None)
         if not name:
             fields["/body"] = []
@@ -146,7 +147,8 @@ def expectations(route, step):
     if route == plan.COMMITS:
         maximum = step == "maximum"
         fields = page_fields(2 if step == "exhausted" else 1, 2, per_page=100 if maximum else 1,
-                             counts=False, ref_name="main" if maximum else "zulu")
+                             counts=False, id=project, ref_name="main" if maximum else "zulu",
+                             order="default", trailers="false", pagination="legacy")
         fields["/size"] = int(step != "exhausted")
         if step == "exhausted":
             fields["/body"] = []
@@ -160,12 +162,13 @@ def expectations(route, step):
         return 200, {"/body": {"count": 1}}
     if route == plan.REFS:
         if step == "no_tags":
-            return 200, {"/body": [], **page_fields(1, 0, counts=False, type="tag")}
+            return 200, {"/body": [], **page_fields(1, 0, counts=False, id=project, sha="main", type="tag")}
         page, name = (1, "main") if step == "first_ref" else (2, "zulu")
         return 200, {"/body": [{"type": "branch", "name": name}],
-                     **page_fields(page, 2, counts=False, type="branch")}
+                     **page_fields(page, 2, counts=False, id=project, sha="main", type="branch")}
     if route in plan.EMPTY:
-        return 200, {"/body": [], **page_fields(1, 0)}
+        filters = {"unidiff": "false"} if plan.EMPTY[route] == "diff" else {}
+        return 200, {"/body": [], **page_fields(1, 0, id=project, sha="main", **filters)}
     raise ValueError("unplanned repository read")
 
 

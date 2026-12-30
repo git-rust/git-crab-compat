@@ -141,6 +141,19 @@ def comparison_value(row, path):
         return None
 
 
+def link_difference(links, expected):
+    if links is None:
+        return None
+    for rel in ("first", "last", "next", "prev"):
+        if links.get(rel) == expected.get(rel):
+            continue
+        actual, wanted = links.get(rel, {}), expected.get(rel, {})
+        return dict(rel=rel, extra=len(actual.keys() - wanted.keys()), missing=len(wanted.keys() - actual.keys()),
+                    changed=sum(actual[k] != wanted[k] for k in actual.keys() & wanted.keys()),
+                    id_matches=actual["id"] == plan.PROJECT.lstrip("/") if "id" in actual else None,
+                    sha_matches=actual["sha"] == "main" if "sha" in actual else None)
+
+
 def diagnostic(case, pairs, workload, commit):
     key = case["case_id"], case["first_step"]
     pair = pairs[key]
@@ -156,9 +169,17 @@ def diagnostic(case, pairs, workload, commit):
     while path and path not in allowed:
         path = path.rpartition("/")[0]
     ref, candidate = pair["reference"], pair["candidate"]
-    return dict(index=list(pairs).index(key) + 1, reference=ref["status"], candidate=candidate["status"],
-                status=case["status"], field=path[1:].replace("/", ".") or "observation", reason=diff["reason"],
-                field_equal=comparison_value(ref, path) == comparison_value(candidate, path))
+    result = dict(index=list(pairs).index(key) + 1, reference=ref["status"], candidate=candidate["status"],
+                  status=case["status"], field=path[1:].replace("/", ".") or "observation", reason=diff["reason"])
+    if path == "/headers/link":
+        expected = step["fields"][path]["value"]
+        left, right = (next((v for k, v in row["headers"].items() if k.lower() == "link"), None)
+                       for row in (ref, candidate))
+        result.update(reference_link=link_difference(left, expected), candidate_link=link_difference(right, expected),
+                      field_equal=left == right if left is not None and right is not None else None)
+    else:
+        result["field_equal"] = comparison_value(ref, path) == comparison_value(candidate, path)
+    return result
 
 
 def verify(lab, expected):
