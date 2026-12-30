@@ -69,8 +69,8 @@ class TestUI(unittest.TestCase):
     def test_actual_routes(self):
         base, web = ui.inventory.catalogs({})
         mapping = ui.bind(web, base["page_entry"])
-        self.assertEqual((len(mapping), sum(map(len, mapping.values()))), (358, 128))
-        self.assertEqual(sum(bool(v) for v in mapping.values()), 108)
+        self.assertEqual((len(mapping), sum(map(len, mapping.values()))), (358, 132))
+        self.assertEqual(sum(bool(v) for v in mapping.values()), 112)
         self.assertIsNone(ui.entry(web["explore/project topic"]))
         self.assertIn("wiki/page", mapping["pages.projects.wikis.show"])
         self.assertEqual(len(ui.CLIENTS), 4)
