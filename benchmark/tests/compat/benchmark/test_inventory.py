@@ -4,9 +4,12 @@ import csv
 import hashlib
 import io
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import ce_sources as ce
@@ -25,6 +28,147 @@ def export(entries):
 
 def probe(key="GET /projects/:id"):
     return inv.contract("rest", key, "lib/api/api.rb#L1", "W02")
+
+
+class ScopeRevisions(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.home / "companion/benchmark"
+        self.root.mkdir(parents=True)
+        self.server = self.home / "gitcrab"
+        self.server.mkdir()
+        (self.root / ".gitignore").write_text("/server\n/tests/fixtures\n")
+        (self.root / "server").symlink_to(self.server)
+        (self.root / "tests").mkdir()
+        (self.root / "tests/fixtures").symlink_to(self.server / "tests/fixtures")
+        self.fixture = inv.FIXTURES + "/routes.json"
+        (self.server / self.fixture).parent.mkdir(parents=True)
+        (self.server / self.fixture).write_bytes(b"[]")
+        for name in ("inventory.py", "ce_sources.py", "owners.py"):
+            (self.root / name).write_bytes(Path(inv.__file__).with_name(name).read_bytes())
+        self.driver_sha = self.checkout(self.root.parent)
+        self.server_sha = self.checkout(self.server)
+        self.assertNotEqual(self.driver_sha, self.server_sha)
+
+        self.args = SimpleNamespace(ce_source=self.home / "ce", e8=self.home / "plan.tsv",
+                                    out=self.home / "scope", reviews=None, previous=None)
+        self.args.ce_source.mkdir()
+        self.args.e8.write_bytes(export([]))
+        self.enterContext(patch.object(inv, "ROOT", self.root))
+        self.enterContext(patch.object(inv, "__file__", str(self.root / "inventory.py")))
+        self.enterContext(patch.object(inv, "PLAN", hashlib.sha256(export([])).hexdigest()))
+        def catalogs(inputs):
+            inputs[self.fixture] = hashlib.sha256((self.root / self.fixture).read_bytes()).hexdigest()
+            return {}, {}
+
+        self.enterContext(patch.object(inv, "catalogs", side_effect=catalogs))
+        self.enterContext(patch.object(ce, "tree", return_value={}))
+        self.enterContext(patch.object(ce, "discover", return_value=[]))
+        self.enterContext(patch.object(inv, "baseline", return_value=[probe()]))
+
+    def git(self, path, *args):
+        return subprocess.check_output(
+            ["git", "-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             *args], text=True, timeout=10,
+            env=dict(PATH=os.environ["PATH"], HOME=str(self.home), TMPDIR=str(self.home),
+                     GIT_CONFIG_NOSYSTEM="1"),
+        ).strip()
+
+    def checkout(self, path):
+        self.git(path, "init", "--template=", "-q", "--object-format=sha1")
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-qm", path.name)
+        return self.git(path, "rev-parse", "HEAD")
+
+    def test_driver_edits_prevent_a_lock(self):
+        (self.root / "owners.py").write_text("# changed")
+        with self.assertRaisesRegex(ValueError, "dirty"):
+            inv.compile_scope(self.args)
+        self.assertFalse((self.args.out / "scope.lock.json").exists())
+
+    def test_staged_server_edits_prevent_a_lock(self):
+        (self.server / self.fixture).write_bytes(b"[1]")
+        self.git(self.server, "add", self.fixture)
+        with self.assertRaisesRegex(ValueError, "dirty"):
+            inv.compile_scope(self.args)
+        self.assertFalse((self.args.out / "scope.lock.json").exists())
+
+    def test_relinked_fixtures_must_match_the_recorded_server_blob(self):
+        link = self.root / "tests/fixtures"
+        link.unlink()
+        (self.home / self.fixture).parent.mkdir(parents=True)
+        (self.home / self.fixture).write_bytes(b"[1]")
+        link.symlink_to(self.home / "tests/fixtures")
+        with self.assertRaisesRegex(ValueError, "input"):
+            inv.compile_scope(self.args)
+        self.assertFalse((self.args.out / "scope.lock.json").exists())
+
+    def test_revision_change_during_discovery_prevents_a_lock(self):
+        def discover(*args):
+            self.git(self.server, "commit", "--allow-empty", "-qm", "new server")
+            return []
+
+        with patch.object(ce, "discover", side_effect=discover), self.assertRaisesRegex(ValueError, "changed"):
+            inv.compile_scope(self.args)
+        self.assertFalse((self.args.out / "scope.lock.json").exists())
+
+    def test_nested_companion_must_match_the_server_gitlink(self):
+        nested = self.server / "tools/ce"
+        nested.parent.mkdir()
+        self.root.parent.rename(nested)
+        self.root = nested / "benchmark"
+        self.git(self.server, "update-index", "--add", "--cacheinfo", f"160000,{self.driver_sha},tools/ce")
+        self.git(self.server, "commit", "-qm", "pin driver")
+        with patch.object(inv, "ROOT", self.root), patch.object(inv, "__file__", str(self.root / "inventory.py")):
+            self.assertEqual(inv.compile_scope(self.args)["driver_sha"], self.driver_sha)
+            self.git(nested, "commit", "--allow-empty", "-qm", "new driver")
+            self.args.out = self.home / "other"
+            with self.assertRaisesRegex(ValueError, "dirty"):
+                inv.compile_scope(self.args)
+            self.assertFalse((self.args.out / "scope.lock.json").exists())
+
+    def test_scope_pins_server_and_driver_and_diffs_archived_scope(self):
+        self.args.previous = self.home / "old"
+        archived = inv.freeze(self.args.previous, [probe()], "a" * 40, {})
+        self.assertNotIn("driver_sha", archived)
+        lock = inv.compile_scope(self.args)
+        self.assertEqual(lock["gitcrab_sha"], self.server_sha)
+        self.assertEqual(lock["driver_sha"], self.driver_sha)
+        self.assertEqual(lock["plan_sha256"], archived["plan_sha256"])
+        self.assertEqual(json.loads((self.args.out / "scope.lock.json").read_bytes()), lock)
+        self.assertEqual(json.loads((self.args.out / "diff.json").read_bytes()), inv.diff([], []))
+
+    def test_unprepared_server_cannot_inherit_a_parent_revision(self):
+        link = self.root / "server"
+        link.unlink()
+        with self.assertRaises(ValueError):
+            inv.compile_scope(self.args)
+        for target in (self.root.parent, self.server / "subdir", self.root / "unprepared"):
+            target.mkdir(exist_ok=True)
+            link.symlink_to(target)
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                inv.compile_scope(self.args)
+            self.assertFalse(self.args.out.exists())
+            link.unlink()
+
+    def test_driver_must_be_a_checkout_root(self):
+        nested = self.root / "nested/benchmark"
+        nested.mkdir(parents=True)
+        (nested / "server").symlink_to(self.server)
+        with patch.object(inv, "ROOT", nested), self.assertRaisesRegex(ValueError, "checkout root"):
+            inv.compile_scope(self.args)
+        self.assertFalse(self.args.out.exists())
+
+    def test_output_must_be_outside_all_three_checkouts(self):
+        alias = self.home / "alias"
+        for root in (self.root, self.root.parent, self.server, self.args.ce_source):
+            alias.symlink_to(root)
+            for path in (root, alias):
+                self.args.out = path / "scope"
+                with self.subTest(path=path, root=root), self.assertRaisesRegex(ValueError, "output"):
+                    inv.compile_scope(self.args)
+                self.assertFalse(self.args.out.exists())
+            alias.unlink()
 
 
 class Inventory(unittest.TestCase):
@@ -471,6 +615,8 @@ head # do
                 {"ce_sha": "a" * 40},
                 {"ce_version": "0.0.0"},
                 {"gitcrab_sha": "main"},
+                {"driver_sha": "main"},
+                {"driver_sha": None},
                 {"format_version": True},
             ):
                 with self.subTest(bad), self.assertRaises(ValueError):

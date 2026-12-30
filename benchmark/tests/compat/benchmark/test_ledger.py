@@ -45,6 +45,21 @@ class Ledger(unittest.TestCase):
         self.assertFalse(result["scope_approved"])
         self.assertNotIn("passed", result)
 
+    def test_scope_driver_must_match_run(self):
+        run, scope, profile, events = fixture()
+        for index, driver in enumerate(("a"*40, "invalid", None)):
+            with self.subTest(driver=driver):
+                dest = self.root.with_name(str(index))
+                scope["driver_sha"] = driver
+                run["scope_sha256"] = ledger.digest(ledger.encode(scope))
+                with self.assertRaises(ValueError):
+                    ledger.seal(dest, run, scope, profile, events)
+                self.assertFalse(dest.exists())
+        scope["driver_sha"] = run["driver_sha"]
+        run["scope_sha256"] = ledger.digest(ledger.encode(scope))
+        receipt = ledger.seal(self.root, run, scope, profile, events)
+        self.assertEqual(ledger.verify(self.root, receipt), (run, scope, profile, events))
+
     def test_nested_content_stays_private(self):
         args = fixture()
         args[-1][0][1].update(headers={"Private-Token": "canary"}, body=[{"query": "canary"}])

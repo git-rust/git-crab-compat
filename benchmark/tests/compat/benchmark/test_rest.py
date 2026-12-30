@@ -1,8 +1,10 @@
-"""Offline T02 controls. No CE checkout, credentials, repositories or listener needed."""
+"""Offline T02 controls using synthetic inputs and no services."""
 
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import inventory
@@ -156,6 +158,72 @@ class Rest(unittest.TestCase):
             rest.reconcile(scope, rows, raw, assignments, "blob")
         with self.assertRaises(ValueError):
             rest.reconcile(scope, rows, raw + b" ", assignments, "blob")
+
+    def test_register_reads_pinned_server_and_driver_trees(self):
+        def revision(repo, files):
+            def git(*args, data=b""):
+                return subprocess.check_output(["git", "-C", repo, *args], input=data, timeout=10).strip()
+
+            def make_tree(entries):
+                leaves, children = [], {}
+                for path, data in entries.items():
+                    name, slash, tail = path.partition("/")
+                    if slash:
+                        children.setdefault(name, {})[tail] = data
+                    else:
+                        blob = git("hash-object", "-w", "--stdin", data=data)
+                        leaves.append(b"100644 blob " + blob + b"\t" + name.encode() + b"\n")
+                for name, entries in children.items():
+                    child = make_tree(entries)
+                    leaves.append(b"040000 tree " + child + b"\t" + name.encode() + b"\n")
+                return git("mktree", data=b"".join(leaves))
+
+            git("init", "--template=", "--quiet", "--object-format=sha1")
+            return make_tree(files).decode()
+
+        root = self.dest.parent / "companion" / "benchmark"
+        root.mkdir(parents=True)
+        server = self.dest.parent / "gitcrab"
+        server.mkdir()
+        (root / "server").symlink_to(server)
+        route = plan.ROUTE
+        signature = tuple(route.split(" ", 1))
+        legacy = ledger.encode({"legacy-case": route})
+        driver = ledger.encode({"driver-case": route})
+        server_sha = revision(server, {rest.CAPTURE: b"pinned capture", rest.DB_CASES: legacy,
+                                       "src/v4/integrations/catalog.json": b"{}", "src/probe.rs": b"pinned Rust"})
+        driver_sha = revision(root.parent, {"benchmark/" + rest.DB_CASES: driver})
+        capture_file = root / rest.CAPTURE
+        capture_file.parent.mkdir(parents=True)
+        capture_file.write_bytes(b"pinned capture")
+        row = dict(matrix_id=route, domain="W03", ce_blob="blob", required_legs=[], scenario_ids=[])
+        scope = dict(gitcrab_sha=server_sha, driver_sha=driver_sha)
+
+        def check_capture(scope, locked, data, assignments, mount):
+            self.assertEqual(data, b"pinned capture")
+            return {}
+
+        def check_rust(capture, directory):
+            self.assertEqual((directory / "src/probe.rs").read_bytes(), b"pinned Rust")
+            return {signature: {signature[1]}}, {signature}, {signature}, set()
+
+        with (patch.object(inventory, "ROOT", root), patch.object(inventory, "PLAN", ledger.digest(b"")),
+              patch.object(inventory, "catalogs", return_value=({}, {})), patch.object(inventory, "assignments"),
+              patch.object(ledger, "check_inventory", return_value=scope), patch.object(rest, "check_ce"),
+              patch.object(rest, "locked_rows", return_value={route: row}),
+              patch.object(rest, "reconcile", side_effect=check_capture),
+              patch.object(rest.routes, "route_sets", side_effect=check_rust),
+              patch.object(rest.catalog, "upstream_evidence", return_value={})):
+            _, _, rows, digest = rest.index(self.dest, self.dest, b"")
+            self.assertEqual((rows[0]["rust"], rows[0]["db_swap"], digest),
+                             ("mounted", ["driver-case"], ledger.digest(driver)))
+            capture_file.write_bytes(b"changed worktree capture")
+            scope["driver_sha"] = "HEAD"
+            with self.assertRaises(ValueError):
+                rest.index(self.dest, self.dest, b"")
+            del scope["driver_sha"]
+            _, _, rows, digest = rest.index(self.dest, self.dest, b"")
+            self.assertEqual((rows[0]["db_swap"], digest), (["legacy-case"], ledger.digest(legacy)))
 
     def test_branch_review_is_exact(self):
         row = inventory.contract("rest", plan.ROUTE, "lib/api/api.rb#L4", "W03")

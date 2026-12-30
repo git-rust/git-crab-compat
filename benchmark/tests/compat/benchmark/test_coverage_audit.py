@@ -203,15 +203,80 @@ class CoverageAudit(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.copy_input(root, self.root, dict(name=name, sha256="0" * 64))
 
-    def test_rehashed_omission_disagrees_with_regenerated_scope(self):
-        lock = dict(gitcrab_sha=self.source, counts={"rest": 1})
+    def rebuild(self, lock, regenerated):
         raw = ledger.encode(lock)
         (self.root / "scope.lock.json").write_bytes(raw)
         args = argparse.Namespace(scope=self.root, scope_receipt=ledger.digest(raw),
                                   ce_source=self.root, e8=self.root, reviews=None)
-        with patch.object(inventory, "compile_scope", return_value=lock | {"counts": {"rest": 2}}):
+        with patch.object(inventory, "compile_scope", return_value=regenerated):
+            return audit.rebuild(args, self.root / "recreated")
+
+    def test_rehashed_omission_disagrees_with_regenerated_scope(self):
+        lock = dict(gitcrab_sha=self.source, counts={"rest": 1})
+        with self.assertRaises(ValueError):
+            self.rebuild(lock, lock | {"counts": {"rest": 2}})
+
+    def test_scope_pins_both_server_and_driver(self):
+        lock = dict(gitcrab_sha=self.source, driver_sha="b" * 40)
+        self.assertEqual(self.rebuild(lock, lock.copy()), lock)
+        for field in ("gitcrab_sha", "driver_sha"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.rebuild(lock, lock | {field: "c" * 40})
+            for value in (None, True, "bad", "x" * 40):
+                invalid = lock | {field: value}
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    self.rebuild(invalid, invalid.copy())
+
+    def test_legacy_scope_keeps_compiler_revision_but_checks_inputs(self):
+        lock = dict(gitcrab_sha=self.source, inputs={"inventory.py": "d" * 64})
+        regenerated = lock | dict(gitcrab_sha="b" * 40)
+        for current in (regenerated, regenerated | {"driver_sha": "c" * 40}):
+            self.assertEqual(self.rebuild(lock, current.copy()), lock)
             with self.assertRaises(ValueError):
-                audit.rebuild(args, self.root / "recreated")
+                self.rebuild(lock, current | {"inputs": {"inventory.py": "e" * 64}})
+
+    def arguments(self, out):
+        return argparse.Namespace(out=out, scope=self.root / "scope", selectors=self.root / "selectors",
+                                  evidence=self.root / "evidence", ce_source=self.root / "ce",
+                                  source_sha=self.source, binary_sha256=self.binary,
+                                  scope_receipt="1" * 64, selector_receipt="2" * 64)
+
+    def test_output_must_stay_outside_both_worktrees(self):
+        benchmark = self.root / "driver" / "benchmark"
+        benchmark.mkdir(parents=True)
+        server = self.root / "gitcrab"
+        server.mkdir()
+        (benchmark / "server").symlink_to(server)
+        with patch.object(ledger, "ROOT", benchmark), patch.object(audit, "rebuild") as rebuild:
+            for checkout in (benchmark.parent, server):
+                alias = self.root / (checkout.name + "-link")
+                alias.symlink_to(checkout)
+                for parent in (checkout, alias):
+                    with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, "outside"):
+                        audit.run(self.arguments(parent / "report"))
+            rebuild.assert_not_called()
+
+    def test_summary_separates_driver_and_server_revisions_for_new_scopes(self):
+        rows = [contract()]
+        lock = dict(gitcrab_sha="c" * 40, approved=False, plan_sha256=scoring.inventory_digest(rows),
+                    counts={"rest": 1}, assigned_e8={})
+        self.summary.update(counts={}, current_source_sha=self.source, current_binary_sha256=self.binary,
+                            controls=[], unknown=[])
+        evidence = self.summary, self.clients, ledger.encode(self.step)
+        for extra in ({}, {"driver_sha": "d" * 40}):
+            args = self.arguments(self.root / ("current" if extra else "legacy"))
+            with (patch.object(audit, "rebuild", return_value=lock | extra),
+                  patch.object(audit, "reproduce", return_value=evidence),
+                  patch.object(inventory, "previous", return_value=rows),
+                  patch.object(inventory, "EXPECTED", {"rest": (1, 0, "T02")})):
+                audit.run(args)
+            result = ledger.decode((args.out / "summary.json").read_bytes())
+            self.assertEqual(result["scope_gitcrab_sha"], lock["gitcrab_sha"])
+            self.assertEqual(result["source_sha"], self.source)
+            if extra:
+                self.assertEqual(result["driver_sha"], extra["driver_sha"])
+            else:
+                self.assertNotIn("driver_sha", result)
 
     def test_e8_assignment_is_distinct_from_local_selector(self):
         rows = [contract() | {"e8_assignment": {"scenario": "list"}},

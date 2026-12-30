@@ -102,7 +102,7 @@ compat.benchmark.test_selector_inventory	tests/compat/benchmark/test_selector_in
 compat.benchmark.rest_series	tests/compat/benchmark/rest_series.py	manual	1	benchmark-inventory	temp	local,ce-source,git,python	-	--scope <lock-directory> --scope-receipt <digest> --binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-directory>
 compat.benchmark.test_rest_series	tests/compat/benchmark/test_rest_series.py	pr	9	benchmark-inventory	fixture	python	-	-
 compat.benchmark.coverage_audit	tests/compat/benchmark/coverage_audit.py	manual	1	benchmark-inventory	files	ce-source,git,python	compat.benchmark.selector_inventory	--scope <lock-directory> --scope-receipt <digest> --ce-source <checkout> --e8 <export> --selectors <index> --selector-receipt <digest> --evidence <reports> --source-sha <commit> --binary-sha256 <digest> --out <new-directory>
-compat.benchmark.test_coverage_audit	tests/compat/benchmark/test_coverage_audit.py	pr	20	benchmark-inventory	fixture	python	-	-
+compat.benchmark.test_coverage_audit	tests/compat/benchmark/test_coverage_audit.py	pr	24	benchmark-inventory	fixture	python	-	-
 compat.benchmark.scope_table	tests/compat/benchmark/scope_table.py	manual	1	benchmark-publication	files	git,python	-	<write|verify> --scope <lock-directory> --scope-receipt <digest> --profile <profile> --profile-receipt <digest> --out <new-directory> [--binding-gaps]
 compat.benchmark.test_scope_table	tests/compat/benchmark/test_scope_table.py	pr	28	benchmark-publication	fixture	python	-	-
 compat.benchmark.case_links	tests/compat/benchmark/case_links.py	manual	1	benchmark-inventory	files	python	compat.benchmark.coverage_audit	<write|verify> --scope <lock-directory> --scope-receipt <digest> --selectors <index> --selector-receipt <digest> --evidence <reports> --source-sha <commit> --binary-sha256 <digest> --out <new-directory>
@@ -130,7 +130,7 @@ compat.benchmark.rest_helper_links	tests/compat/benchmark/rest_helper_links.py	m
 compat.benchmark.test_rest_helper_links	tests/compat/benchmark/test_rest_helper_links.py	pr	15	benchmark-inventory	fixture	python	-	-
 compat.benchmark.rest_permissions	tests/compat/benchmark/rest_permissions.py	manual	1	benchmark-inventory	files	ce-source,git,python,ruby	compat.benchmark.rest_file_links	<write|verify> --scope <inventory-dir> --scope-receipt <digest> --ce-source <checkout> --e8 <plan.tsv> --reviews <jsonl> --profile <json> --profile-receipt <digest> --out <new-directory>
 compat.benchmark.test_rest_permissions	tests/compat/benchmark/test_rest_permissions.py	pr	12	benchmark-inventory	fixture	python	-	-
-compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	33	benchmark-inventory	fixture	python	-	-
+compat.benchmark.test_inventory	tests/compat/benchmark/test_inventory.py	pr	42	benchmark-inventory	fixture	git,python	-	-
 compat.benchmark.test_source_owners	tests/compat/benchmark/test_source_owners.py	pr	9	benchmark-inventory	fixture	python	-	-
 compat.benchmark.ui	tests/compat/benchmark/ui.py	manual	1	benchmark-ui	files	ce-source,git,python	-	--scope <lock-directory> --ce-source <checkout> --out <new-directory>
 compat.benchmark.ui_browser	tests/compat/benchmark/ui_browser.py	helper	0	benchmark-ui	temp	browser,local	compat.benchmark.ui	-
@@ -218,7 +218,7 @@ compat.benchmark.contributor	tests/compat/benchmark/contributor.py	helper	0	benc
 compat.benchmark.contributor_local	tests/compat/benchmark/contributor_local.py	manual	1	benchmark-reviews	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
 compat.benchmark.test_contributor	tests/compat/benchmark/test_contributor.py	pr	26	benchmark-reviews	fixture	python	-	-
 compat.benchmark.contributor_publish	tests/compat/benchmark/contributor_publish.py	manual	1	benchmark-reviews	temp	local,ce-source,git,postgres,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file> --lfs
-compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	8	benchmark-evidence	fixture	python	-	-
+compat.benchmark.test_ledger	tests/compat/benchmark/test_ledger.py	pr	9	benchmark-evidence	fixture	python	-	-
 compat.benchmark.shards	tests/compat/benchmark/shards.py	helper	0	benchmark-shards	fixture	python	compat.benchmark.test_shards	-
 compat.benchmark.test_pr_status	tests/compat/benchmark/test_pr_status.py	pr	5	benchmark-shards	fixture	python	-	-
 compat.benchmark.test_registration	tests/compat/benchmark/test_registration.py	pr	16	benchmark-shards	fixture	git,python	-	-
@@ -304,7 +304,7 @@ compat.benchmark.test_wiki_reuse	tests/compat/benchmark/test_wiki_reuse.py	pr	7	
 compat.benchmark.timed_wiki	tests/compat/benchmark/timed_wiki.py	helper	0	benchmark-budgets	temp	local,python	compat.benchmark.timed_http	-
 compat.benchmark.test_timed_wiki	tests/compat/benchmark/test_timed_wiki.py	pr	10	benchmark-budgets	fixture	python	-	-
 compat.benchmark.rest_local	tests/compat/benchmark/rest_local.py	manual	1	benchmark-rest	temp	local,ce-source,git,python	-	--binary <forge-server> --binary-sha256 <digest> --source-sha <commit> --ce-source <checkout> --out <new-file>
-compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	19	benchmark-rest	fixture	python	-	-
+compat.benchmark.test_rest	tests/compat/benchmark/test_rest.py	pr	20	benchmark-rest	fixture	git,python	-	-
 compat.benchmark.samples	tests/compat/benchmark/samples.py	helper	0	benchmark-samples	fixture	python	compat.db_swap.bench	-
 compat.benchmark.test_rest_client	tests/compat/benchmark/test_rest_client.py	pr	13	benchmark-rest	fixture	python	-	-
 compat.benchmark.test_rest_tags	tests/compat/benchmark/test_rest_tags.py	pr	9	benchmark-rest	fixture	python	-	-
@@ -583,7 +583,7 @@ compat.benchmark.lab_build	tests/compat/benchmark/lab_build.py	manual	1	database
 compat.benchmark.test_lab_checkpoints	tests/compat/benchmark/test_lab_checkpoints.py	pr	14	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_interruption	tests/compat/benchmark/test_lab_interruption.py	pr	4	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	44	database-exchange	fixture	python	-	-
-compat.benchmark.test_lab_build	tests/compat/benchmark/test_lab_build.py	pr	10	database-exchange	fixture	python	-	-
+compat.benchmark.test_lab_build	tests/compat/benchmark/test_lab_build.py	pr	11	database-exchange	fixture	git,python	-	-
 compat.benchmark.seed	tests/compat/benchmark/seed.py	manual	1	database-exchange	files	python	-	--help
 compat.benchmark.test_seed	tests/compat/benchmark/test_seed.py	pr	11	database-exchange	fixture	python	-	-
 compat.db_swap.runtime_probe	tests/compat/db_swap/runtime_probe.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-

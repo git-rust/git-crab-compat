@@ -34,7 +34,12 @@ def rebuild(args, directory):
     regenerated = inventory.compile_scope(argparse.Namespace(
         ce_source=args.ce_source, e8=args.e8, reviews=args.reviews, previous=None, out=directory,
     ))
-    regenerated["gitcrab_sha"] = lock["gitcrab_sha"]  # Keep the original compiler revision.
+    if "driver_sha" in lock:
+        ledger.hexadecimal(lock.get("gitcrab_sha"), 40)
+        ledger.hexadecimal(lock["driver_sha"], 40)
+    else:
+        regenerated.pop("driver_sha", None)
+        regenerated["gitcrab_sha"] = lock["gitcrab_sha"]  # Keep the original compiler revision.
     ledger.require(ledger.encode(regenerated) == ledger.encode(lock), "scope does not reproduce")
     return lock
 
@@ -265,10 +270,11 @@ def audit(rows, lock, index, ce_source, stream):
 
 
 def run(args):
-    targets = (args.scope, args.selectors, args.evidence, args.ce_source, ledger.ROOT)
+    targets = (args.scope, args.selectors, args.evidence, args.ce_source, ledger.ROOT.parent, ledger.ROOT / "server")
+    out = args.out.resolve()
     ledger.require(not args.out.exists() and not args.out.is_symlink()
-                   and all(not args.out.resolve().is_relative_to(p.resolve()) for p in targets),
-                   "choose a fresh output outside inputs and project")
+                   and all(not out.is_relative_to(p.resolve()) for p in targets),
+                   "choose a fresh output outside inputs and both checkouts")
     with tempfile.TemporaryDirectory() as name:
         temp = Path(name)
         lock = rebuild(args, temp / "scope")
@@ -290,9 +296,11 @@ def run(args):
             unknown=summary["unknown"], controls=summary["controls"],
             coverage_ready=False, paired=False, behavioral_passes=0, blocked_legs=list(ledger.LEGS),
         )
-        args.out.mkdir(mode=0o700)
-        shutil.copyfile(temp / "coverage.jsonl", args.out / "coverage.jsonl")
-        (args.out / "summary.json").write_bytes(ledger.encode(result))
+        if "driver_sha" in lock:
+            result["driver_sha"] = lock["driver_sha"]
+        out.mkdir(mode=0o700)
+        shutil.copyfile(temp / "coverage.jsonl", out / "coverage.jsonl")
+        (out / "summary.json").write_bytes(ledger.encode(result))
     return result
 
 

@@ -416,6 +416,10 @@ def diff(before, after):
     return changes
 
 
+def valid_revision(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) is not None
+
+
 def previous(path):
     lock = json.loads((path / "scope.lock.json").read_bytes(), object_pairs_hook=unique)
     if (
@@ -423,7 +427,8 @@ def previous(path):
         or lock["format_version"] != VERSION
         or lock.get("ce_sha") != ce.PIN
         or lock.get("ce_version") != ce.VERSION
-        or not re.fullmatch("[0-9a-f]{40}", lock.get("gitcrab_sha", ""))
+        or not valid_revision(lock.get("gitcrab_sha"))
+        or ("driver_sha" in lock and not valid_revision(lock["driver_sha"]))
     ):
         raise ValueError("previous scope version or reference changed")
     with (path / "inventory.jsonl").open("rb") as src:
@@ -434,7 +439,7 @@ def previous(path):
             yield json.loads(line, object_pairs_hook=unique)
 
 
-def freeze(target, rows, revision, inputs):
+def freeze(target, rows, revision, inputs, *, driver_sha=None):
     target.mkdir(mode=0o700)
     counts, failures = Counter(), Counter()
     assigned = Counter()
@@ -516,11 +521,39 @@ def freeze(target, rows, revision, inputs):
         "approved": not failures,
         "behavioral_passes": 0,
     }
+    if driver_sha is not None:
+        if (checkout_revision((ROOT / "server").resolve()) != revision
+                or checkout_revision(ROOT.parent) != driver_sha):
+            raise ValueError("checkout changed during scope compilation")
+        lock["driver_sha"] = driver_sha
     (target / "scope.lock.json").write_bytes(dumps(lock))
     return lock
 
 
+def checkout_revision(path):
+    root, revision = subprocess.check_output(
+        [*ce.git(path), "rev-parse", "--show-toplevel", "HEAD"], text=True
+    ).splitlines()
+    if Path(root).resolve() != path or not valid_revision(revision):
+        raise ValueError(f"expected a checkout root at {path}")
+    if subprocess.check_output([
+        *ce.git(path), "--no-optional-locks", "status", "--porcelain",
+        "--untracked-files=normal", "--ignore-submodules=none",
+    ]):
+        raise ValueError(f"dirty checkout at {path}")
+    return revision
+
+
 def compile_scope(args):
+    driver = ROOT.parent.resolve()
+    server = (ROOT / "server").resolve()
+    if not server.is_dir() or server == driver:
+        raise ValueError("expected a separate prepared server checkout")
+    out = args.out.resolve()
+    if any(out.is_relative_to(path) for path in (driver, server, args.ce_source.resolve())):
+        raise ValueError("output must be outside all source trees")
+    revision = checkout_revision(server)
+    driver_sha = checkout_revision(driver)
     inputs = {}
     for name in ("inventory.py", "ce_sources.py", "owners.py"):
         source = Path(__file__).with_name(name)
@@ -528,6 +561,14 @@ def compile_scope(args):
             source.read_bytes()
         ).hexdigest()
     base, web = catalogs(inputs)
+    for name, digest in inputs.items():
+        if name.startswith(FIXTURES + "/"):
+            repo, blob = server, f"{revision}:{name}"
+        else:
+            repo, blob = driver, f"{driver_sha}:benchmark/{name}"
+        data = subprocess.check_output([*ce.git(repo), "cat-file", "blob", blob])
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"scope input differs from {blob}")
     raw = args.e8.read_bytes()
     wanted = {
         (kind, k) for kind, keys in base.items() if EXPECTED[kind][1] is not None for k in keys
@@ -536,9 +577,6 @@ def compile_scope(args):
     inputs["e8-plan.tsv"] = hashlib.sha256(raw).hexdigest()
     if inputs["e8-plan.tsv"] != PLAN:
         raise ValueError("E8 export changed, review before repinning")
-    revision = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
-    ).strip()
     entries = ce.tree(args.ce_source)
     reviews = {}
     if args.reviews:
@@ -564,7 +602,7 @@ def compile_scope(args):
 
     if args.previous and next(previous(args.previous), None) is None:
         raise ValueError("empty previous inventory")
-    lock = freeze(args.out, rows(), revision, inputs)
+    lock = freeze(args.out, rows(), revision, inputs, driver_sha=driver_sha)
     if args.previous:
         delta = diff(previous(args.previous), previous(args.out))
         (args.out / "diff.json").write_bytes(dumps(delta))
@@ -579,10 +617,6 @@ def main():
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--reviews", type=Path)
     args = parser.parse_args()
-    if args.out.resolve().is_relative_to(ROOT) or args.out.resolve().is_relative_to(
-        args.ce_source.resolve()
-    ):
-        parser.error("output must be outside either source tree")
     try:
         lock = compile_scope(args)
     except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
