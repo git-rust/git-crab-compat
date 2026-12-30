@@ -20,7 +20,7 @@ def load(path, receipt):
 
 def driver_digest(revision, name):
     path = schema.HERE / name
-    blob = schema.git(schema.ROOT, "cat-file", "blob", f"{revision}:{path.relative_to(schema.ROOT)}")
+    blob = schema.git(schema.ROOT, "cat-file", "blob", f"{revision}:./{path.relative_to(schema.ROOT)}")
     ledger.require(blob == ledger.read_file(schema.HERE, name), "driver drift")
     return ledger.digest(blob)
 

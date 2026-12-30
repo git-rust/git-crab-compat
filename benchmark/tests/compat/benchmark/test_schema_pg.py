@@ -80,7 +80,7 @@ class PostgreSQL(unittest.TestCase):
         self.assertIs(json.loads(sql(self.env, runtime_probe.CE_QUERY))["projects"], True)
 
     def test_origin_sqlx_digest_matches_the_checked_out_migration_blobs(self):
-        revision = schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip()
+        revision = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
         expected = schema.native_sources(revision)
         values = ",".join(f"({v},true,decode('{expected[v]['sha384']}','hex'))" for v in sorted(expected, reverse=True))
         sql(self.env, "CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);"
@@ -107,7 +107,7 @@ class PostgreSQL(unittest.TestCase):
         sql(self.env, "CREATE DATABASE ce_fixture TEMPLATE template0")
         ce = dict(self.env, PGDATABASE="ce_fixture")
         if source := os.getenv("GITCRAB_SCHEMA_CE_SOURCE"):
-            revision = schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip()
+            revision = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
             structure, rails, _ = schema.sources(Path(source), revision)
             schema.background_sources(Path(source))
             schema.run_sql(ce, b"SET check_function_bodies=off; SET client_min_messages=warning;\n"+structure)

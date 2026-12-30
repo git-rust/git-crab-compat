@@ -192,7 +192,7 @@ def run(binary, digest, candidate, fault=None):
     ledger.hexadecimal(candidate, 40)
     ledger.hexadecimal(digest)
     migration.verify_binary(binary, digest)
-    sources = {path: ledger.digest(schema.git(schema.ROOT, "cat-file", "blob", candidate+":"+path))
+    sources = {path: ledger.digest(schema.git(schema.ROOT / "server", "cat-file", "blob", candidate+":"+path))
                for path in ("src/import_identities.rs", "scripts/export-project-identities.sql")}
     with tempfile.TemporaryDirectory(prefix="d06-id-") as home:
         env = migration.offline(home)

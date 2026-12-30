@@ -367,7 +367,7 @@ def run(binary, digest, candidate, fault=None):
     ledger.hexadecimal(candidate, 40)
     ledger.hexadecimal(digest)
     migration.verify_binary(binary, digest)
-    sources = {path: ledger.digest(schema.git(schema.ROOT, "cat-file", "blob", candidate+":"+path))
+    sources = {path: ledger.digest(schema.git(schema.ROOT / "server", "cat-file", "blob", candidate+":"+path))
                for path in ("src/import_reviews.rs", "src/import_reviews/external_diffs.rs",
                             "src/import_reviews/external_diffs/inline.rs", "src/v4/review_versions.rs")}
     with lab.cluster() as (home, env):

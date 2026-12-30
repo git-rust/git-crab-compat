@@ -44,7 +44,7 @@ def bind(driver):
     inputs = {}
     for name in FILES:
         path = (schema.HERE / name).relative_to(schema.ROOT)
-        blob = schema.git(schema.ROOT, "cat-file", "blob", f"{driver}:{path}")
+        blob = schema.git(schema.ROOT, "cat-file", "blob", f"{driver}:./{path}")
         ledger.require(blob == ledger.read_file(schema.HERE, name), "driver drift")
         inputs[name] = blob
     manifest = ledger.decode(inputs["schema_impact.json"])

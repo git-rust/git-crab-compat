@@ -292,7 +292,7 @@ def run(binary, digest, candidate, *, use_database=False):
     ledger.hexadecimal(candidate, 40)
     ledger.hexadecimal(digest)
     migration.verify_binary(binary, digest)
-    sources = {path: ledger.digest(schema.git(schema.ROOT, "cat-file", "blob", candidate+":"+path))
+    sources = {path: ledger.digest(schema.git(schema.ROOT / "server", "cat-file", "blob", candidate+":"+path))
                for path in SOURCES}
     with tempfile.TemporaryDirectory(prefix="d06m-") as directory:
         home = Path(directory)

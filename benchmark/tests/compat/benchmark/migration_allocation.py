@@ -210,7 +210,7 @@ def exercise(env, binary, ids, actor):
 def run(binary, digest, candidate):
     ledger.hexadecimal(candidate, 40)
     ledger.hexadecimal(digest)
-    sources = {path: ledger.digest(schema.git(schema.ROOT, "cat-file", "blob", candidate+":"+path))
+    sources = {path: ledger.digest(schema.git(schema.ROOT / "server", "cat-file", "blob", candidate+":"+path))
                for path in ("src/import_accounts.rs", "src/import/identity.rs", "src/import_issues/mod.rs", "src/import_reviews.rs",
                             "src/v4/issues.rs", "src/reviews.rs")}
     result = migration.run(binary, digest, True, after_import=exercise)

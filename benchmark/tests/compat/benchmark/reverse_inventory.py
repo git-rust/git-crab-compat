@@ -70,7 +70,7 @@ def bind(args, meta):
     ledger.hexadecimal(args.binary_sha256)
     ledger.hexadecimal(meta["driver"], 40)
     files = ("schema.py", "schema_inventory.sql", "snapshot.py")
-    tree = schema.git(schema.ROOT, "rev-parse", args.candidate + ":migrations").decode().strip()
+    tree = schema.git(schema.ROOT / "server", "rev-parse", args.candidate + ":migrations").decode().strip()
     ledger.require(meta["candidate"] == args.candidate and meta["binary_sha256"] == args.binary_sha256
                    and meta["migrations_tree"] == tree and meta["driver_clean"] is True
                    and meta["ce"] == schema.CE and meta["structure_sha256"] == schema.STRUCTURE
@@ -79,7 +79,7 @@ def bind(args, meta):
                    "mixed D02 input or driver drift")
     for name in files:
         path = (schema.HERE / name).relative_to(schema.ROOT)
-        blob = schema.git(schema.ROOT, "cat-file", "blob", f"{meta['driver']}:{path}")
+        blob = schema.git(schema.ROOT, "cat-file", "blob", f"{meta['driver']}:./{path}")
         ledger.require(ledger.digest(blob) == meta["driver_files"][name], "wrong D02 driver")
     return tree
 

@@ -302,7 +302,7 @@ def run(args):
     with args.binary.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == args.binary_sha256, "binary mismatch")
     require(re.fullmatch("[0-9a-f]{40}", args.candidate)
-            and schema.git(schema.ROOT, "rev-parse", args.candidate+"^{commit}").decode().strip() == args.candidate,
+            and schema.git(schema.ROOT / "server", "rev-parse", args.candidate+"^{commit}").decode().strip() == args.candidate,
             "unknown candidate")
     structure = schema.git(args.ce_source, "cat-file", "blob", schema.CE+":db/structure.sql")
     require(digest(structure) == schema.STRUCTURE, "unexpected CE structure")

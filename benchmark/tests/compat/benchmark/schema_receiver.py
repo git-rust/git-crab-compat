@@ -159,7 +159,7 @@ def check(args):
     raw = evidence(args.d02, args.d03, args.receipt)
     comparison, startup = (ledger.decode(raw[n]) for n in ("comparison.json", "direct_b.json"))
     ledger.hexadecimal(args.candidate, 40)
-    tree = schema.git(schema.ROOT, "rev-parse", args.candidate + ":migrations").decode().strip()
+    tree = schema.git(schema.ROOT / "server", "rev-parse", args.candidate + ":migrations").decode().strip()
     bind(comparison, startup, args.candidate, args.binary_sha256, tree)
     _, rails, expected = schema.sources(args.ce_source, args.candidate)
     applied = history(ledger.decode(raw["migrations.json"]), expected, rails)

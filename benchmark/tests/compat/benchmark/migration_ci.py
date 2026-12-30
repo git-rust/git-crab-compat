@@ -392,7 +392,7 @@ def run(binary, digest, candidate, fault=None):
     ledger.hexadecimal(candidate, 40)
     ledger.hexadecimal(digest)
     migration.verify_binary(binary, digest)
-    sources = {path: ledger.digest(schema.git(schema.ROOT, "cat-file", "blob", candidate+":"+path))
+    sources = {path: ledger.digest(schema.git(schema.ROOT / "server", "cat-file", "blob", candidate+":"+path))
                for path in ("src/import_ci_history.rs", "src/import_ci_history/preflight.rs", "src/v4/ci_jobs.rs",
                             "scripts/export-project-ci-history.sql", "migrations/0239_import_ci_history.sql")}
     with lab.cluster() as (home, env):
