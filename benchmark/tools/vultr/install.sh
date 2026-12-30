@@ -4,7 +4,7 @@ set -euo pipefail
 umask 022
 [[ $# == 1 && $EUID == 0 && $(dpkg --print-architecture) == amd64 ]]
 grep -qx 'VERSION_CODENAME=noble' /etc/os-release
-case $1 in smoke|compatibility|performance|full) ;; *) exit 2 ;; esac
+case $1 in preflight|smoke|compatibility|performance|full) ;; *) exit 2 ;; esac
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -30,7 +30,7 @@ apt-get update -qq
 apt-get install -y --no-install-recommends postgresql-common
 printf '\ncreate_main_cluster = false\n' >> /etc/postgresql-common/createcluster.conf
 apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17
-[[ $1 != smoke ]] || exit 0
+[[ $1 != smoke && $1 != preflight ]] || exit 0
 
 apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev git-lfs xz-utils unzip
 [[ $1 != compatibility ]] || exit 0

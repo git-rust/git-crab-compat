@@ -130,6 +130,19 @@ class Provision(unittest.TestCase):
         self.tf.assert_not_called()
         self.cloud.assert_not_called()
 
+    def test_preflight_requires_confirmed_vm_on_protected_main(self):
+        with patch.dict(os.environ, MODE="preflight"):
+            for key in ("CONFIRMED", "GITHUB_REF_PROTECTED"):
+                with self.subTest(key=key), patch.dict(os.environ, {key: "false"}):
+                    self.check(2)
+            self.tf.assert_not_called()
+            self.cloud.assert_not_called()
+            self.check(0)
+        self.assertEqual(self.actions, [lab.GROUP, lab.VM])
+        variables = json.loads((self.base / self.name / "lab.auto.tfvars.json").read_text())
+        self.assertTrue(variables["confirmed"])
+        self.assertFalse(variables["firewall_only"])
+
     def test_firewall_mode_refuses_unexpected_vm_in_plan(self):
         def extra_instance(work, command, *args):
             if command == "show":

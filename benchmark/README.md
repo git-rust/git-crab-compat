@@ -122,7 +122,16 @@ gh workflow run benchmark.yml -R git-rust/git-crab-compat --ref main \
   -f mode=firewall -F confirm_cost=false
 ```
 
-**Billable example.** Use this command only with approval to rent the VM. The workflow accepts up to $0.33/hour before tax until destruction. Check that the VM and firewall are gone after the run. The same confirmation is required for `smoke`, `compatibility` and `full`.
+**Billable modes.** All other modes require approval to rent the VM and `confirm_cost=true`. The workflow accepts up to $0.33/hour before tax until destruction. Check that the VM and firewall are gone after the run.
+
+Use the [empty lab preflight](tools/vultr/README.md#check-the-empty-lab) to check isolation and cleanup on one disposable VM before creating any projects. It stops before seeding or round A and gives no compatibility or performance verdict.
+
+```bash
+gh workflow run benchmark.yml -R git-rust/git-crab-compat --ref main \
+  -f mode=preflight -F confirm_cost=true -F use_schema_387=false
+```
+
+Dispatch the paired performance run separately.
 
 ```bash
 gh workflow run benchmark.yml -R git-rust/git-crab-compat --ref main \

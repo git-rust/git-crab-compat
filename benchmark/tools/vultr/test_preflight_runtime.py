@@ -1,0 +1,215 @@
+"""Offline controls for the two disposable preflight containers."""
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import preflight_runtime as runtime
+
+
+CID = "a" * 64
+OTHER = "b" * 64
+DIGEST = hashlib.sha256(b"approved").hexdigest()
+
+
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        self.lab = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, APPROVED_BINARY_SHA256=DIGEST,
+                                     DOCKER_HOST="tcp://invalid", DOCKER_CONTEXT="unexpected"))
+        (self.lab / "forge-server").write_bytes(b"approved")
+        tools = self.lab / "tools"
+        for path in ("vultr/forge-empty.sh", "vultr/observe.rb", "e7/registry-service.sh", "vultr/ce.rb"):
+            source = tools / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(path)
+        self.enterContext(patch.object(runtime, "HERE", tools / "vultr"))
+        self.calls = []
+        self.owned = ""
+        self.survivor = False
+        self.create_reply = CID
+        self.create_error = self.start_error = self.remove_error = self.wrong_image = False
+        self.observation = '{"ready":true}'
+        self.enterContext(patch.object(runtime.subprocess, "run", side_effect=self.docker))
+
+    def docker(self, argv, **kwargs):
+        self.assertEqual(argv[:3], ["docker", "--host", "unix:///var/run/docker.sock"])
+        self.assertNotIn("DOCKER_CONTEXT", kwargs["env"])
+        self.assertNotIn("DOCKER_HOST", kwargs["env"])
+        self.assertGreater(kwargs["timeout"], 0)
+        if "/inputs/observe.rb" not in argv:
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        args = argv[3:]
+        self.calls.append(args)
+        result = ""
+        if args[0] == "image":
+            result = "wrong" if self.wrong_image else runtime.IMAGE_ID
+        elif args[0] == "create":
+            self.owned = CID
+            self.label = args[args.index("--label") + 1]
+            if self.create_error:
+                raise subprocess.TimeoutExpired(argv, 3, output=b"private")
+            result = self.create_reply
+        elif args[0] == "ps":
+            self.assertIn("--no-trunc", args)
+            if args[-1] == "id=" + CID:
+                result = CID if self.survivor or self.owned == CID else ""
+            else:
+                self.assertIn("label=" + self.label, args)
+                result = self.owned
+        elif args[0] == "rm":
+            self.assertEqual(args, ["rm", "-fv", CID])
+            if not self.remove_error:
+                self.owned = ""
+            result = CID
+        elif args[0] == "start" and self.start_error:
+            return subprocess.CompletedProcess(argv, 1, b"private")
+        elif args[0] == "exec":
+            if "curl" in args:
+                result = "204" if "18770" in args[-1] else "200"
+            elif "/inputs/observe.rb" in args:
+                if isinstance(self.observation, bytes):
+                    return subprocess.CompletedProcess(argv, 2, b"private", self.observation)
+                result = self.observation
+        elif args[0] == "inspect":
+            result = "true"
+        return subprocess.CompletedProcess(argv, 0, (result + "\n").encode() if result else b"")
+
+    def test_prepare_and_both_lifecycles(self):
+        inputs = runtime.prepare(self.lab)
+        self.assertEqual(inputs, self.lab / "inputs")
+        self.assertEqual(inputs.stat().st_mode & 0o777, 0o755)
+        self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in inputs.iterdir()},
+                         {"forge-server": 0o755, "observe.rb": 0o644,
+                          "forge-empty.sh": 0o644, "registry-service.sh": 0o644})
+        self.assertEqual((inputs / "forge-server").read_bytes(), b"approved")
+        self.assertEqual(self.calls[:2], [["pull", "--platform", "linux/amd64", runtime.IMAGE],
+                                         ["image", "inspect", "--format", "{{.Id}}", runtime.IMAGE]])
+        labels = []
+        for side in ("ce", "forge"):
+            with runtime.container(side, inputs) as cid:
+                self.assertEqual(cid, CID)
+                labels.append(self.label)
+                self.assertEqual(runtime.observe(side, cid), {"ready": True})
+            self.assertFalse(self.owned)
+        self.assertNotEqual(*labels)
+        self.assertEqual(sum(call[0] == "pull" for call in self.calls), 1)
+        ce, forge = [call for call in self.calls if call[0] == "create"]
+        for call in (ce, forge):
+            self.assertEqual(call[call.index("--network") + 1], "none")
+            self.assertEqual(call[call.index("--platform") + 1], "linux/amd64")
+            self.assertIn(f"type=bind,src={inputs},dst=/inputs,readonly", call)
+            self.assertIn(runtime.IMAGE, call)
+            for flag in ("--no-healthcheck", "--pull=never", "--cpus=3", "--memory=12g", "--shm-size=256m"):
+                self.assertIn(flag, call)
+            self.assertFalse(any(arg.startswith(("--publish", "--restart", "-p")) for arg in call))
+        self.assertIn("/var/opt/gitlab:exec,mode=0755", ce)
+        self.assertIn("/etc/gitlab:mode=0755", ce)
+        self.assertIn("GITLAB_POST_RECONFIGURE_SCRIPT=touch /tmp/e8-configured", ce)
+        registry, = [i for i, call in enumerate(self.calls) if "-ryaml" in call]
+        self.assertIn("/var/opt/gitlab/registry/config.yml", self.calls[registry][-1])
+        self.assertIn("rootdirectory", self.calls[registry][-1])
+        ready = next(i for i, call in enumerate(self.calls) if "http://127.0.0.1:8080/-/readiness" in call)
+        observe = next(i for i, call in enumerate(self.calls) if "/inputs/observe.rb" in call)
+        self.assertLess(ready, registry)
+        self.assertLess(registry, observe)
+        self.assertIn("registry_nginx['listen_addresses'] = ['127.0.0.1']", " ".join(ce))
+        self.assertIn("65534:65534", forge)
+        self.assertIn("/lab:uid=65534,gid=65534,mode=0700,exec", forge)
+        self.assertIn("APPROVED_BINARY_SHA256=" + DIGEST, forge)
+        self.assertEqual(forge[-2:], [runtime.IMAGE, "/inputs/forge-empty.sh"])
+        self.assertEqual(sum("-d" in call for call in self.calls if call[0] == "exec"), 2)
+        for port in (8080, 18450):
+            self.assertTrue(any(f"http://127.0.0.1:{port}/-/readiness" in call for call in self.calls))
+
+    def test_wrong_binary_or_image_prevents_launch(self):
+        with patch.dict(os.environ, APPROVED_BINARY_SHA256="0" * 64), self.assertRaises(RuntimeError):
+            runtime.prepare(self.lab)
+        self.assertFalse(self.calls)
+        self.wrong_image = True
+        with self.assertRaisesRegex(RuntimeError, "image"):
+            runtime.prepare(self.lab)
+        self.assertNotIn("create", [c[0] for c in self.calls])
+
+    def test_partial_create_and_failed_start_are_cleaned(self):
+        inputs = runtime.prepare(self.lab)
+        for failure in ("create_error", "start_error"):
+            setattr(self, failure, True)
+            with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, "^docker_(create|start)$"):
+                with runtime.container("forge", inputs):
+                    self.fail("unexpected launch")
+            self.assertFalse(self.owned)
+            setattr(self, failure, False)
+
+    def test_partial_cid_is_never_passed_to_docker(self):
+        inputs = runtime.prepare(self.lab)
+        self.create_reply = CID[:12]
+        with self.assertRaisesRegex(RuntimeError, "owner"):
+            with runtime.container("ce", inputs):
+                self.fail("unexpected launch")
+        self.assertFalse(self.owned)
+        self.assertFalse(any(self.create_reply in call for call in self.calls))
+
+    def test_cleanup_rechecks_ownership_and_absence(self):
+        inputs = runtime.prepare(self.lab)
+        with self.assertRaisesRegex(RuntimeError, "owner"):
+            with runtime.container("ce", inputs):
+                self.owned = OTHER
+        self.assertFalse(any(c[0] == "rm" for c in self.calls))
+        self.remove_error = True
+        with self.assertRaisesRegex(RuntimeError, "cleanup"):
+            with runtime.container("ce", inputs):
+                pass
+
+    def test_cleanup_rejects_lost_label_with_live_cid(self):
+        inputs = runtime.prepare(self.lab)
+        self.survivor = True
+        with self.assertRaisesRegex(RuntimeError, "cleanup"):
+            with runtime.container("ce", inputs):
+                self.owned = ""
+        self.assertFalse(any(c[0] == "rm" for c in self.calls))
+
+    def test_cleanup_rejects_surviving_cid_after_rm(self):
+        inputs = runtime.prepare(self.lab)
+        self.survivor = True
+        with self.assertRaisesRegex(RuntimeError, "cleanup"):
+            with runtime.container("ce", inputs):
+                pass
+        self.assertIn(["rm", "-fv", CID], self.calls)
+        self.assertFalse(self.owned)
+
+    def test_observe_only_reads_ce_registry(self):
+        runtime.observe("ce", CID)
+        registry, = [call[-1] for call in self.calls if "-ryaml" in call]
+        self.assertIn("YAML.safe_load_file", registry)
+        self.assertIn("File.directory?(path)", registry)
+        self.assertNotRegex(" ".join(" ".join(call) for call in self.calls), r"mkdir|chown|chmod|install")
+
+    def test_readiness_is_bounded(self):
+        with patch.object(runtime.time, "monotonic", side_effect=[0, 10000]):
+            with self.assertRaisesRegex(RuntimeError, "readiness"):
+                runtime.observe("ce", CID)
+        self.assertFalse(any("-d" in call for call in self.calls))
+
+    def test_observer_failure_discloses_only_known_codes(self):
+        for message, code in ((b"observe_mail\n", "observe_mail"),
+                              (b"observe_mail private", "observation_failed")):
+            self.observation = message
+            with self.assertRaisesRegex(RuntimeError, f"^{code}$"):
+                runtime.observe("ce", CID)
+
+    def test_observation_failure_still_removes_container(self):
+        inputs = runtime.prepare(self.lab)
+        for data in ("private", "[]"):
+            self.observation = data
+            with self.subTest(data=data), self.assertRaisesRegex(RuntimeError, "^observation_json$"):
+                with runtime.container("forge", inputs) as cid:
+                    runtime.observe("forge", cid)
+            self.assertFalse(self.owned)
+
+
+if __name__ == "__main__":
+    unittest.main()

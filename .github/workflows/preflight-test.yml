@@ -1,0 +1,111 @@
+name: Empty GitLab CE and GitCrab preflight
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/preflight-test.yml
+      - benchmark/tools/vultr/preflight.py
+      - benchmark/tools/vultr/preflight_runtime.py
+      - benchmark/tools/vultr/preflight_clock.py
+      - benchmark/tools/vultr/ce.rb
+      - benchmark/tools/vultr/forge-empty.sh
+      - benchmark/tools/vultr/observe.rb
+      - benchmark/tools/e7/registry-service.sh
+      - benchmark/tools/e8/exchange_clock.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: empty-pair-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  empty-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SERVER_SHA: df08a3553b8a6bede9652403d4df24a9a3bd662b
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: companion
+          persist-credentials: false
+      - name: Check out the pinned server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: git-rust/git-crab
+          ref: ${{ env.SERVER_SHA }}
+          path: server
+          persist-credentials: false
+      - name: Verify the clock and isolation of one empty pair
+        run: |
+          set -euo pipefail
+          umask 077
+          stage=checkout
+          trap 'echo "Failed during $stage"' ERR
+          [[ $(git -C companion rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git -C server rev-parse HEAD) == "$SERVER_SHA" ]]
+
+          stage=workspace
+          lab=$(mktemp -d "$RUNNER_TEMP/empty-pair.XXXXXXXX")
+          trap 'rm -rf -- "$lab"' EXIT
+          chmod 700 "$lab"
+          stage=build
+          (cd server && CARGO_TARGET_DIR="$lab/target" cargo build --locked --bin forge-server --quiet)
+          APPROVED_BINARY_SHA256=$(sha256sum "$lab/target/debug/forge-server" | cut -d' ' -f1)
+          export APPROVED_BINARY_SHA256
+          mv "$lab/target/debug/forge-server" "$lab/forge-server"
+          rm -rf -- "$lab/target"
+
+          stage=runtime
+          cd companion/benchmark/tools/vultr
+          python3 -B - "$lab" <<'PY'
+          from pathlib import Path
+          import signal
+          import sys
+          import preflight
+          import preflight_clock
+          import preflight_runtime as runtime
+
+          for number in (signal.SIGINT, signal.SIGTERM):
+              signal.signal(number, preflight.cancel)
+          lab = Path(sys.argv[1])
+          stage = "clock"
+          try:
+              clock = lab / "clock"
+              clock.mkdir(mode=0o700)
+              preflight.check_clock(preflight_clock.verify(clock))
+              stage = "prepare"
+              inputs = runtime.prepare(lab)
+              stage = "start-ce"
+              with runtime.container("ce", inputs) as ce:
+                  stage = "start-forge"
+                  with runtime.container("forge", inputs) as forge:
+                      pair = {}
+                      for side, cid in (("ce", ce), ("forge", forge)):
+                          stage = "observe-" + side
+                          facts = runtime.observe(side, cid)
+                          preflight.require("cid" not in facts)
+                          pair[side] = dict(facts, cid=cid)
+                      stage = "isolation"
+                      preflight.controls(preflight.check_pair(pair))
+                      stage = "cleanup-forge"
+                  stage = "cleanup-ce"
+          except Exception as error:
+              codes = {
+                  "docker_pull", "docker_image", "docker_create", "docker_start", "docker_inspect",
+                  "docker_ps", "docker_exec", "docker_rm", "image_id", "binary_digest", "invalid_lab",
+                  "container_stopped", "container_owner", "container_cleanup", "readiness_timeout",
+                  "observation_failed", "observation_json", "observe_network", "observe_limits",
+                  "observe_processes", "observe_storage", "observe_mail", "observe_key",
+                  "observe_callback", "observe_inputs",
+              }
+              reason = str(error) if isinstance(error, RuntimeError) else ""
+              print("Preflight failed during " + stage, reason if reason in codes else "")
+              sys.exit(1)
+          print("Empty pair checks passed")
+          PY

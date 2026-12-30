@@ -14,6 +14,10 @@ case ${!#} in
     true|*cloud-init*) ;;
     *systemd-run*)
         if [[ -n $EARLY_EXIT ]]; then exit "$EARLY_EXIT"; fi
+        if [[ $MODE == preflight ]]; then
+            printf 'cgroup\npreflight\ncompleted\n' > progress
+            exit 0
+        fi
         printf 'cgroup\nclients\n' > progress
         if [[ $MODE == performance ]]; then exit 130; fi
         printf 'smoke\ncompleted\n' >> progress ;;
@@ -21,7 +25,13 @@ case ${!#} in
         [[ ${!#} == *"head -c 1024 /var/tmp/gc-run/stages"* ]] || exit 99
         if [[ $FAILED_READ == True ]]; then printf 'cgroup\n'; exit 255; fi
         head -c 1024 progress ;;
+    */gc-run/preflight.json*)
+        [[ ${!#} == *"head -c 65536 /var/tmp/gc-run/preflight.json"* ]] || exit 99
+        printf '{"private":"mock-private-evidence"}\n'
+        [[ $FAILED_REPORT != True ]] ;;
+    */gc-run/preflight-stage*) printf '%s\n' "$FAILED_STAGE" ;;
     */gc-run/paired*|*report.json*) echo attempted > collect; exit 1 ;;
+    *'runuser -u bench -- tar'*) tar -tf - > delivered ;;
     *bash*|*tar*) cat >/dev/null ;;
     *) exit 99 ;;
 esac
@@ -29,10 +39,23 @@ esac
 
 
 class Remote(unittest.TestCase):
-    def exercise(self, mode, status, *, missing=None, early_exit="", failed_read=False):
+    def exercise(self, mode, status, *, missing=None, early_exit="", failed_read=False,
+                 failed_report=False, failed_stage="", second_manifest_entry=False, wrong_candidate=False):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            (root / "tools").symlink_to(Path(__file__).resolve().parents[1])
+            tools = Path(__file__).resolve().parents[1]
+            if mode == "preflight":
+                local = root / "tools/vultr"
+                local.mkdir(parents=True)
+                for name in ("remote.sh", "host.sh", "install.sh"):
+                    (local / name).symlink_to(tools / "vultr" / name)
+                (local / "report.py").write_text(
+                    "import json, os, sys\nfrom pathlib import Path\n"
+                    "Path('benchmark.json').write_text(json.dumps({'status': int(sys.argv[1]), 'digest': sys.argv[2]}))\n"
+                    "Path(os.environ['GITHUB_STEP_SUMMARY']).touch()\n"
+                )
+            else:
+                (root / "tools").symlink_to(tools)
             # Use a closed PATH so a missing stub can never fall back to a real SSH client.
             for name in ("bash", "python3", "grep", "cat", "cut", "sha256sum", "tar", "head"):
                 (root / name).symlink_to(shutil.which(name))
@@ -45,23 +68,28 @@ class Remote(unittest.TestCase):
             for name, data in {"ip": "192.0.2.1\n", "known_hosts": host, "client": "mock-key"}.items():
                 if name != missing:
                     (base / name).write_text(data)
-            if mode == "performance":
+            if mode in ("performance", "preflight"):
                 release = root / "target/release"
                 (release / "examples").mkdir(parents=True)
                 for name in ("forge-server", "examples/e7", "examples/e8", "examples/e8_ci"):
                     (release / name).write_bytes(b"fixture")
+                (release / "forge-server").chmod(0o700)
                 digest = hashlib.sha256(b"fixture").hexdigest()
-                (root / "candidate.sha256").write_text(f"{digest}  target/release/forge-server\n")
+                manifest = f"{digest}  target/release/forge-server\n"
+                if second_manifest_entry:
+                    manifest += f"{digest}  target/release/examples/e7\n"
+                (root / "candidate.sha256").write_text(manifest)
             summary = root / "summary"
             env = dict(PATH=work, EARLY_EXIT=str(early_exit), FAILED_READ=str(failed_read),
-                       RUNNER_TEMP=work, MODE=mode, GITHUB_STEP_SUMMARY=str(summary),
+                       FAILED_REPORT=str(failed_report), FAILED_STAGE=failed_stage, RUNNER_TEMP=work,
+                       MODE=mode, GITHUB_STEP_SUMMARY=str(summary),
                        GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
                        GITHUB_SHA="a" * 40, SERVER_SHA="d" * 40,
-                       CANDIDATE_SHA=("d" if mode == "smoke" else "b") * 40)
+                       CANDIDATE_SHA=("d" if mode in ("smoke", "preflight") and not wrong_candidate else "b") * 40)
             run = subprocess.run(["bash", "tools/vultr/remote.sh"], cwd=root, env=env,
                                  capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, status, run.stderr)
-            if missing:
+            if missing or second_manifest_entry or wrong_candidate:
                 self.assertFalse((root / "ssh-args").exists())
                 self.assertFalse((root / "benchmark.json").exists())
                 return None
@@ -83,6 +111,18 @@ class Remote(unittest.TestCase):
             report = (root / "benchmark.json").read_text()
             self.assertIn("mock-private-output", (base / "ssh.log").read_text())
             self.assertNotIn("mock-private-output", run.stdout + run.stderr + report + summary.read_text())
+            if mode == "preflight":
+                self.assertEqual((root / "delivered").read_text().splitlines(), ["forge-server"])
+                self.assertEqual(json.loads(report), {"status": status, "digest": digest})
+                raw = (base / "results").read_text()
+                self.assertEqual(raw, "" if failed_report else '{"private":"mock-private-evidence"}\n')
+                public = run.stdout + run.stderr + report + summary.read_text()
+                self.assertNotIn("mock-private-evidence", public)
+                if failed_report:
+                    if failed_stage == "provision-forge":
+                        self.assertIn("Preflight stopped at provision-forge.", public)
+                    else:
+                        self.assertNotIn(failed_stage, public)
             return json.loads(report)
 
     def test_missing_provisioning_files_stop_before_ssh(self):
@@ -119,6 +159,17 @@ class Remote(unittest.TestCase):
         self.assertEqual(report["checks"]["clients"], "failed")
         self.assertEqual(report["checks"]["paired"], "skipped")
         self.assertNotIn("e8", report)
+
+    def test_preflight_sends_only_the_verified_server_and_collects_private_evidence(self):
+        self.exercise("preflight", 0)
+
+    def test_preflight_rejects_candidate_mismatch_and_extra_manifest_entry_before_ssh(self):
+        self.exercise("preflight", 1, wrong_candidate=True)
+        self.exercise("preflight", 1, second_manifest_entry=True)
+
+    def test_preflight_missing_or_partial_evidence_fails_with_only_allowlisted_stage(self):
+        self.exercise("preflight", 1, failed_report=True, failed_stage="provision-forge")
+        self.exercise("preflight", 42, failed_report=True, failed_stage="unsafe-stage", early_exit=42)
 
 
 if __name__ == "__main__":
