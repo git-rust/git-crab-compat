@@ -13,6 +13,18 @@ import tempfile
 LAB = Path("/var/tmp/gc-run")
 STORES = {"db", "git", "registry", "keys", "objects", "queue", "cache"}
 SIDES = ("ce", "forge")
+STAGES = {
+    "clock", "prepare", "interrupt", "provision-ce", "provision-forge", "observe-ce", "observe-forge",
+    "isolation", "cleanup-forge", "cleanup-ce", "validate",
+}
+RUNTIME_CODES = {
+    "docker_pull", "docker_image", "docker_create", "docker_start", "docker_inspect",
+    "docker_ps", "docker_exec", "docker_rm", "image_id", "binary_digest", "invalid_lab",
+    "container_stopped", "container_owner", "container_cleanup", "readiness_timeout",
+    "observation_failed", "observation_json", "observe_network", "observe_limits",
+    "observe_processes", "observe_storage", "observe_mail", "observe_key",
+    "observe_callback", "observe_inputs",
+}
 MOUNTS = {
     "ce": {frozenset({"keys"}), frozenset(STORES - {"keys"})},
     "forge": {frozenset(STORES)},
@@ -202,13 +214,25 @@ def main(args):
                 stack.callback(signal.signal, number, signal.signal(number, cancel))
             status = stack.enter_context((LAB / "preflight-stage").open("x", encoding="ascii"))
 
-            def stage(name):
+            current = None
+
+            def stage(name, reason=None):
+                nonlocal current
+                require(name in STAGES)
+                if reason is not None and (type(reason) is not str or reason not in RUNTIME_CODES):
+                    return
+                current = name
                 status.seek(0)
                 status.truncate()
-                status.write(name + "\n")
+                status.write(name + (f":{reason}" if reason else "") + "\n")
                 status.flush()
 
-            payload = exercise(stage)
+            try:
+                payload = exercise(stage)
+            except RuntimeError as error:
+                if current and len(error.args) == 1:
+                    stage(current, error.args[0])
+                raise
             with tempfile.NamedTemporaryFile(dir=LAB) as output:
                 output.write(json.dumps(payload, sort_keys=True).encode() + b"\n")
                 output.flush()

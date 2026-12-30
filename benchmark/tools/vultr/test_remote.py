@@ -40,14 +40,15 @@ esac
 
 class Remote(unittest.TestCase):
     def exercise(self, mode, status, *, missing=None, early_exit="", failed_read=False,
-                 failed_report=False, failed_stage="", second_manifest_entry=False, wrong_candidate=False):
+                 failed_report=False, failed_stage="", expected_stage=None, second_manifest_entry=False,
+                 wrong_candidate=False):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             tools = Path(__file__).resolve().parents[1]
             if mode == "preflight":
                 local = root / "tools/vultr"
                 local.mkdir(parents=True)
-                for name in ("remote.sh", "host.sh", "install.sh"):
+                for name in ("remote.sh", "host.sh", "install.sh", "preflight.py"):
                     (local / name).symlink_to(tools / "vultr" / name)
                 (local / "report.py").write_text(
                     "import json, os, sys\nfrom pathlib import Path\n"
@@ -118,11 +119,11 @@ class Remote(unittest.TestCase):
                 self.assertEqual(raw, "" if failed_report else '{"private":"mock-private-evidence"}\n')
                 public = run.stdout + run.stderr + report + summary.read_text()
                 self.assertNotIn("mock-private-evidence", public)
-                if failed_report:
-                    if failed_stage == "provision-forge":
-                        self.assertIn("Preflight stopped at provision-forge.", public)
-                    else:
-                        self.assertNotIn(failed_stage, public)
+                diagnostics = [line for line in run.stderr.splitlines() if line.startswith("Preflight stopped at ")]
+                expected = [f"Preflight stopped at {expected_stage}."] if expected_stage else []
+                self.assertEqual(diagnostics, expected)
+                if failed_stage and expected_stage is None:
+                    self.assertNotIn(failed_stage, public)
             return json.loads(report)
 
     def test_missing_provisioning_files_stop_before_ssh(self):
@@ -168,8 +169,22 @@ class Remote(unittest.TestCase):
         self.exercise("preflight", 1, second_manifest_entry=True)
 
     def test_preflight_missing_or_partial_evidence_fails_with_only_allowlisted_stage(self):
-        self.exercise("preflight", 1, failed_report=True, failed_stage="provision-forge")
+        self.exercise("preflight", 1, failed_report=True, failed_stage="provision-forge",
+                      expected_stage="provision-forge")
         self.exercise("preflight", 42, failed_report=True, failed_stage="unsafe-stage", early_exit=42)
+
+    def test_preflight_accepts_only_exact_stage_and_reason(self):
+        for value, expected in (
+            ("prepare:docker_pull", "prepare:docker_pull"),
+            ("observe-ce:observe_storage", "observe-ce:observe_storage"),
+            ("prepare:private text", None),
+            ("prepare:docker_pull_extra", None),
+            ("prepare-extra:docker_pull", None),
+            ("prepare:docker_pull\n", None),
+        ):
+            with self.subTest(value=value):
+                self.exercise("preflight", 42, failed_report=True, failed_stage=value,
+                              expected_stage=expected, early_exit=42)
 
 
 if __name__ == "__main__":

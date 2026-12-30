@@ -31,7 +31,8 @@ class Runtime(unittest.TestCase):
         self.owned = ""
         self.survivor = False
         self.create_reply = CID
-        self.create_error = self.start_error = self.remove_error = self.wrong_image = False
+        self.create_error = self.start_error = self.remove_error = False
+        self.image_id = runtime.IMAGE_ID
         self.observation = '{"ready":true}'
         self.enterContext(patch.object(runtime.subprocess, "run", side_effect=self.docker))
 
@@ -46,7 +47,7 @@ class Runtime(unittest.TestCase):
         self.calls.append(args)
         result = ""
         if args[0] == "image":
-            result = "wrong" if self.wrong_image else runtime.IMAGE_ID
+            result = self.image_id
         elif args[0] == "create":
             self.owned = CID
             self.label = args[args.index("--label") + 1]
@@ -125,13 +126,25 @@ class Runtime(unittest.TestCase):
         for port in (8080, 18450):
             self.assertTrue(any(f"http://127.0.0.1:{port}/-/readiness" in call for call in self.calls))
 
+    def test_containerd_returns_pinned_manifest_id(self):
+        self.image_id = runtime.IMAGE.split("@")[1]
+        self.assertEqual(runtime.prepare(self.lab), self.lab / "inputs")
+        self.assertEqual(self.calls, [["pull", "--platform", "linux/amd64", runtime.IMAGE],
+                                      ["image", "inspect", "--format", "{{.Id}}", runtime.IMAGE]])
+
     def test_wrong_binary_or_image_prevents_launch(self):
         with patch.dict(os.environ, APPROVED_BINARY_SHA256="0" * 64), self.assertRaises(RuntimeError):
             runtime.prepare(self.lab)
         self.assertFalse(self.calls)
-        self.wrong_image = True
-        with self.assertRaisesRegex(RuntimeError, "image"):
-            runtime.prepare(self.lab)
+        manifest = runtime.IMAGE.split("@")[1]
+        for image_id in ("wrong", "", "sha256:" + "0" * 64, manifest[:-1], runtime.IMAGE,
+                         manifest + "\n" + runtime.IMAGE_ID):
+            with self.subTest(image_id=image_id), tempfile.TemporaryDirectory(dir=self.lab) as tmp:
+                self.image_id = image_id
+                lab = Path(tmp)
+                (lab / "forge-server").write_bytes(b"approved")
+                with self.assertRaisesRegex(RuntimeError, "^image_id$"):
+                    runtime.prepare(lab)
         self.assertNotIn("create", [c[0] for c in self.calls])
 
     def test_partial_create_and_failed_start_are_cleaned(self):

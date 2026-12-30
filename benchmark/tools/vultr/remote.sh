@@ -70,11 +70,20 @@ if [[ $MODE == preflight ]]; then
         (( status != 0 )) || status=1
     fi
     if (( status != 0 )); then
-        if preflight_stage=$(remote 'head -c 64 /var/tmp/gc-run/preflight-stage' </dev/null); then
-            case $preflight_stage in
-                clock|prepare|interrupt|provision-ce|provision-forge|observe-ce|observe-forge|isolation|cleanup-forge|cleanup-ce|validate)
-                    printf 'Preflight stopped at %s.\n' "$preflight_stage" >&2 ;;
-            esac
+        if preflight_stage=$(remote 'head -c 64 /var/tmp/gc-run/preflight-stage' </dev/null | python3 -B -c '
+import sys
+
+sys.path.insert(0, "tools/vultr")
+from preflight import RUNTIME_CODES, STAGES
+
+record = sys.stdin.buffer.read(65).removesuffix(b"\n")
+if record.isascii():
+    text = record.decode("ascii")
+    stage, delimiter, reason = text.partition(":")
+    if stage in STAGES and (not delimiter or reason in RUNTIME_CODES):
+        print(text)
+') && [[ -n $preflight_stage ]]; then
+            printf 'Preflight stopped at %s.\n' "$preflight_stage" >&2
         fi
     fi
 elif grep -Fxq paired "$base/stages"; then

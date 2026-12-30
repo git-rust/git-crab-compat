@@ -117,6 +117,31 @@ class Preflight(unittest.TestCase):
         self.assertEqual(self.removed, [x * 64 for x in "132"])
         self.assertFalse(self.result.exists())
 
+    def test_prepare_failure_records_exact_runtime_code(self):
+        self.runtime.prepare.side_effect = RuntimeError("docker_pull")
+        self.assertEqual(preflight.main([]), 1)
+        self.assertEqual(self.stage.read_text(), "prepare:docker_pull\n")
+        self.runtime.container.assert_not_called()
+        self.assertFalse(self.result.exists())
+
+    def test_observe_failure_records_code_after_cleanup(self):
+        self.runtime.observe.side_effect = RuntimeError("observe_storage")
+        self.assertEqual(preflight.main([]), 1)
+        self.assertEqual(self.stage.read_text(), "observe-ce:observe_storage\n")
+        self.assertEqual(self.removed, [x * 64 for x in "132"])
+        self.assertFalse(self.result.exists())
+
+    def test_prepare_failure_rejects_allowed_prefix_with_private_text(self):
+        self.runtime.prepare.side_effect = RuntimeError("docker_pull: private log\ndocker_image")
+        self.assertEqual(preflight.main([]), 1)
+        self.assertEqual(self.stage.read_text(), "prepare\n")
+        self.assertEqual(self.stderr.getvalue() + self.stdout.getvalue(), "Preflight failed\n")
+
+    def test_only_runtime_errors_can_report_codes(self):
+        self.runtime.prepare.side_effect = ValueError("docker_image")
+        self.assertEqual(preflight.main([]), 1)
+        self.assertEqual(self.stage.read_text(), "prepare\n")
+
     def test_failure_retains_only_safe_stage(self):
         self.runtime.observe.side_effect = [self.observe_result(), RuntimeError("private log")]
         self.assertNotEqual(preflight.main([]), 0)
