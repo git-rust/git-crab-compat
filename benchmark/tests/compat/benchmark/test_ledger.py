@@ -45,6 +45,40 @@ class Ledger(unittest.TestCase):
         self.assertFalse(result["scope_approved"])
         self.assertNotIn("passed", result)
 
+    def test_missing_requires_a_reason_at_seal_and_verify(self):
+        args = fixture()
+        rows = args[-1]
+        event = dict(rows[0][0], state="missing")
+        rows[0] = event, {"reason": "unavailable"}
+        ledger.seal(self.root, *args)
+
+        def legacy_receipt(observation):
+            old = ledger.decode((self.root / "events.json").read_bytes())[0]["artifact_sha256"]
+            artifact = self.root / "artifacts" / old
+            raw = ledger.encode(dict(ledger.decode(artifact.read_bytes()), observation=observation))
+            new = ledger.digest(raw)
+            artifact.rename(artifact.with_name(new)).write_bytes(raw)
+            receipt = self.root / "receipt.json"
+            hashes = ledger.decode(receipt.read_bytes())
+            for name in ("events.json", "events.csv"):
+                path = self.root / name
+                data = path.read_bytes().replace(old.encode(), new.encode())
+                path.write_bytes(data)
+                hashes[name] = ledger.digest(data)
+            receipt.write_bytes(ledger.encode(hashes))
+            return ledger.digest(receipt.read_bytes())
+
+        for index, fields in enumerate(({}, {"reason": ""}, {"reason": " \t "}, {"reason": 42})):
+            rows[0] = event, {"stage": "capture", **fields}
+            with self.subTest(seal=index), self.assertRaises(ValueError):
+                ledger.seal(self.root.with_name(str(index)), *args)
+            receipt = legacy_receipt(rows[0][1])
+            with self.subTest(verify=index), self.assertRaises(ValueError):
+                ledger.verify(self.root, receipt)
+
+        rows[0] = event, {"stage": "capture", "reason": "client unavailable"}
+        self.assertEqual(ledger.verify(self.root, legacy_receipt(rows[0][1])), args)
+
     def test_scope_driver_must_match_run(self):
         run, scope, profile, events = fixture()
         for index, driver in enumerate(("a"*40, "invalid", None)):

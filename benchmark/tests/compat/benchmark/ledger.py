@@ -208,6 +208,9 @@ def validate_payloads(profile, observations):
              for case in profile for step in case["steps"]}
     for event, data in observations:
         require(isinstance(data, dict) and data, "missing observation body")
+        if event["state"] == "missing":
+            reason = data.get("reason")
+            require(isinstance(reason, str) and reason.strip(), "missing observation requires a reason")
         if event["state"] != "observed":
             continue
         kind = steps[event["case_id"], event["step"]]
