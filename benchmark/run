@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""GitLab CE Compatibility and Performance Benchmark
+
+Usage: benchmark/run COMMAND [ARGS...]
+
+  prepare /absolute/gitcrab   Link an existing GitCrab checkout and print both revisions
+  build                       Build the locked benchmark examples
+  inventory                   Print the compatibility inventory as JSON
+  schema                      Check candidate migrations without starting a lab
+  compare [--from-checkpoint] Compare direct startup, conversion and replay in a disposable lab
+  workload [exchange]         Run the isolated workload
+  replay read|start|stop      Resume inherited workload operations
+  performance ARGS...         Evaluate capacity measurements
+  report --input FILE         Summarize an existing comparison
+  vultr                       Show where to find the separate hosting instructions
+
+Commands run in benchmark/. Set CARGO_TARGET_DIR to select the Cargo output directory.
+Existing E7_*, E8_* and FORGE_* variables are preserved.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parent
+SHARED = """
+src frontend migrations scripts tests/fixtures tests/visual
+tests/smoke.py tests/v4.py tests/import_repo.py tests/issues.py tests/issue_metadata.py
+tests/milestones.py tests/review_api.py tests/review_metadata.py
+tests/compat/route_inventory.py tests/compat/rest_contract_catalog.py tests/compat/public_tracking.py
+tests/compat/graphql_catalog.cjs tests/compat/forge_introspection.graphql tests/compat/graphql_introspection.graphql
+""".split()
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def prepare(path):
+    if not path.is_absolute():
+        raise ValueError("prepare requires an absolute GitCrab checkout path")
+    server = path.resolve(strict=True)
+    if not (server / "Cargo.toml").is_file() or Path(git("-C", server, "rev-parse", "--show-toplevel")) != server:
+        raise ValueError(f"expected a GitCrab checkout root at {server}")
+    links = {Path("server"): server}
+    links.update({Path(name): server / name for name in SHARED})
+    # The companion may itself live at GitCrab/tools/ce.
+    for name in ("api", "gitaly", "migration", "qa"):
+        links[Path("tools/ce") / name] = ROOT.parent / name
+
+    for dest, source in links.items():
+        if not source.exists():
+            raise ValueError(f"missing dependency {source}")
+        for parent in reversed(dest.parents):
+            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+                raise ValueError(f"expected a directory at {parent}")
+        if dest.is_symlink():
+            if dest.readlink() != source:
+                raise ValueError(f"refusing to replace link {dest}")
+        elif dest.exists():
+            raise ValueError(f"refusing to replace {dest}")
+
+    for dest, source in links.items():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.is_symlink():
+            dest.symlink_to(source)
+    print("server_sha=" + git("-C", "server", "rev-parse", "HEAD"))
+    print("benchmark_sha=" + git("rev-parse", "HEAD"))
+
+
+def main(args):
+    if not args or args[0] in ("help", "--help", "-h"):
+        print(__doc__)
+        return
+    command, *extra = args
+    caller = os.getcwd()
+    os.chdir(ROOT)
+    if command == "prepare":
+        if len(extra) != 1:
+            raise ValueError("usage: benchmark/run prepare /absolute/gitcrab")
+        prepare(Path(extra[0]))
+        return
+    if command == "vultr":
+        if extra:
+            raise ValueError("cloud provisioning is not supported by this launcher")
+        print("See tools/vultr/README.md for hosting instructions. No resources created.")
+        return
+
+    target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "debug/examples"
+    commands = {
+        "build": ["cargo", "build", "--locked", "--examples"],
+        "inventory": [os.environ.get("E8_EXE", str(target / "e8")), "--inventory"],
+        "schema": ["bash", "tools/e8/paired.sh", "--check-candidate"],
+        "compare": ["bash", "tools/e8/paired.sh"],
+        "workload": ["bash", "tools/e7/run.sh"],
+        "replay": ["bash", "tools/e8/replay.sh"],
+        "performance": ["python3", "-B", "tools/e8/capacity.py"],
+        "report": ["python3", "-B", "report.py"],
+    }
+    if command not in commands:
+        raise ValueError(f"unknown command {command!r}. Run benchmark/run --help")
+    if command == "report":
+        os.environ["BENCHMARK_CALLER_DIR"] = caller
+    else:
+        if not Path("server").is_symlink() or not Path("server/Cargo.toml").is_file():
+            raise ValueError("run benchmark/run prepare /absolute/gitcrab first")
+        os.environ.setdefault("E8_FORGE_SHA", git("-C", "server", "rev-parse", "HEAD"))
+        os.environ.setdefault("E8_DRIVER_SHA", git("rev-parse", "HEAD"))
+        for key, name in (("E7_EXE", "e7"), ("E8_EXE", "e8"), ("E8_CI_EXE", "e8_ci")):
+            os.environ.setdefault(key, str(target / name))
+    argv = commands[command] + extra
+    os.execvp(argv[0], argv)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"benchmark/run: {error}", file=sys.stderr)
+        sys.exit(2)

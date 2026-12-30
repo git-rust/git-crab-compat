@@ -1,0 +1,80 @@
+name: Compatibility benchmark offline checks
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/compatibility.yml
+      - 'api/**'
+      - 'benchmark/**'
+      - 'gitaly/**'
+      - 'migration/**'
+      - 'qa/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compatibility-offline-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      GIT_NO_LAZY_FETCH: 1
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: git-crab-compat
+          persist-credentials: false
+      - name: Check out the pinned GitCrab inputs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: git-rust/git-crab
+          ref: 6c90a9a60481ab86b559bf059a257e83b9e32ca6
+          path: gitcrab-server
+          persist-credentials: false
+      - name: Prepare the benchmark workspace
+        working-directory: git-crab-compat/benchmark
+        run: python3 -B run prepare "$GITHUB_WORKSPACE/gitcrab-server"
+      - name: Install the pinned Rust toolchain and Ruff
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' gitcrab-server/rust-toolchain.toml)
+          [[ -n "$channel" ]]
+          rustup toolchain install "$channel" --profile minimal
+          printf 'RUSTUP_TOOLCHAIN=%s\n' "$channel" >> "$GITHUB_ENV"
+
+          package=ruff-x86_64-unknown-linux-gnu
+          archive="$RUNNER_TEMP/$package.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 \
+            --output "$archive" "https://github.com/astral-sh/ruff/releases/download/0.17.6/$package.tar.gz"
+          printf '%s  %s\n' '94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3' "$archive" |
+            sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" "$package/ruff"
+          printf '%s\n' "$RUNNER_TEMP/$package" >> "$GITHUB_PATH"
+      - name: Smoke-test schema and conversion guards
+        working-directory: git-crab-compat/benchmark
+        run: bash tools/e8/test-paired-schema.sh
+      - name: Test the benchmark crate and export the contract inventory
+        working-directory: git-crab-compat/benchmark
+        run: |
+          cargo test --locked --all-targets
+          cargo run --locked --example e8 -- --inventory > "$RUNNER_TEMP/contract-inventory.json"
+          python3 -B tools/e8/contract-report.py --inventory "$RUNNER_TEMP/contract-inventory.json" \
+            > "$RUNNER_TEMP/contract-inventory.tsv"
+          test -s "$RUNNER_TEMP/contract-inventory.tsv"
+      - name: Lint and test compatibility Python
+        working-directory: git-crab-compat/benchmark
+        run: |
+          ruff check --no-cache --config ruff.toml run *.py tools/e8 tools/vultr tests/compat/benchmark tests/compat/db_swap
+          python3 -B -m unittest discover -s tools/e8
+          python3 -B -m unittest test_run test_report
+      - name: Check scenario registrations and run offline compatibility tests
+        working-directory: git-crab-compat/benchmark
+        run: |
+          python3 -B driver.py check
+          python3 -B driver.py run --tier pr --timeout 120
