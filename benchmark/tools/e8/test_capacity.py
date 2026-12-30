@@ -339,6 +339,70 @@ class Capacity(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.evaluate()
 
+    def test_nanosecond_recovery_rejects_a_truncated_downtime_overrun(self):
+        exchange = self.report["exchange"]
+        fence, resume = exchange["checkpoint"], exchange["resume"]
+        start = 10_000_000_000_000_123
+        on_target = start + 600_000 * 1_000_000
+        fence.update(fence_start_ns=str(start), fence_start_ms=start // 1_000_000)
+        reads = start + 1000 * 1_000_000
+        resume.update(reads_verified_ns=str(reads), reads_verified_ms=reads // 1_000_000,
+                      writes_verified_ns=str(on_target), writes_verified_ms=on_target // 1_000_000)
+        intervals = self.report["recovery"]["interval"]
+        intervals["fence_to_writes_ms"] = self.record["target_ms"] = 600_000
+        self.assertEqual(self.evaluate()["recovery"]["downtime"], "met")
+
+        resume["writes_verified_ns"] = str(on_target + 1)
+        self.assertEqual((on_target + 1) // 1_000_000, resume["writes_verified_ms"])
+        with self.assertRaisesRegex(ValueError, "recovery interval differs"):
+            self.evaluate()
+
+        intervals["fence_to_writes_ms"] = 600_001
+        result = self.evaluate()
+        self.assertEqual(result["recovery"]["downtime"], "missed")
+        self.assertIn("recovery.target_ms", result["misses"])
+
+    def test_nanosecond_checkpoint_requires_all_three_canonical_readings(self):
+        exchange = self.report["exchange"]
+        fence, resume = exchange["checkpoint"], exchange["resume"]
+        fence["fence_start_ns"] = "3100000123"
+        with self.assertRaises(ValueError):
+            c.check_checkpoint(self.report)
+        resume.update(reads_verified_ns="4100000123", writes_verified_ns="4300000123")
+        for row, key in ((fence, "fence_start_ns"), (resume, "reads_verified_ns"), (resume, "writes_verified_ns")):
+            with self.subTest(missing=key), patch.dict(row), self.assertRaises(ValueError):
+                del row[key]
+                c.check_checkpoint(self.report)
+        for invalid in (None, 4300000123, "04300000123", "+4300000123", "430000012\uff13", "4301000123"):
+            with (self.subTest(invalid=invalid), patch.dict(resume, writes_verified_ns=invalid),
+                  self.assertRaises(ValueError)):
+                c.check_checkpoint(self.report)
+        # Both endpoints have the same millisecond floor and rounded interval.
+        resume.update(writes_verified_ns=str(2**63 - 1), writes_verified_ms=2**63 // 1_000_000)
+        self.report["recovery"]["interval"]["fence_to_writes_ms"] = resume["writes_verified_ms"] - 3100 + 1
+        c.check_checkpoint(self.report)
+        with patch.dict(resume, writes_verified_ns=str(2**63)), self.assertRaises(ValueError):
+            c.check_checkpoint(self.report)
+
+    def test_recovery_keeps_phase_bounds_and_both_orders_when_rounding(self):
+        exchange = self.report["exchange"]
+        fence, resume = exchange["checkpoint"], exchange["resume"]
+        fence["fence_start_ns"] = "3100000123"
+        resume.update(reads_verified_ns="4100000124", writes_verified_ns="4300000123")
+        intervals = self.report["recovery"]["interval"]
+        intervals["fence_to_reads_ms"] = 1001
+        c.check_checkpoint(self.report)
+        with patch.dict(fence, conversion_ms=81), self.assertRaises(ValueError):
+            c.check_checkpoint(self.report)
+        intervals["fence_to_writes_ms"] = 1001
+        resume.update(writes_verified_ms=4101, writes_verified_ns="4101000123")
+        with self.assertRaises(ValueError):
+            c.check_checkpoint(self.report)
+        intervals["fence_to_reads_ms"] = 1000
+        resume.update(reads_verified_ns="4100000123", writes_verified_ms=4100, writes_verified_ns="4100000124")
+        with self.assertRaises(ValueError):
+            c.check_checkpoint(self.report)
+
     def test_verified_reads_must_follow_all_transfer_phases(self):
         exchange = self.report["exchange"]
         # At the boundary the four phases exactly fill the first 1000 ms.

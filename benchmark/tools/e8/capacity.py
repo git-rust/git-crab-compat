@@ -18,6 +18,7 @@ IMAGE = "sha256:f0e3d703314267518b87f9b46d8065c51e4023d7769f255c1471d16a15922831
 SIDES = ("ce", "forge")
 WINDOWS = ("idle", "load")
 DIRECTIONS = ("ce_to_forge", "forge_to_ce")
+NS_PER_MS = 1_000_000
 COUNTERS = ("cpu_ms", "mean_pss_bytes", "peak_pss_bytes", "disk_read_bytes", "disk_write_bytes",
             "tcp_rx_bytes", "tcp_tx_bytes")
 # E7 host roots, the two namespace observers, and the mandatory Omnibus services.
@@ -418,6 +419,14 @@ def check_host_clock(rounds):
     require(len(rates) == 1, "inconsistent clock frequency across windows")
 
 
+def checkpoint_ns(row, key, expected_ms):
+    raw = row.get(key)
+    require(isinstance(raw, str) and re.fullmatch(r"[1-9][0-9]{0,18}", raw), f"missing or invalid {key}")
+    ns = int(raw)
+    require(ns <= 2**63 - 1 and ns // NS_PER_MS == expected_ms, f"inconsistent {key}")
+    return ns
+
+
 def check_checkpoint(report):
     """Bind the evaluator's recovery summary to the same frozen pair as the measurements."""
     exchange = report["exchange"]
@@ -429,16 +438,27 @@ def check_checkpoint(report):
     require(proof["verified_manifest_sql_sha256"] == manifests, "different source checkpoints")
     require(manifests["ce_to_forge"] != manifests["forge_to_ce"], "same SQL dump for both origins")
     start = number(fence["fence_start_ms"], minimum=1, integer=True)
+    reads = number(resume["reads_verified_ms"], minimum=1, integer=True)
+    writes = number(resume["writes_verified_ms"], minimum=1, integer=True)
+    require(start < reads < writes, "out-of-order recovery times")
     # The four sequential phases finish before both targets pass the read checks.
     # The observed interval also includes waits, so the sum is only a lower bound.
     phases = number(resume["conversion_and_restart_ms"], minimum=1, integer=True)
     for key in ("freeze_and_storage_ms", "dump_and_direct_ms", "conversion_ms"):
         phases += number(fence[key], minimum=1, integer=True)
-    for operation in ("reads", "writes"):
-        verified = number(resume[f"{operation}_verified_ms"], minimum=1, integer=True)
-        require(proof["interval"][f"fence_to_{operation}_ms"] == verified - start,
-                "recovery interval differs from observed timestamps")
-    require(phases <= proof["interval"]["fence_to_reads_ms"], "recovery shorter than transfer phases")
+    require(phases <= reads - start, "recovery shorter than transfer phases")
+    if "fence_start_ns" in fence or "reads_verified_ns" in resume or "writes_verified_ns" in resume:
+        start_ns = checkpoint_ns(fence, "fence_start_ns", start)
+        reads_ns = checkpoint_ns(resume, "reads_verified_ns", reads)
+        writes_ns = checkpoint_ns(resume, "writes_verified_ns", writes)
+        to_reads = (reads_ns - start_ns + NS_PER_MS - 1) // NS_PER_MS
+        to_writes = (writes_ns - start_ns + NS_PER_MS - 1) // NS_PER_MS
+    else:
+        to_reads, to_writes = reads - start, writes - start
+    require(to_reads < to_writes, "out-of-order recovery intervals")
+    interval = proof["interval"]
+    require(interval["fence_to_reads_ms"] == to_reads and interval["fence_to_writes_ms"] == to_writes,
+            "recovery interval differs from observed timestamps")
 
 
 def recovery_trial(report, record, misses):

@@ -495,6 +495,18 @@ start just before stopping the first CI client in A. They include draining,
 storage copies, direct probes, conversions, restarts and waits.
 The steady-state measurements exclude this work.
 
+Under `exchange`, the driver stores `checkpoint.fence_start_ns`,
+`resume.reads_verified_ns` and `resume.writes_verified_ns` as decimal strings
+of positive `CLOCK_BOOTTIME` nanosecond counts. Each point uses one clock
+reading. Its `*_ms` field rounds that same reading down to whole milliseconds.
+On resume, the fence start must match the first journal entry to the nanosecond.
+
+Subtract the fence start from each endpoint in nanoseconds, then round each
+duration up to whole milliseconds. Exactly 600,000 ms meets a 600,000 ms
+downtime target. One more nanosecond gives 600,001 ms and misses it.
+Archived reports with all three `*_ns` fields absent remain readable, but
+cannot establish compliance at this precision. A partial set is invalid.
+
 | Report field | End of the interval |
 | --- | --- |
 | `recovery.interval.fence_to_reads_ms` | Both targets passed the inherited reads and preflight. |

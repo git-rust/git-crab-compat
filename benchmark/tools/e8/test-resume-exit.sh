@@ -8,8 +8,10 @@ trap 'rm -rf -- "$root"' EXIT
 monitors=()
 active=()
 running=1
-reads_verified=null
-writes_verified=null
+reads_verified_ns=9007199254999999
+writes_verified_ns=9223372036854775807
+reads_verified=9007199254
+writes_verified=9223372036854
 E8_EXE=cat
 forward() { [[ $1 == replay-stop && $failure != forward ]]; }
 e8_bridge_stop() { [[ $failure != bridge ]]; }
@@ -20,9 +22,15 @@ check() {
     e8_results=$(mktemp -d "$root/round.XXXXXXXX")
     echo '{"rounds":{},"exchange":{"resume":{}}}' > "$e8_results/input.json"
     echo '{"observed":true}' > "$e8_results/ce-state.json"
-    (trap e8_resume_exit EXIT; [[ -z $step ]]) 2>"$root/stderr" || status=$?
-    if [[ $status != "$expected" ]] || ! jq -se --arg phase "$phase" --arg reason "$reason" '
-        length == 1 and (.[0] | .rounds.B.state.ce.observed and .exchange.round_b == $phase and .error == $reason)
+    (trap e8_resume_exit EXIT; exit "${6:-0}") 2>"$root/stderr" || status=$?
+    if [[ $status != "$expected" ]] || ! jq -se --arg phase "$phase" --arg reason "$reason" \
+        --argjson reads "${reads_verified:-null}" --argjson writes "${writes_verified:-null}" \
+        --arg reads_ns "$reads_verified_ns" --arg writes_ns "$writes_verified_ns" '
+        length == 1 and (.[0] | .rounds.B.state.ce.observed and .exchange.round_b == $phase and .error == $reason
+            and (.exchange.resume | .reads_verified_ms == $reads and .writes_verified_ms == $writes
+                and has("reads_verified_ns") and has("writes_verified_ns")
+                and .reads_verified_ns == (if $reads == null then null else $reads_ns end)
+                and .writes_verified_ns == (if $writes == null then null else $writes_ns end)))
     ' "$e8_results/report.json" >/dev/null; then
         echo "Unexpected round B status $status for shutdown=$failure step=$step" >&2
         errors=1
@@ -31,5 +39,10 @@ check() {
 check none '' 0 completed ''
 check forward '' 1 interrupted 'round B cleanup'
 check bridge '' 1 interrupted 'round B cleanup'
-check bridge 'inherited edits' 1 interrupted 'inherited edits'
+writes_verified_ns=
+writes_verified=null
+check bridge 'inherited edits' 42 interrupted 'inherited edits' 42
+reads_verified_ns=
+reads_verified=null
+check none 'inherited reads' 1 interrupted 'inherited reads' 1
 exit "$errors"

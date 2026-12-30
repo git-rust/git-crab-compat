@@ -5,6 +5,10 @@ e8_clock_ms() {
     python3 -B tools/e8/exchange_clock.py "$@"
 }
 
+e8_clock_ns() {
+    python3 -B tools/e8/exchange_clock.py --ns "$@"
+}
+
 e8_outside_sources() {
     local path companion server
     path=$(realpath -m "$1") || return 1
@@ -457,7 +461,8 @@ e8_export() {
 
 e8_fence() {
     local side
-    e8_fence_start=$(e8_clock_ms start) || return 1
+    e8_fence_start_ns=$(e8_clock_ns start) || return 1
+    e8_fence_start=$((e8_fence_start_ns / 1000000))
     for side in ce forge; do
         target "$side"
         client ci stop
@@ -604,11 +609,12 @@ e8_probe_copies() {
     (cd "$dir/direct" && sha256sum -c SHA256SUMS)
     # A converted subset cannot authorize round B. The isolated converters run after both direct probes.
     jq --slurpfile subset "$dir/partial.json" --slurpfile queue "$dir/queue" --rawfile hashes "$dir/SHA256SUMS" \
-       --argjson start "$e8_fence_start" --argjson freeze "$((e8_fenced-e8_started))" --argjson direct "$((direct_end-e8_fenced))" \
+       --arg start_ns "$e8_fence_start_ns" --argjson start "$e8_fence_start" \
+       --argjson freeze "$((e8_fenced-e8_started))" --argjson direct "$((direct_end-e8_fenced))" \
        --argjson convert "$((converted_end-direct_end))" '
        .ce_to_forge.converted={passed:false,subset:$subset[0],reason:"Awaiting the full CE fixture converter"} |
        .forge_to_ce.converted={passed:false,reason:"Awaiting the isolated Forge fixture converter"} |
-       .checkpoint={attempt:env.E8_PAIR_ID,fence_start_ms:$start,
+       .checkpoint={attempt:env.E8_PAIR_ID,fence_start_ns:$start_ns,fence_start_ms:$start,
          freeze_and_storage_ms:$freeze,dump_and_direct_ms:$direct,conversion_ms:$convert,
          ce:$queue[0],sha256:($hashes|split("\n")|map(select(length>0)|split("  "))|map({key:.[1],value:.[0]})|from_entries)} |
        .round_b="blocked before writes"' "$e8_results/direct.json" > "$e8_results/exchange.json"
@@ -652,22 +658,30 @@ e8_exit() {
 
 e8_resume_exit() {
     local rc=$? pid stack
+    local failure_status=$((rc ? rc : 1))
     trap - EXIT
     set +e
-    for pid in "${monitors[@]}"; do kill -TERM "$pid" 2>/dev/null; done
-    for stack in "${active[@]}"; do target "$stack"; e8_replay_stop || rc=1; done
-    if (( running )); then forward replay-stop || rc=1; fi
-    e8_bridge_stop || rc=1
+    if (( ${#monitors[@]} )); then
+        for pid in "${monitors[@]}"; do kill -TERM "$pid" 2>/dev/null; done
+    fi
+    if (( ${#active[@]} )); then
+        for stack in "${active[@]}"; do target "$stack"; e8_replay_stop || rc=$failure_status; done
+    fi
+    if (( running )); then forward replay-stop || rc=$failure_status; fi
+    e8_bridge_stop || rc=$failure_status
     if (( rc )) && [[ -z $step ]]; then step='round B cleanup'; fi
     if [[ -s $e8_results/input.json ]]; then
-        e8_collect > "$e8_results/b.json" || exit 1
+        e8_collect > "$e8_results/b.json" || exit "$failure_status"
         jq --arg step "$step" --slurpfile b "$e8_results/b.json" \
+          --arg reads_ns "${reads_verified_ns:-}" --arg writes_ns "${writes_verified_ns:-}" \
           --argjson reads "${reads_verified:-null}" --argjson writes "${writes_verified:-null}" '
+          def timestamp: if . == "" then null else . end;
           .error=$step | .rounds.B=$b[0] |
-          .exchange.resume += {attempt:env.E8_PAIR_ID,reads_verified_ms:$reads,writes_verified_ms:$writes} |
+          .exchange.resume += {attempt:env.E8_PAIR_ID,reads_verified_ms:$reads,writes_verified_ms:$writes,
+              reads_verified_ns:($reads_ns|timestamp),writes_verified_ns:($writes_ns|timestamp)} |
           .exchange.round_b=(if $step=="" then "completed" else "interrupted" end)' \
-          "$e8_results/input.json" > "$e8_results/final.json" || exit 1
-        "$E8_EXE" "$e8_results/final.json" > "$e8_results/report.json" || rc=1
+          "$e8_results/input.json" > "$e8_results/final.json" || exit "$failure_status"
+        "$E8_EXE" "$e8_results/final.json" > "$e8_results/report.json" || rc=$failure_status
     fi
     if [[ -n $step ]]; then echo "Stopped at $step" >&2; fi
     exit "$rc"

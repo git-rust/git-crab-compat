@@ -1,13 +1,18 @@
 """Offline checks for exchange clock continuity across processes."""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 BOOT = Path("/proc/sys/kernel/random/boot_id")
@@ -133,6 +138,95 @@ class ExchangeClock(unittest.TestCase):
             with self.subTest(reason=reason):
                 self.journal.write_text("".join(json.dumps(row) + "\n" for row in rows))
                 self.reject()
+
+
+class NanosecondClock(unittest.TestCase):
+    script = Path(__file__).with_name("exchange_clock.py")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.source = root / "input.json"
+        self.journal = root / "clock.jsonl"
+        self.env = {"E8_A": str(self.source), "E8_PAIR_ID": ATTEMPT}
+        self.next_ns = 1_000 * MS + 123
+
+    def invoke(self, *args):
+        if hasattr(time, "CLOCK_BOOTTIME") and BOOT.is_file():
+            result = subprocess.run([sys.executable, "-B", self.script, *args], env=self.env,
+                                    capture_output=True, text=True, timeout=10)
+            return result.returncode, result.stdout, result.stderr
+
+        output = StringIO()
+        now = self.next_ns
+        self.next_ns += MS + 1
+        with (patch.dict(os.environ, self.env, clear=True), patch.object(sys, "argv", [str(self.script), *args]),
+              patch.object(time, "CLOCK_BOOTTIME", 7, create=True), patch.object(time, "clock_getres", return_value=1e-9),
+              patch.object(time, "clock_gettime_ns", return_value=now) as clock,
+              patch.object(Path, "read_text", return_value="01234567-89ab-cdef-0123-456789abcdef\n"),
+              redirect_stdout(output)):
+            try:
+                runpy.run_path(str(self.script), run_name="__main__")
+            except SystemExit as error:
+                return 1, output.getvalue(), str(error)
+            clock.assert_called_once_with(7)
+        return 0, output.getvalue(), ""
+
+    def sample(self, *args):
+        before = self.journal.read_bytes() if self.journal.exists() else b""
+        status, output, error = self.invoke(*args)
+        self.assertEqual(status, 0, error)
+        after = self.journal.read_bytes()
+        self.assertTrue(after.startswith(before))
+        rows = after[len(before):].splitlines()
+        self.assertEqual(len(rows), 1)
+        ns = json.loads(rows[0])["ns"]
+        self.assertEqual(output, f"{ns if '--ns' in args else ns // MS}\n")
+        return ns
+
+    def checkpoint(self, ms, **fields):
+        checkpoint = dict(attempt=ATTEMPT, fence_start_ms=ms, **fields)
+        self.source.write_text(json.dumps({"exchange": {"checkpoint": checkpoint}}))
+
+    def reject(self, args, reason):
+        before = self.journal.read_bytes()
+        status, output, error = self.invoke(*args)
+        self.assertNotEqual(status, 0)
+        self.assertEqual(output, "")
+        self.assertIn(reason, error)
+        self.assertEqual(self.journal.read_bytes(), before)
+
+    def test_exact_ns_output_and_compatible_ms_output(self):
+        start = self.sample("--ns", "start")
+        self.checkpoint(start // MS, fence_start_ns=str(start))
+        self.assertGreater(self.sample("--ns"), start)
+        self.sample()
+
+    def test_ns_required_for_new_checkpoint_reads_only(self):
+        start = self.sample("start")
+        self.checkpoint(start // MS)
+        self.sample()
+        self.reject(("--ns",), "missing round A fence start ns")
+
+    def test_both_modes_reject_checkpoint_ns_substitution(self):
+        start = self.sample("start")
+        shifted = start - 1 if start % MS == MS - 1 else start + 1
+        for value, reason in (
+            (str(shifted), "clock start differs from round A"),
+            (str(start + MS), "round A fence start disagrees in ms and ns"),
+            ("0", "invalid round A fence start ns"),
+            ("0" + str(start), "invalid round A fence start ns"),
+            ("١", "invalid round A fence start ns"),
+            (str(start) + "\n", "invalid round A fence start ns"),
+            (start, "invalid round A fence start ns"),
+            (None, "invalid round A fence start ns"),
+            ("9223372036854775808", "invalid round A fence start ns"),
+        ):
+            for args in ((), ("--ns",)):
+                with self.subTest(value=value, args=args):
+                    self.checkpoint(start // MS, fence_start_ns=value)
+                    self.reject(args, reason)
 
 
 class ResumeExit(unittest.TestCase):

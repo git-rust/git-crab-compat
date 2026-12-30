@@ -33,7 +33,7 @@ for dir in "$FBASE" "$E8_OUTPUT"; do
     [[ -O $dir && ! -L $dir && $(stat -c '%a' "$dir") == 700 ]]
     jq -e '.version==1 and .reconciled==true and .restarted and .original_isolated' "$dir/proof.json" >/dev/null
 done
-e8_clock_ms >/dev/null
+e8_clock_ns >/dev/null
 mkdir -m700 "$E7_RUN"
 mkdir "$E7_RUN"/{ce,forge,results}
 jq -e --slurpfile ce "$FBASE/proof.json" --slurpfile forge "$E8_OUTPUT/proof.json" \
@@ -49,6 +49,8 @@ monitors=()
 running=0
 reads_verified=null
 writes_verified=null
+reads_verified_ns=
+writes_verified_ns=
 step=bridge
 
 # A separate shell keeps replay-stop restricted to the executable and repository
@@ -109,7 +111,8 @@ jq --slurpfile ce "$E7_RUN/ce/evidence" --slurpfile forge "$E7_RUN/forge/evidenc
     .exchange.forge_to_ce.initial_conversion=.exchange.forge_to_ce.converted |
     .exchange.ce_to_forge += $forge[0] | .exchange.forge_to_ce += $ce[0]' "$E8_A" > "$e8_results/input.json"
 "$E8_EXE" --preflight "$e8_results/input.json" > "$E7_RUN/admitted.json"
-reads_verified=$(e8_clock_ms)
+reads_verified_ns=$(e8_clock_ns)
+reads_verified=$((reads_verified_ns / 1000000))
 step='runner and key enrollment'
 for stack in ce forge; do
     target "$stack"
@@ -118,7 +121,8 @@ for stack in ce forge; do
 done
 step='inherited edits'
 for stack in ce forge; do target "$stack"; bash tools/e8/inherited.sh edit; done
-writes_verified=$(e8_clock_ms)
+writes_verified_ns=$(e8_clock_ns)
+writes_verified=$((writes_verified_ns / 1000000))
 step=warm
 paired warm
 sleep 5
