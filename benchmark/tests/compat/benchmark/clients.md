@@ -42,6 +42,24 @@ package metadata without importing the client. Other executables are only
 located. Additional client probes and application-specific fixture checks are
 still required for those rows.
 
+## Paired Git HTTP diagnostic
+
+The [paired workflow](rest.md#run-the-paired-rest-diagnostic-in-a-pull-request-92)
+uses the Git executable embedded in each isolated instance. For
+`git.http.reporter`, the [fixture](../../../tools/vultr/rest_fixture.rb) runs
+`git ls-remote --symref` and then `git clone` into a fresh directory as a
+Reporter over loopback HTTP. Each command must exit successfully and show
+`main` as the default branch. The two branches, `main` and `zulu`, and
+`HEAD` must point to the seeded commit. The clone must have an empty tree.
+
+[git_evidence.py](../../../tools/vultr/git_evidence.py) checks four observations
+in a separate F02 receipt for leg A, attempt 1. The third JSON line records
+the actual Git version in `git.tool.version` and the executable digest in
+`git.tool.sha256`. Both values must agree across the two instances and steps.
+`behavioral_passes` stays at zero. Full T05 coverage still requires the
+[pinned Git 2.56.1 client](clients.tsv), owner pushes, rejected Reporter
+writes, fetches and SSH checks.
+
 ## Exercise both Git transports
 
 [clients_git.py](clients_git.py) uses the [DB Swap Git helpers](../db_swap/git_ops.py)

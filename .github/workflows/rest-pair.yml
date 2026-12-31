@@ -6,6 +6,7 @@ on:
       - .github/workflows/rest-pair.yml
       - benchmark/tools/vultr/rest_*
       - benchmark/tools/vultr/users_evidence.py
+      - benchmark/tools/vultr/git_evidence.py
       - benchmark/tools/vultr/project_accounts.rb
       - benchmark/tools/vultr/prepare-rest.sh
       - benchmark/tools/vultr/preflight_runtime.py

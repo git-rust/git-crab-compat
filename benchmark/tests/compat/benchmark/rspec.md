@@ -342,9 +342,9 @@ Filtered results preserve order and count. Each other account becomes
 
 [users_evidence.py](../../../tools/vultr/users_evidence.py) gives the six
 observations their own run ID and F02 receipt for leg A, attempt 1. They stay
-separate from the 104 REST observations and 520 blocked entries. After both
-containers exit, the launcher verifies the REST evidence, then the Users
-evidence. The second JSON line contains a `users` object with `receipt`,
+separate from the 104 REST observations, 520 blocked REST entries and the
+[Git HTTP diagnostic](clients.md#paired-git-http-diagnostic).
+The second JSON line contains a `users` object with `receipt`,
 `run_sha256`, `metadata_sha256`, `statuses`, `observed` and `behavioral_passes`.
 F01 remains blocked and `behavioral_passes` stays at zero.
 

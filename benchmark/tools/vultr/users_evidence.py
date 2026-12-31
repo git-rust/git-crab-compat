@@ -1,13 +1,11 @@
 """Pair translated CE Users API reads on a disposable, unapproved diagnostic scope."""
 from collections import Counter
-import os
 import secrets
 import time
 
 import preflight
 import rest_evidence
 
-import ingest
 import ledger
 import oracle
 import rspec
@@ -61,22 +59,9 @@ def capture(lab, initial, seeds, read):
     reviewed = lab / "reviewed"
     preflight.require(not (reviewed / "inventory.jsonl").is_symlink())
     scope, qa = rspec.read_plan(reviewed)
-    preflight.require(not scope["approved"] and rspec_users.MAPPING.keys() <= qa.keys())
-    ledger.validate_run(run, scope, workload)
-    out = lab / "users-evidence"
-    out.mkdir(mode=0o700)
-    mask = os.umask(0o077)
-    try:
-        (out / "metadata.json").write_bytes(ledger.encode(metadata))
-        shards = [collect_side(run, scope, workload, side, read) for side in ledger.SIDES]
-        rows = list(ingest.collect(run, workload, shards))
-        preflight.require(all(event["state"] == "observed" for event, _ in rows))
-        receipt = ledger.seal(out / "bundle", run, scope, workload, rows)
-        pins = rest_evidence.Pins(receipt, rest_evidence.digest(run), rest_evidence.digest(metadata))
-        (out / "receipt.json").write_bytes(ledger.encode(pins._asdict()))
-        return pins
-    finally:
-        os.umask(mask)
+    preflight.require(rspec_users.MAPPING.keys() <= qa.keys())
+    shards = (collect_side(run, scope, workload, side, read) for side in ledger.SIDES)
+    return rest_evidence.write_bundle(lab / "users-evidence", metadata, scope, workload, shards)
 
 
 def verify(lab, pins):

@@ -1,4 +1,4 @@
-"""Synthetic REST pair. All Docker, clock and evidence operations are local doubles."""
+"""Synthetic REST and Git pair. All Docker, clock and evidence operations are local doubles."""
 from collections import Counter
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import git_evidence
 import preflight_runtime
 from rest_evidence import Pins
 import rest_pair
@@ -50,7 +51,9 @@ class Pair(unittest.TestCase):
                                        boot_sha256="e"*64, restarted=True, missing_rejected=True, changed_rejected=True)
         self.evidence = Mock()
         self.users = Mock()
-        self.enterContext(patch.dict(sys.modules, rest_evidence=self.evidence, users_evidence=self.users))
+        self.git = Mock(wraps=git_evidence)
+        self.enterContext(patch.dict(sys.modules, rest_evidence=self.evidence, users_evidence=self.users,
+                                     git_evidence=self.git))
         self.evidence.capture.side_effect = self.capture
         self.evidence.verify.side_effect = self.verify
         self.users.capture.side_effect = self.capture_users
@@ -59,6 +62,12 @@ class Pair(unittest.TestCase):
         self.users_result = dict(self.pins._asdict(), statuses=Counter(match=3), observed=6, behavioral_passes=0)
         self.names = dict(owner="private-owner", absent="private-absent")
         self.user_response = dict(status=200, body=["private"], transport=True, fixture_ok=True, effects=[])
+        self.git.capture.side_effect = self.capture_git
+        self.git.verify.side_effect = self.verify_git
+        self.git_pins = Pins("4"*64, "5"*64, "6"*64)
+        self.tool = dict(version="2.45.1", sha256="7"*64)
+        self.git_result = dict(self.git_pins._asdict(), statuses=Counter(match=1), observed=4,
+                               behavioral_passes=0, tool=self.tool)
         self.expected = object()
         self.summary = SUMMARY
         self.seeds = {side: {"project": i, "commit": "f"*40} for i, side in enumerate(IDS, 1)}
@@ -112,6 +121,9 @@ class Pair(unittest.TestCase):
         if action == "user":
             self.assertEqual((side, *args[6:]), self.current)
             return json.dumps(self.names if args[6] == "names" else self.user_response)
+        if action == "git":
+            self.assertEqual((side, *args[6:]), self.current)
+            return json.dumps(self.tool if args[6] == "tool" else self.git_response)
         self.assertEqual(action, "finish")
         return self.finish
 
@@ -140,6 +152,22 @@ class Pair(unittest.TestCase):
                 self.assertEqual(read(side, operation), self.names if operation == "names" else self.user_response)
         return self.pins
 
+    def capture_git(self, lab, initial, seeds, read):
+        self.assertEqual((lab, initial, seeds), self.users.capture.call_args.args[:3])
+        self.events.append("capture-git")
+        sides = (("reference", "ce"), ("candidate", "forge"))
+        for side, container in sides:
+            self.current = (container, "tool")
+            self.assertEqual(read(side, "tool"), self.tool)
+        for side, container in sides:
+            for operation in ("refs", "clone"):
+                self.current = (container, operation)
+                oid = seeds[container]["commit"]
+                self.git_response = dict(tool=self.tool, exit=0, branch="main", head=oid, main=oid, zulu=oid,
+                                         ref_count=2, tree="9"*40 if operation == "clone" else None)
+                self.assertEqual(read(side, operation), self.git_response)
+        return self.git_pins
+
     @property
     def plan(self):
         return json.loads((self.inputs / "rest_plan.json").read_text())
@@ -158,10 +186,18 @@ class Pair(unittest.TestCase):
         self.events.append("verify-users")
         return self.users_result
 
+    def verify_git(self, lab, pins):
+        self.assertEqual(lab, self.lab)
+        self.assertIs(pins, self.git_pins)
+        self.assertEqual(self.events[-4:], ["cleanup-forge", "cleanup-ce", "verify", "verify-users"])
+        self.events.append("verify-git")
+        return self.git_result
+
     def assert_receipts(self):
-        first, second = self.stdout.getvalue().splitlines()
+        first, second, third = self.stdout.getvalue().splitlines()
         self.assertEqual(first, self.summary)
         self.assertEqual(json.loads(second), {"users": self.users_result})
+        self.assertEqual(json.loads(third), {"git": self.git_result})
         self.assertNotIn("private", self.stdout.getvalue())
 
     def rejected(self):
@@ -173,6 +209,7 @@ class Pair(unittest.TestCase):
         self.assertEqual(self.events[-2:], ["cleanup-forge", "cleanup-ce"])
         self.evidence.verify.assert_not_called()
         self.users.verify.assert_not_called()
+        self.git.verify.assert_not_called()
 
     def test_exact_plan_and_both_cleanups_before_summary(self):
         self.assertEqual(rest_pair.main([str(self.lab)]), 0, self.stderr.getvalue())
@@ -188,8 +225,10 @@ class Pair(unittest.TestCase):
         self.assertEqual(self.events, ["start-ce", "start-forge", "seed-ce", "seed-forge", "capture",
                                        *(["read-ce"] * len(expected)), *(["read-forge"] * len(expected)),
                                        "capture-users", *(["user-ce"] * 5), *(["user-forge"] * 5),
+                                       "capture-git", "git-ce", "git-forge", "git-ce", "git-ce", "git-forge", "git-forge",
                                        "finish-ce", "finish-forge", "cleanup-forge", "cleanup-ce",
-                                       "verify", "verify-users"])
+                                       "verify", "verify-users", "verify-git"])
+        self.git.check_tool.assert_called_once_with(self.tool)
 
     def test_isolation_failure_prevents_writes(self):
         with patch.object(rest_pair.preflight, "controls", side_effect=ValueError("private")):
@@ -298,6 +337,62 @@ class Pair(unittest.TestCase):
         self.users_result.update(self.pins._asdict())
         self.assertEqual(rest_pair.main([str(self.lab)]), 2)
         self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_git_difference_keeps_all_three_receipts(self):
+        self.git_result["statuses"] = Counter(difference=1)
+        self.assertEqual(rest_pair.main([str(self.lab)]), 1)
+        self.assert_receipts()
+
+    def test_git_invalid_oracle_overrides_users_difference(self):
+        self.users_result["statuses"] = Counter(difference=3)
+        self.git_result["statuses"] = Counter(invalid_oracle=1)
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assert_receipts()
+
+    def test_git_rejects_unplanned_side_role_and_operation(self):
+        for args in (("ce", "tool"), ("private", "refs"), ("reference", "reporter"), ("candidate", "push")):
+            with self.subTest(args=args):
+                self.git.capture.side_effect = lambda *a: a[-1](*args)
+                self.rejected()
+                self.assertNotIn("git-ce", self.events)
+                self.assertNotIn("git-forge", self.events)
+
+    def test_git_rechecks_ownership_before_each_operation(self):
+        def lose_owner(lab, initial, seeds, read):
+            self.current = ("ce", "tool")
+            read("reference", "tool")
+            self.owners.clear()
+            return read("reference", "refs")
+
+        self.git.capture.side_effect = lose_owner
+        self.rejected()
+        self.assertEqual(self.events.count("git-ce"), 1)
+
+    def test_git_reports_only_known_failure_code(self):
+        self.fail_at = ("ce", "git")
+        for self.error, expected in (("fail-git", "git-ce fail-git"), ("fail-git private", "git-ce")):
+            self.rejected()
+            self.assertEqual(self.stderr.getvalue().splitlines()[-1], expected)
+
+    def test_git_rejects_invalid_tool_before_any_publication(self):
+        for change in (dict(version="2.45.1\nprivate"), dict(version="2.45.1." + "a"*58),
+                       dict(sha256="A"*64), dict(extra="private")):
+            with self.subTest(change=change):
+                self.new_lab()
+                self.git_result["tool"] = dict(self.tool, **change)
+                self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+                self.git.check_tool.assert_called_with(self.git_result["tool"])
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "verify-git")
+
+    def test_git_rejects_malformed_receipt_without_partial_output(self):
+        for change in (dict(receipt=self.pins.receipt), dict(extra="private"), dict(observed=6), dict(observed=4.0),
+                       dict(behavioral_passes=False), dict(statuses={"match": True}), dict(statuses={"match": 2})):
+            with self.subTest(change=change), patch.dict(self.git_result, change):
+                self.new_lab()
+                self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "verify-git")
 
     def test_rejects_replaced_stopped_or_relabelled_container_before_read(self):
         cid = IDS["ce"]

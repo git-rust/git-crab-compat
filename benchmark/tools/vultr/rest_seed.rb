@@ -1,4 +1,5 @@
 require 'base64'
+require 'digest'
 require 'tmpdir'
 require_relative 'project_accounts'
 
@@ -16,7 +17,7 @@ module RestSeed
     candidates.find { |path| File.file?(path) && File.executable?(path) } || raise('missing embedded Git')
   end
 
-  def git(root, *args, auth: {})
+  def git(root, *args, auth: {}, binary: git_path)
     env = { 'PATH' => '/opt/gitlab/embedded/bin:/usr/bin:/bin', 'HOME' => root, 'LC_ALL' => 'C',
             'GIT_CONFIG_NOSYSTEM' => '1', 'GIT_CONFIG_GLOBAL' => '/dev/null', 'GIT_TERMINAL_PROMPT' => '0',
             'GIT_ALLOW_PROTOCOL' => 'http', 'GIT_CEILING_DIRECTORIES' => File.dirname(root) }
@@ -25,8 +26,10 @@ module RestSeed
       env["GIT_#{role}_EMAIL"] = 'swapowner@example.invalid'
       env["GIT_#{role}_DATE"] = '2024-01-01T00:00:00Z'
     end
-    out, _, status = Open3.capture3(env.merge(auth), git_path, '-c', 'http.followRedirects=false',
+    out, _, status = Open3.capture3(env.merge(auth), binary, '-c', 'http.followRedirects=false',
                                     *args, chdir: root, unsetenv_others: true)
+    return yield(out, status.exitstatus) if block_given?
+
     raise 'fixture Git failed' unless status.success?
     out
   end
@@ -44,6 +47,75 @@ module RestSeed
   def refs(side, username, token)
     Dir.mktmpdir do |root|
       git(root, 'ls-remote', '--symref', remote(side), auth: auth(username, token))
+    end
+  end
+
+  def git_probe(side, operation, username, token)
+    Dir.mktmpdir do |root|
+      binary = git_path
+      line = git(root, '--version', binary: binary).chomp
+      version = line[/\Agit version (\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*)\z/, 1]
+      raise unless version && version.bytesize <= 64
+      tool = { version: version, sha256: Digest::SHA256.file(binary).hexdigest }
+      args = case operation
+             when 'tool' then return tool
+             when 'refs' then ['ls-remote', '--symref', remote(side)]
+             when 'clone' then ['clone', '--no-checkout', '--no-local', remote(side), 'copy']
+             else raise
+             end
+      git(root, *args, auth: auth(username, token), binary: binary) do |out, code|
+        raise unless code.is_a?(Integer) && code.between?(0, 255)
+        facts = { tool: tool, exit: code, branch: nil, origin_head: nil, head: nil,
+                  main: nil, zulu: nil, ref_count: 0, tree: nil }
+        next facts unless code.zero?
+
+        if operation == 'refs'
+          read_refs(out, 'refs/heads/', facts)
+        else
+          read_clone(root, binary, facts)
+        end
+        facts
+      end
+    end
+  end
+
+  def read_refs(output, prefix, facts)
+    refs = {}
+    output.b.each_line(chomp: true) do |line|
+      value, ref = line.split("\t", 2)
+      if ref == 'HEAD' && value.start_with?('ref: ')
+        raise if facts[:branch]
+        facts[:branch] = value == 'ref: refs/heads/main' ? 'main' : 'other'
+      else
+        raise unless value.match?(/\A[0-9a-f]{40}\z/) && ref && !refs.key?(ref)
+        refs[ref] = value
+      end
+    end
+    facts[:head] = refs.delete('HEAD')
+    refs.delete('refs/remotes/origin/HEAD') if prefix == 'refs/remotes/origin/'
+    facts[:main], facts[:zulu] = refs.values_at("#{prefix}main", "#{prefix}zulu")
+    facts[:ref_count] = refs.size
+  end
+
+  def read_clone(root, binary, facts)
+    read = ->(*args, &block) { git(root, '-C', 'copy', *args, binary: binary, &block) }
+    read.call('fsck', '--full', '--no-dangling')
+    pointers = { branch: %w[HEAD refs/heads/main],
+                 origin_head: %w[refs/remotes/origin/HEAD refs/remotes/origin/main] }
+    pointers.each do |key, (ref, main)|
+      read.call('symbolic-ref', '--quiet', '--no-recurse', ref) do |out, code|
+        raise unless [0, 1].include?(code)
+        facts[key] = out.chomp == main ? 'main' : 'other' if code.zero?
+      end
+    end
+    refs = read.call('for-each-ref', '--format=%(objectname)%09%(refname)', 'refs/remotes/origin', 'refs/tags')
+    read_refs(refs, 'refs/remotes/origin/', facts)
+    read.call('rev-parse', '--verify', '--quiet', 'HEAD^{commit}') do |out, code|
+      next if code == 1
+      raise unless code == 0 && out.chomp.match?(/\A[0-9a-f]{40}\z/)
+      facts[:head] = out.chomp
+      commit = read.call('cat-file', 'commit', facts[:head])
+      facts[:tree] = commit.b[/\Atree ([0-9a-f]{40})\n/, 1] || raise
     end
   end
 

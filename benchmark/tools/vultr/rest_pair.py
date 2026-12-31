@@ -1,4 +1,4 @@
-"""Capture reviewed REST probes on a disposable, loopback-only pair."""
+"""Capture reviewed REST and Git probes on a disposable, loopback-only pair."""
 from contextlib import ExitStack
 from pathlib import Path
 import signal
@@ -15,7 +15,7 @@ import ledger
 import rest_requests
 
 FAILURES = (
-    "fail-seed", "fail-observer", "fail-read", "fail-user", "fail-finish",
+    "fail-seed", "fail-observer", "fail-read", "fail-user", "fail-git", "fail-finish",
     "seed-accounts", "seed-actors", "seed-empty", "seed-group", "seed-project", "seed-grant",
     "seed-flags", "seed-git", "seed-push", "seed-refs", "seed-ci",
     "observer-project", "observer-owner", "observer-reporter", "observer-outsider", "observer-tags",
@@ -66,21 +66,22 @@ def outcome(statuses, total):
     return int("difference" in statuses)
 
 
-def users_outcome(result, pins):
+def diagnostic_outcome(result, pins, *, cases, observed, extra=()):
     hashes = pins._asdict()
     preflight.fields(hashes, ("receipt", "run_sha256", "metadata_sha256"))
-    preflight.fields(result, (*hashes, "statuses", "observed", "behavioral_passes"))
+    preflight.fields(result, (*hashes, "statuses", "observed", "behavioral_passes", *extra))
     for key, value in hashes.items():
         preflight.digest(value)
         preflight.require(result[key] == value)
-    preflight.require(type(result["observed"]) is int and result["observed"] == 6)
+    preflight.require(type(result["observed"]) is int and result["observed"] == observed)
     preflight.require(type(result["behavioral_passes"]) is int and result["behavioral_passes"] == 0)
-    return outcome(result["statuses"], 3)
+    return outcome(result["statuses"], cases)
 
 
 def main(args):
     stage = "arguments"
     try:
+        import git_evidence
         import rest_evidence
         import users_evidence
 
@@ -131,6 +132,14 @@ def main(args):
                         stage = "capture-users"
                         return row
 
+                    def read_git(side, operation):
+                        nonlocal stage
+                        preflight.require(side in SIDES and operation in ("tool", "refs", "clone"))
+                        stage = "git-" + SIDES[side]
+                        row = ledger.decode(fixture(SIDES[side], "git", operation))
+                        stage = "capture-git"
+                        return row
+
                     seeds = {}
                     for side in ids:
                         stage = "seed-" + side
@@ -144,6 +153,8 @@ def main(args):
                     expected = rest_evidence.capture(lab, initial, seeds, request)
                     stage = "capture-users"
                     user_pins = users_evidence.capture(lab, initial, seeds, read_user)
+                    stage = "capture-git"
+                    git_pins = git_evidence.capture(lab, initial, seeds, read_git)
                     for side in ids:
                         stage = "finish-" + side
                         preflight.require(fixture(side, "finish") == "ready")
@@ -154,10 +165,16 @@ def main(args):
             status = outcome(ledger.decode(summary)["statuses"], len(rest_requests.CASES))
             stage = "verify-users"
             users = users_evidence.verify(lab, user_pins)
-            status = max(status, users_outcome(users, user_pins))
+            status = max(status, diagnostic_outcome(users, user_pins, cases=3, observed=6))
             users_summary = ledger.encode({"users": users}).decode().strip()
+            stage = "verify-git"
+            git = git_evidence.verify(lab, git_pins)
+            status = max(status, diagnostic_outcome(git, git_pins, cases=1, observed=4, extra=("tool",)))
+            git_evidence.check_tool(git["tool"])
+            git_summary = ledger.encode({"git": git}).decode().strip()
         print(summary)
         print(users_summary)
+        print(git_summary)
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         if type(error) is RuntimeError and error.args in [(code,) for code in FAILURES]:
             stage += " " + error.args[0]

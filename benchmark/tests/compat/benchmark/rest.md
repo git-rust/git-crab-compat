@@ -67,10 +67,11 @@ five other legs. F01 remains blocked. Even 30 matches give no Round A credit
 and leave `behavioral_passes` at zero.
 
 The [three translated Users API checks](rspec.md#three-translated-users-api-checks)
-share the two instances and use a separate run ID and F02 receipt. After
-container cleanup, `rest_pair.py` verifies both bundles and prints two JSON
-lines. The first contains the REST summary and the second contains `users`.
-Exit 0 requires all 30 REST cases and all three Users cases to match.
+and [Reporter Git HTTP case](clients.md#paired-git-http-diagnostic) share the
+two instances. Each profile has its own run ID and F02 receipt. After
+container cleanup, `rest_pair.py` verifies all three bundles. It prints
+the REST summary, `users` and `git` as three consecutive JSON lines.
+Exit 0 requires all 30 REST cases, three Users cases and one Git case to match.
 Exit 1 indicates at least one difference in a complete, valid comparison.
 Exit 2 indicates incomplete evidence, a lab failure or an invalid reference.
 

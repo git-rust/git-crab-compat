@@ -46,6 +46,9 @@ class RestFixture
     when 'user'
       @failure = 'fail-user'
       puts user(*args)
+    when 'git'
+      @failure = 'fail-git'
+      puts git(*args)
     when 'finish'
       @failure = 'fail-finish'
       raise unless args.empty?
@@ -169,6 +172,26 @@ class RestFixture
     output = JSON.generate(value)
     raise if state.fetch('tokens').values.any? { |key| output.include?(key) }
     output
+  end
+
+  def git(operation)
+    raise unless %w[tool refs clone].include?(operation)
+    state = load_state
+    token = state.fetch('tokens').fetch('reporter')
+    raise unless token.is_a?(String) && token.match?(/\A\S+\z/)
+    begin
+      identity = exchange('GET', '/api/v4/user', token)
+      actor = identity.fetch(:body)
+      raise unless identity[:status] == 200 && RestSeed.id(actor).eql?(state.fetch('ids').fetch('reporter'))
+      raise unless actor['state'] == 'active' && actor.fetch('is_admin', false) == false
+      names = RestSeed.user_names(*state.fetch('names').values_at('owner', 'absent'))
+      username = names.fetch('owner').delete_suffix('owner') + 'reporter'
+      raise unless actor['username'] == username
+      result = RestSeed.git_probe(@side, operation, username, token)
+    ensure
+      observe(state)
+    end
+    safe_json(state, result)
   end
 
   def exchange(method, target, token)

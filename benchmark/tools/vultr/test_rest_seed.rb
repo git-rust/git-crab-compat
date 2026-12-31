@@ -1,4 +1,5 @@
 require 'minitest/autorun'
+require 'digest'
 require_relative 'rest_seed'
 
 class RestSeedTest < Minitest::Test
@@ -188,5 +189,87 @@ class RestSeedTest < Minitest::Test
     @push_failure = true
     error = assert_raises(RuntimeError) { seed('forge') }
     refute_match(/private diagnostic|fake-owner/, error.message)
+  end
+
+  def test_probe_uses_real_git_objects_without_network
+    git = ENV.fetch('PATH').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'git') }.find { |f| File.executable?(f) }
+    reporter = 'iid0123456789abreporter'
+    tool = { version: '2.51.0.gl1', sha256: Digest::SHA256.file(git).hexdigest }
+    RestSeed.stub(:git_path, git) do
+      Dir.mktmpdir do |repo|
+        RestSeed.git(repo, 'init', '--bare', '--template=', '--initial-branch=main')
+        tree = RestSeed.git(repo, 'mktree').strip
+        head = RestSeed.git(repo, 'commit-tree', tree, '-m', 'fixture').strip
+        zulu = RestSeed.git(repo, 'commit-tree', tree, '-p', head, '-m', 'second').strip
+        RestSeed.git(repo, 'update-ref', 'refs/heads/main', head)
+        RestSeed.git(repo, 'update-ref', 'refs/heads/zulu', zulu)
+        RestSeed.git(repo, 'update-ref', 'refs/heads/extra', head)
+        RestSeed.git(repo, 'update-ref', 'refs/tags/example', head)
+
+        capture = Open3.method(:capture3)
+        local = lambda do |env, binary, *args|
+          options = args.pop
+          assert_equal git, binary
+          assert options.fetch(:unsetenv_others)
+          assert_equal 'http', env['GIT_ALLOW_PROTOCOL']
+          assert_equal ['-c', 'http.followRedirects=false'], args.shift(2)
+          @commands << args.dup
+          if args == ['--version']
+            next ["git version 2.51.0.gl1\n", 'private', Status.new(true)]
+          end
+          if %w[ls-remote clone].include?(args.first)
+            assert_equal RestSeed.auth(reporter, 'reader-key')['GIT_CONFIG_VALUE_0'], env.fetch('GIT_CONFIG_VALUE_0')
+            assert_includes args, "http://127.0.0.1:#{@port}/swap-lab/sample.git"
+            assert_empty args.grep(/reader-key|Authorization:/)
+            args[args.index(RestSeed.remote(@side))] = repo
+            env = env.merge('GIT_ALLOW_PROTOCOL' => 'file', 'GIT_CONFIG_COUNT' => '0')
+          else
+            refute env.key?('GIT_CONFIG_VALUE_0')
+          end
+          result = capture.call(env, binary, *args, options)
+          if @origin_action && args.first == 'clone'
+            RestSeed.git(options[:chdir], '-C', 'copy', 'symbolic-ref', *@origin_action)
+          end
+          if @break_clone && args.first == 'clone'
+            File.write(File.join(options[:chdir], 'copy/.git/refs/tags/broken'), "ffffffffffffffffffffffffffffffffffffffff\n")
+          end
+          result
+        end
+        Open3.stub(:capture3, local) do
+          { 'ce' => 8080, 'forge' => 18450 }.each do |side, port|
+            @side, @port = side, port
+            assert_equal tool, RestSeed.git_probe(side, 'tool', reporter, 'reader-key')
+            expected = { tool: tool, exit: 0, branch: 'main', origin_head: nil, head: head,
+                         main: head, zulu: zulu, ref_count: 4, tree: nil }
+            assert_equal expected, RestSeed.git_probe(side, 'refs', reporter, 'reader-key')
+            assert_equal expected.merge(tree: tree, origin_head: 'main'), RestSeed.git_probe(side, 'clone', reporter, 'reader-key')
+            assert @commands.any? { |cmd| cmd.first(2) == %w[ls-remote --symref] }
+            assert @commands.any? { |cmd| cmd.first(3) == %w[clone --no-checkout --no-local] }
+            assert @commands.any? { |cmd| cmd.include?('fsck') }
+            assert @commands.any? { |cmd| cmd.include?('cat-file') }
+            @commands.clear
+          end
+          RestSeed.git(repo, 'update-ref', 'refs/heads/zulu', head)
+          @origin_action = %w[refs/remotes/origin/HEAD refs/remotes/origin/zulu]
+          wrong = RestSeed.git_probe(@side, 'clone', reporter, 'reader-key')
+          assert_equal ['main', 'other', head, head, head, 4],
+                       wrong.values_at(:branch, :origin_head, :head, :main, :zulu, :ref_count)
+          @origin_action = %w[--delete refs/remotes/origin/HEAD]
+          missing = RestSeed.git_probe(@side, 'clone', reporter, 'reader-key')
+          assert_nil missing.fetch(:origin_head)
+          assert_equal 4, missing[:ref_count]
+          @origin_action = nil
+          RestSeed.git(repo, 'symbolic-ref', 'HEAD', 'refs/heads/extra')
+          RestSeed.git(repo, 'update-ref', '-d', 'refs/heads/zulu')
+          %w[refs clone].each do |op|
+            result = RestSeed.git_probe(@side, op, reporter, 'reader-key')
+            assert_equal ['other', head, head, nil, 3], result.values_at(:branch, :head, :main, :zulu, :ref_count)
+          end
+          @break_clone = true
+          error = assert_raises(RuntimeError) { RestSeed.git_probe(@side, 'clone', reporter, 'reader-key') }
+          assert_equal 'fixture Git failed', error.message
+        end
+      end
+    end
   end
 end

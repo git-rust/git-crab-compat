@@ -145,6 +145,57 @@ class RestFixtureTest < Minitest::Test
     end
   end
 
+  def test_git_is_limited_to_reporter_and_fixed_operations
+    invoke('seed')
+    [[], ['push'], ['--version'], %w[refs owner], %w[clone url], %w[tool extra]].each do |args|
+      invoke('git', *args, failure: 'fail-git')
+    end
+    assert_equal %i[create check], @events
+    reporter = 'iid0123456789abreporter'
+    actor = { 'id' => 2, 'username' => reporter, 'state' => 'active' }
+    RestSeed.stub(:git_probe, ->(*) { flunk 'Git called for an unverified reporter' }) do
+      [{ 'id' => 1 }, { 'id' => 2.0 }, { 'username' => OWNER }, { 'username' => 'other' },
+       { 'state' => 'blocked' }, { 'is_admin' => true }].each do |change|
+        @chunks = [JSON.generate(actor.merge(change))]
+        invoke('git', 'clone', failure: 'fail-git')
+        assert_equal ['GET', '/api/v4/user', 'reader-key'], [@req.method, @req.path, @req['Private-Token']]
+        assert_equal %i[request check], @events.last(2)
+      end
+    end
+  end
+
+  def test_git_keeps_actual_exit_and_discards_output_on_failure
+    invoke('seed')
+    @chunks = ['{"id":2,"username":"iid0123456789abreporter","state":"active"}']
+    version = '2.51.0.gl1'
+    status = Struct.new(:success?, :exitstatus)
+    capture = lambda do |*args|
+      if args.include?('--version')
+        ["git version #{version}\n", 'private', status.new(true, 0)]
+      else
+        ['private-output', 'private-error', status.new(false, 128)]
+      end
+    end
+    RestSeed.stub(:git_path, __FILE__) do
+      Open3.stub(:capture3, capture) do
+        tool = JSON.parse(invoke('git', 'tool'))
+        assert_equal({ 'version' => version, 'sha256' => Digest::SHA256.file(__FILE__).hexdigest }, tool)
+        %w[refs clone].each do |operation|
+          result = JSON.parse(invoke('git', operation))
+          assert_equal({ 'tool' => tool, 'exit' => 128, 'branch' => nil, 'origin_head' => nil, 'head' => nil, 'main' => nil,
+                         'zulu' => nil, 'ref_count' => 0, 'tree' => nil }, result)
+          assert_equal %i[request check], @events.last(2)
+        end
+        version = '2.51.0 private'
+        invoke('git', 'tool', failure: 'fail-git')
+        assert_equal %i[request check], @events.last(2)
+        version = '2.51.0.gl1'
+        @valid = false
+        invoke('git', 'refs', failure: 'fail-observer')
+      end
+    end
+  end
+
   def test_user_refuses_extra_arguments_and_invalid_private_names_before_http
     invoke('seed')
     [[], ['owner'], ['/api/v4/users'], %w[list GET], %w[known outsider], %w[names extra]].each do |args|

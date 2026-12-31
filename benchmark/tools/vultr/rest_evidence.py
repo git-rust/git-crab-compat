@@ -13,6 +13,7 @@ import preflight
 import preflight_runtime as runtime
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/compat/benchmark"))
+import ingest
 import inventory
 import ledger
 import oracle
@@ -21,6 +22,8 @@ import rest_client
 import rest_requests as plan
 
 ORIGINS = {"reference": "http://127.0.0.1:3457", "candidate": "http://127.0.0.1:18450"}
+GIT_URLS = {"reference": "http://127.0.0.1:8080/swap-lab/sample.git",
+            "candidate": "http://127.0.0.1:18450/swap-lab/sample.git"}
 SCRIPTS = ("forge-empty.sh", "registry-service.sh", "observe.rb", "rest_plan.json",
            "rest_fixture.rb", "rest_observer.rb", "rest_seed.rb", "project_accounts.rb")
 
@@ -41,7 +44,7 @@ def binary_hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def provenance(lab, initial, seeds, run_id, started_ns, *, profile=None):
+def provenance(lab, initial, seeds, run_id, started_ns, *, profile=None, git_tools=None):
     if profile is None:
         profile = plan.profile()
     preflight.fields(initial, preflight.SIDES)
@@ -75,6 +78,9 @@ def provenance(lab, initial, seeds, run_id, started_ns, *, profile=None):
     machine = dict(system=platform.system(), arch=platform.machine(), kernel=platform.release(), initial=initial)
     config = dict(image=runtime.IMAGE, origins=ORIGINS, args={s: digest(runtime.arguments(s)) for s in seeds},
                   inputs={name: binary_hash(inputs / name) for name in SCRIPTS})
+    if git_tools is not None:
+        config["git"] = git_tools
+        config["git_urls"] = GIT_URLS
     run = dict(version=1, run_id=run_id, runtime="docker", clock="monotonic_ns", fixture_seed=commit,
                source_dirty=False, ce_sha=ledger.CE, gitcrab_sha=server, driver_sha=driver,
                plan_sha256=scope["plan_sha256"], scope_sha256=digest(scope), profile_sha256=digest(profile),
@@ -186,24 +192,44 @@ def diagnostic(case, pairs, workload, commit):
     return result
 
 
-def open_bundle(lab, out, expected, workload):
+def write_bundle(out, metadata, scope, profile, shards):
+    """Persist the run pins before consuming either side's lazy observation stream."""
+    run = metadata["run"]
+    ledger.validate_run(run, scope, profile)
+    preflight.require(not scope["approved"])
+    out.mkdir(mode=0o700)
+    mask = os.umask(0o077)
+    try:
+        (out / "metadata.json").write_bytes(ledger.encode(metadata))
+        rows = list(ingest.collect(run, profile, shards))
+        preflight.require(all(event["state"] == "observed" for event, _ in rows))
+        receipt = ledger.seal(out / "bundle", run, scope, profile, rows)
+        pins = Pins(receipt, digest(run), digest(metadata))
+        (out / "receipt.json").write_bytes(ledger.encode(pins._asdict()))
+        return pins
+    finally:
+        os.umask(mask)
+
+
+def open_bundle(lab, out, expected, workload, *, git=False):
     preflight.require(not out.is_symlink() and ledger.read_file(out, "receipt.json") == ledger.encode(expected._asdict()))
     raw = ledger.read_file(out, "metadata.json")
     preflight.require(ledger.digest(raw) == expected.metadata_sha256)
     saved = ledger.decode(raw)
     current = provenance(lab, saved["machine"]["initial"], saved["seeds"], saved["run"]["run_id"],
-                         saved["started_ns"], profile=workload)
+                         saved["started_ns"], profile=workload, git_tools=saved["config"].get("git") if git else None)
     preflight.require(ledger.encode(current) == raw)
     bundle = out / "bundle"
     run, scope, profile, rows = ledger.verify(bundle, expected.receipt)
     preflight.require(digest(run) == expected.run_sha256 == digest(current["run"]))
     preflight.require(ledger.check_inventory(lab / "reviewed", profile) == scope and profile == workload)
-    return run, scope, profile, rows
+    return current, scope, profile, rows
 
 
 def verify(lab, expected):
     out = lab / "evidence"
-    run, scope, profile, rows = open_bundle(lab, out, expected, plan.profile())
+    metadata, scope, profile, rows = open_bundle(lab, out, expected, plan.profile())
+    run = metadata["run"]
     pairs = paired_rows(rows)
     result = branches.evaluate(out / "bundle", expected.receipt, scope, ORIGINS, run["fixture_seed"])
     cases = result["cases"]
