@@ -18,6 +18,7 @@ on:
       - benchmark/tests/compat/benchmark/ledger.py
       - benchmark/tests/compat/benchmark/inventory.py
       - benchmark/tests/compat/benchmark/oracle.py
+      - benchmark/tests/compat/benchmark/owners.py
       - benchmark/tests/compat/benchmark/rest.py
       - benchmark/tests/compat/benchmark/rest_requests.py
       - benchmark/tests/compat/benchmark/rest_branches.py
@@ -35,7 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      SERVER_SHA: bcd48583b924cb59dda385a901d48c3b210b5115
+      SERVER_SHA: cf375b7b29ca62ece3c865881c16ff19d38c75f3
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_INCREMENTAL: 0
     steps:

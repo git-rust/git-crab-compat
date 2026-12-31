@@ -17,7 +17,7 @@ from owners import EXPECTED, GAP_ANCHORS, GAPS, LEGS, contract, domain, normaliz
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = "tests/fixtures/ce-19.6.2"
 HEADER = ["family", "contract", "scenario", "roles", "expected", "client", "applicability"]
-PLAN = "6ad46144110e758722b3244676aa53a4ba72f5dfead125a1be380d15479ba57e"
+PLAN = "b21bc944644c3cabed89b4148d62ef3d27d7e31f871a0d24a122a5c9a99e3482"
 VERSION = 1
 
 
