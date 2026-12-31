@@ -15,7 +15,7 @@ import ledger
 import rest_requests
 
 FAILURES = (
-    "fail-seed", "fail-observer", "fail-read", "fail-finish",
+    "fail-seed", "fail-observer", "fail-read", "fail-user", "fail-finish",
     "seed-accounts", "seed-actors", "seed-empty", "seed-group", "seed-project", "seed-grant",
     "seed-flags", "seed-git", "seed-push", "seed-refs", "seed-ci",
     "observer-project", "observer-owner", "observer-reporter", "observer-outsider", "observer-tags",
@@ -56,17 +56,33 @@ def identity(cid):
     return cid, started, label
 
 
-def outcome(summary):
-    statuses = ledger.decode(summary)["statuses"]
-    if not statuses.keys() <= {"match", "difference"} or sum(statuses.values()) != len(rest_requests.CASES):
+def outcome(statuses, total):
+    preflight.require(statuses.keys() <= {"match", "difference", "invalid_oracle", "lab_error"})
+    for count in statuses.values():
+        preflight.positive(count)
+    preflight.require(sum(statuses.values()) == total)
+    if statuses.keys() & {"invalid_oracle", "lab_error"}:
         return 2
-    return 0 if statuses == {"match": len(rest_requests.CASES)} else 1
+    return int("difference" in statuses)
+
+
+def users_outcome(result, pins):
+    hashes = pins._asdict()
+    preflight.fields(hashes, ("receipt", "run_sha256", "metadata_sha256"))
+    preflight.fields(result, (*hashes, "statuses", "observed", "behavioral_passes"))
+    for key, value in hashes.items():
+        preflight.digest(value)
+        preflight.require(result[key] == value)
+    preflight.require(type(result["observed"]) is int and result["observed"] == 6)
+    preflight.require(type(result["behavioral_passes"]) is int and result["behavioral_passes"] == 0)
+    return outcome(result["statuses"], 3)
 
 
 def main(args):
     stage = "arguments"
     try:
         import rest_evidence
+        import users_evidence
 
         preflight.require(len(args) == 1)
         lab = Path(args[0])
@@ -104,6 +120,17 @@ def main(args):
                         stage = "capture"
                         return dict(row, method=method, request=target)
 
+                    def read_user(side, operation):
+                        nonlocal stage
+                        preflight.require(side in SIDES and operation in ("names", "identity", "list", "known", "absent"))
+                        stage = "user-" + SIDES[side]
+                        row = ledger.decode(fixture(SIDES[side], "user", operation))
+                        fields = ("owner", "absent") if operation == "names" else (
+                            "status", "body", "transport", "fixture_ok", "effects")
+                        preflight.fields(row, fields)
+                        stage = "capture-users"
+                        return row
+
                     seeds = {}
                     for side in ids:
                         stage = "seed-" + side
@@ -115,6 +142,8 @@ def main(args):
                     preflight.require(seeds["ce"]["commit"] == seeds["forge"]["commit"])
                     stage = "capture"
                     expected = rest_evidence.capture(lab, initial, seeds, request)
+                    stage = "capture-users"
+                    user_pins = users_evidence.capture(lab, initial, seeds, read_user)
                     for side in ids:
                         stage = "finish-" + side
                         preflight.require(fixture(side, "finish") == "ready")
@@ -122,8 +151,13 @@ def main(args):
                 stage = "cleanup-ce"
             stage = "verify"
             summary = rest_evidence.verify(lab, expected)
-            status = outcome(summary)
+            status = outcome(ledger.decode(summary)["statuses"], len(rest_requests.CASES))
+            stage = "verify-users"
+            users = users_evidence.verify(lab, user_pins)
+            status = max(status, users_outcome(users, user_pins))
+            users_summary = ledger.encode({"users": users}).decode().strip()
         print(summary)
+        print(users_summary)
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         if type(error) is RuntimeError and error.args in [(code,) for code in FAILURES]:
             stage += " " + error.args[0]

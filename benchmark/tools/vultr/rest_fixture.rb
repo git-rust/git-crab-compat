@@ -1,6 +1,7 @@
 require 'json'
 require 'net/http'
 require_relative 'project_accounts'
+require_relative 'rest_seed'
 
 class RestFixture
   HEADERS = %w[content-type link location x-page x-per-page x-next-page x-prev-page x-total x-total-pages].freeze
@@ -42,6 +43,9 @@ class RestFixture
       puts seed
     when 'read'
       puts read(*args)
+    when 'user'
+      @failure = 'fail-user'
+      puts user(*args)
     when 'finish'
       @failure = 'fail-finish'
       raise unless args.empty?
@@ -106,13 +110,64 @@ class RestFixture
     state = load_state
     tokens = state.fetch('tokens')
     token = tokens.fetch(role) unless role == 'anonymous'
+    observed_read(state, method, target, token) do |response|
+      body = response.fetch(:body)
+      raise unless method == 'HEAD' || body.is_a?(Hash) || body.is_a?(Array)
+      response
+    end
+  end
+
+  def user(operation)
+    raise unless %w[names identity list known absent].include?(operation)
+    state = load_state
+    names = RestSeed.user_names(*state.fetch('names').values_at('owner', 'absent'))
+    owner = state.fetch('ids').fetch('owner')
+    raise unless owner.is_a?(Integer) && owner.positive?
+    token = state.fetch('tokens').fetch('owner')
+    raise unless token.is_a?(String) && token.match?(/\A\S+\z/)
+    target = case operation
+             when 'names'
+               observe(state)
+               return safe_json(state, names)
+             when 'identity' then '/api/v4/user'
+             when 'list' then '/api/v4/users'
+             when 'known' then "/api/v4/users?username=#{names.fetch('owner')}"
+             when 'absent' then "/api/v4/users?username=#{names.fetch('absent')}"
+             end
+    observed_read(state, 'GET', target, token) do |response|
+      body = user_body(operation, response.fetch(:body), owner)
+      { status: response.fetch(:status), body: body, transport: true }
+    end
+  end
+
+  def user_body(operation, body, owner)
+    return if operation == 'list'
+    if operation == 'identity'
+      raise unless body.is_a?(Hash) && body['id'].eql?(owner)
+      body = [body]
+    end
+    return unless body.is_a?(Array)
+    rows = body.map do |row|
+      return unless row.is_a?(Hash)
+      username = row['username']
+      return unless username.is_a?(String) && username.match?(/\A[0-9A-Za-z_.-]{1,255}\z/)
+      { username: username }
+    end
+    operation == 'identity' ? rows.first : rows
+  end
+
+  def observed_read(state, method, target, token)
     begin
       response = exchange(method, target, token)
     ensure
       valid = observe(state)
     end
-    output = JSON.generate(response.merge(fixture_ok: valid, effects: []))
-    raise if tokens.values.any? { |key| output.include?(key) }
+    safe_json(state, yield(response).merge(fixture_ok: valid, effects: []))
+  end
+
+  def safe_json(state, value)
+    output = JSON.generate(value)
+    raise if state.fetch('tokens').values.any? { |key| output.include?(key) }
     output
   end
 
@@ -139,7 +194,6 @@ class RestFixture
       end
       raise if head && !raw.empty?
       body = JSON.parse(raw, **STRICT_JSON) unless head
-      raise unless head || body.is_a?(Hash) || body.is_a?(Array)
       result = { status: Integer(response.code), headers: headers, body: body, transport: true }
     end
     result
@@ -148,7 +202,6 @@ end
 
 if $PROGRAM_NAME == __FILE__
   begin
-    require_relative 'rest_seed'
     require_relative 'rest_observer'
     RestFixture.new(ARGV.shift, RestSeed, RestObserver).cli(*ARGV)
   rescue StandardError, LoadError

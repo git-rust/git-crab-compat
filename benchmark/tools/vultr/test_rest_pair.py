@@ -1,4 +1,5 @@
 """Synthetic REST pair. All Docker, clock and evidence operations are local doubles."""
+from collections import Counter
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import preflight_runtime
+from rest_evidence import Pins
 import rest_pair
 
 IDS = {"ce": "a" * 64, "forge": "b" * 64}
@@ -47,9 +49,16 @@ class Pair(unittest.TestCase):
         self.clock.return_value = dict(start_ns="1000000000", end_ns="1010000000", resolution_ns=1,
                                        boot_sha256="e"*64, restarted=True, missing_rejected=True, changed_rejected=True)
         self.evidence = Mock()
-        self.enterContext(patch.dict(sys.modules, rest_evidence=self.evidence))
+        self.users = Mock()
+        self.enterContext(patch.dict(sys.modules, rest_evidence=self.evidence, users_evidence=self.users))
         self.evidence.capture.side_effect = self.capture
         self.evidence.verify.side_effect = self.verify
+        self.users.capture.side_effect = self.capture_users
+        self.users.verify.side_effect = self.verify_users
+        self.pins = Pins("1"*64, "2"*64, "3"*64)
+        self.users_result = dict(self.pins._asdict(), statuses=Counter(match=3), observed=6, behavioral_passes=0)
+        self.names = dict(owner="private-owner", absent="private-absent")
+        self.user_response = dict(status=200, body=["private"], transport=True, fixture_ok=True, effects=[])
         self.expected = object()
         self.summary = SUMMARY
         self.seeds = {side: {"project": i, "commit": "f"*40} for i, side in enumerate(IDS, 1)}
@@ -100,6 +109,9 @@ class Pair(unittest.TestCase):
             self.assertIn("fail-observer", kwargs["failure_codes"])
             self.assertEqual(args[6:], self.current)
             return json.dumps(self.response)
+        if action == "user":
+            self.assertEqual((side, *args[6:]), self.current)
+            return json.dumps(self.names if args[6] == "names" else self.user_response)
         self.assertEqual(action, "finish")
         return self.finish
 
@@ -117,6 +129,17 @@ class Pair(unittest.TestCase):
                                  dict(self.response, method=method, request=target))
         return self.expected
 
+    def capture_users(self, lab, initial, seeds, read):
+        self.assertEqual(lab, self.lab)
+        self.assertEqual(initial, {side: self.facts(side, cid) for side, cid in IDS.items()})
+        self.assertEqual(seeds, self.seeds)
+        self.events.append("capture-users")
+        for side, container in (("reference", "ce"), ("candidate", "forge")):
+            for operation in ("names", "identity", "list", "known", "absent"):
+                self.current = (container, operation)
+                self.assertEqual(read(side, operation), self.names if operation == "names" else self.user_response)
+        return self.pins
+
     @property
     def plan(self):
         return json.loads((self.inputs / "rest_plan.json").read_text())
@@ -128,6 +151,19 @@ class Pair(unittest.TestCase):
         self.events.append("verify")
         return self.summary
 
+    def verify_users(self, lab, pins):
+        self.assertEqual(lab, self.lab)
+        self.assertIs(pins, self.pins)
+        self.assertEqual(self.events[-3:], ["cleanup-forge", "cleanup-ce", "verify"])
+        self.events.append("verify-users")
+        return self.users_result
+
+    def assert_receipts(self):
+        first, second = self.stdout.getvalue().splitlines()
+        self.assertEqual(first, self.summary)
+        self.assertEqual(json.loads(second), {"users": self.users_result})
+        self.assertNotIn("private", self.stdout.getvalue())
+
     def rejected(self):
         if self.events:
             self.new_lab()
@@ -136,10 +172,11 @@ class Pair(unittest.TestCase):
         self.assertNotIn("private", self.stderr.getvalue())
         self.assertEqual(self.events[-2:], ["cleanup-forge", "cleanup-ce"])
         self.evidence.verify.assert_not_called()
+        self.users.verify.assert_not_called()
 
     def test_exact_plan_and_both_cleanups_before_summary(self):
         self.assertEqual(rest_pair.main([str(self.lab)]), 0, self.stderr.getvalue())
-        self.assertEqual(self.stdout.getvalue(), SUMMARY + "\n")
+        self.assert_receipts()
         self.assertEqual(self.stderr.getvalue(), "")
         self.assertEqual({p.name for p in self.inputs.iterdir()}, {*SCRIPTS, "rest_plan.json"})
         for p in self.inputs.iterdir():
@@ -150,7 +187,9 @@ class Pair(unittest.TestCase):
         self.assertEqual([tuple(row) for row in self.plan], sorted(expected))
         self.assertEqual(self.events, ["start-ce", "start-forge", "seed-ce", "seed-forge", "capture",
                                        *(["read-ce"] * len(expected)), *(["read-forge"] * len(expected)),
-                                       "finish-ce", "finish-forge", "cleanup-forge", "cleanup-ce", "verify"])
+                                       "capture-users", *(["user-ce"] * 5), *(["user-forge"] * 5),
+                                       "finish-ce", "finish-forge", "cleanup-forge", "cleanup-ce",
+                                       "verify", "verify-users"])
 
     def test_isolation_failure_prevents_writes(self):
         with patch.object(rest_pair.preflight, "controls", side_effect=ValueError("private")):
@@ -160,7 +199,7 @@ class Pair(unittest.TestCase):
     def test_difference_keeps_verified_summary_but_fails(self):
         self.summary = '{"behavioral_passes":0,"statuses":{"match":29,"difference":1},"slice_match":false}'
         self.assertEqual(rest_pair.main([str(self.lab)]), 1)
-        self.assertEqual(self.stdout.getvalue(), self.summary + "\n")
+        self.assert_receipts()
         self.assertEqual(self.stderr.getvalue(), "")
 
     def test_invalid_clock_prevents_provisioning(self):
@@ -183,7 +222,7 @@ class Pair(unittest.TestCase):
         self.response.update(transport=False, fixture_ok=False, effects=["unexpected"])
         self.summary = '{"behavioral_passes":0,"statuses":{"lab_error":30},"slice_match":false}'
         self.assertEqual(rest_pair.main([str(self.lab)]), 2)
-        self.assertEqual(self.stdout.getvalue(), self.summary + "\n")
+        self.assert_receipts()
 
     def test_incomplete_or_unverified_data_has_no_summary(self):
         self.evidence.verify.side_effect = ValueError("private")
@@ -194,7 +233,71 @@ class Pair(unittest.TestCase):
     def test_invalid_oracle_takes_priority_over_difference(self):
         self.summary = '{"statuses":{"match":28,"difference":1,"invalid_oracle":1},"slice_match":false}'
         self.assertEqual(rest_pair.main([str(self.lab)]), 2)
-        self.assertEqual(self.stdout.getvalue(), self.summary + "\n")
+        self.assert_receipts()
+
+    def test_users_difference_fails_even_when_t02_matches(self):
+        self.users_result["statuses"] = Counter(match=2, difference=1)
+        self.assertEqual(rest_pair.main([str(self.lab)]), 1)
+        self.assert_receipts()
+
+    def test_users_bad_reference_overrides_t02_difference(self):
+        self.summary = '{"behavioral_passes":0,"statuses":{"difference":30},"slice_match":false}'
+        self.users_result["statuses"] = Counter(match=2, invalid_oracle=1)
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assert_receipts()
+
+    def test_users_unplanned_side_role_or_operation_never_reaches_fixture(self):
+        for args in (("ce", "names"), ("private", "list"), ("reference", "owner"), ("candidate", "/private")):
+            with self.subTest(args=args):
+                self.users.capture.side_effect = lambda *a: a[-1](*args)
+                self.rejected()
+                self.assertNotIn("user-ce", self.events)
+                self.assertNotIn("user-forge", self.events)
+
+    def test_users_recheck_container_ownership(self):
+        def lose_owner(lab, initial, seeds, read):
+            self.owners.clear()
+            return self.capture_users(lab, initial, seeds, read)
+
+        self.users.capture.side_effect = lose_owner
+        self.rejected()
+        self.assertNotIn("user-ce", self.events)
+
+    def test_users_reject_extra_fields_from_fixture(self):
+        for row in (self.names, self.user_response):
+            with patch.dict(row, role="private"):
+                self.rejected()
+                self.assertIn("user-ce", self.events)
+
+    def test_users_only_public_failure_code_reaches_stderr(self):
+        self.fail_at = ("forge", "user")
+        for self.error, expected in (("fail-user", "user-forge fail-user"), ("fail-user private", "user-forge")):
+            self.rejected()
+            self.assertEqual(self.stderr.getvalue().splitlines()[-1], expected)
+
+    def test_users_verification_failure_never_prints_partial_receipts(self):
+        self.users.verify.side_effect = ValueError("private")
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), "verify-users\n")
+
+    def test_users_malformed_pins_counts_or_extra_data_are_not_public(self):
+        for change in (dict(receipt="0"*64), dict(run_sha256="0"*64), dict(metadata_sha256="0"*64),
+                       dict(extra="private"), dict(observed=6.0), dict(observed=5), dict(behavioral_passes=False),
+                       dict(behavioral_passes=1), dict(statuses={"match": 2}), dict(statuses={"match": 3.0}),
+                       dict(statuses={"match": 2, "difference": True}), dict(statuses={"match": 4, "difference": -1}),
+                       dict(statuses={"private": 3})):
+            with self.subTest(change=change), patch.dict(self.users_result, change):
+                self.new_lab()
+                self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "verify-users")
+
+    def test_users_digest_must_be_valid_even_if_pins_agree(self):
+        self.pins = self.pins._replace(receipt="A"*64)
+        self.users_result.update(self.pins._asdict())
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), "")
 
     def test_rejects_replaced_stopped_or_relabelled_container_before_read(self):
         cid = IDS["ce"]

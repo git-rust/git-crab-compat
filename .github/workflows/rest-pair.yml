@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/rest-pair.yml
       - benchmark/tools/vultr/rest_*
+      - benchmark/tools/vultr/users_evidence.py
       - benchmark/tools/vultr/project_accounts.rb
       - benchmark/tools/vultr/prepare-rest.sh
       - benchmark/tools/vultr/preflight_runtime.py
@@ -23,6 +24,9 @@ on:
       - benchmark/tests/compat/benchmark/rest_requests.py
       - benchmark/tests/compat/benchmark/rest_branches.py
       - benchmark/tests/compat/benchmark/rest_client.py
+      - benchmark/tests/compat/benchmark/rspec.py
+      - benchmark/tests/compat/benchmark/rspec_users.py
+      - benchmark/tests/compat/benchmark/ingest.py
 
 permissions:
   contents: read

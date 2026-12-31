@@ -4,6 +4,7 @@ require_relative 'rest_seed'
 class RestSeedTest < Minitest::Test
   COMMIT = '8435a507ac234293fcf1488a4c75543444bb79c6'.freeze
   TOKENS = { 'owner' => 'fake-owner', 'reporter' => 'fake-reader', 'developer' => 'fake-nonmember' }.freeze
+  OWNER = 'iid0123456789abowner'.freeze
   Status = Struct.new(:success?)
 
   def setup
@@ -17,7 +18,8 @@ class RestSeedTest < Minitest::Test
     case [method, path]
     when ['GET', '/user']
       id = TOKENS.values.index(token) + 1
-      [200, { 'id' => id, 'username' => "user#{id}" }]
+      username = { 1 => @owner || OWNER, 2 => @reporter || 'user2', 3 => 'user3' }.fetch(id)
+      [200, { 'id' => id, 'username' => username }]
     when ['GET', '/groups'], ['GET', '/projects']
       [200, @populated ? [{}] : []]
     when ['POST', '/groups']
@@ -62,7 +64,7 @@ class RestSeedTest < Minitest::Test
       assert_includes args, "http://127.0.0.1:#{port}/swap-lab/sample.git"
       assert_includes args, 'http.followRedirects=false'
       assert_equal 'http.extraHeader', env.fetch('GIT_CONFIG_KEY_0')
-      assert_equal "Authorization: Basic #{Base64.strict_encode64('user1:fake-owner')}", env.fetch('GIT_CONFIG_VALUE_0')
+      assert_equal "Authorization: Basic #{Base64.strict_encode64("#{OWNER}:fake-owner")}", env.fetch('GIT_CONFIG_VALUE_0')
     elsif args.include?('commit')
       %w[AUTHOR COMMITTER].each do |role|
         assert_equal '2024-01-01T00:00:00Z', env.fetch("GIT_#{role}_DATE")
@@ -94,9 +96,13 @@ class RestSeedTest < Minitest::Test
 
   def test_same_commit_and_separate_grants_on_both_origins
     %w[ce forge].each do |side|
-      result = seed(side)
+      result = SecureRandom.stub(:hex, lambda { |bytes|
+        assert_equal 10, bytes
+        'a' * 20
+      }) { seed(side) }
       assert_equal({ 'tokens' => { 'owner' => 'fake-owner', 'reporter' => 'fake-reader', 'outsider' => 'fake-nonmember' },
                      'ids' => { 'owner' => 1, 'reporter' => 2, 'outsider' => 3 },
+                     'names' => { 'owner' => OWNER, 'absent' => 'a' * 20 },
                      'project' => 31, 'commit' => COMMIT }, result)
       assert @commands.any? { |args| args.include?('push') && args.include?('--atomic') && args.last(2) == %w[main zulu] }
       assert @commands.any? { |args| args.include?('ls-remote') && args.include?('--symref') }
@@ -109,6 +115,17 @@ class RestSeedTest < Minitest::Test
       assert_includes script, "Feature.#{flag.start_with?('only') ? 'enable' : 'disable'}(:#{flag})"
       assert_includes script, "Feature.enabled?(:#{flag}, project)"
     end
+  end
+
+  def test_invalid_user_names_stop_before_project_creation
+    @owner = 'not-a-fixture-owner'
+    assert_raises(RuntimeError) { seed('ce') }
+    @owner = OWNER
+    SecureRandom.stub(:hex, OWNER) { assert_raises(RuntimeError) { seed('forge') } }
+    @reporter = 'b' * 20
+    SecureRandom.stub(:hex, @reporter) { assert_raises(RuntimeError) { seed('ce') } }
+    assert_empty @commands
+    assert_empty @flags
   end
 
   def test_ci_is_enabled_only_after_push_and_verified_refs

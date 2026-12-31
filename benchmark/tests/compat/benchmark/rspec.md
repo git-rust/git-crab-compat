@@ -320,10 +320,35 @@ registry, job or product server. All transfer legs remain blocked.
 
 ## Three translated Users API checks
 
-[rspec_users.py](rspec_users.py) follows
-`qa/qa/specs/features/api/9_tenant_scale/users_spec.rb` lines 11, 18 and 27.
-The list case expects HTTP 200. Filtering by the signed-in username additionally
-requires exactly that user. An unused username must yield an empty array.
+[rspec_users.py](rspec_users.py) translates three [pinned examples](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/qa/qa/specs/features/api/9_tenant_scale/users_spec.rb#L11-32)
+under `./qa/specs/features/api/9_tenant_scale/users_spec.rb`. The client
+`translated.users.v4` leaves the original Ruby RSpec examples unexecuted.
+
+[rest_pair.py](../../../tools/vultr/rest_pair.py) reuses the isolated instances
+and synthetic owners from the [REST diagnostic](rest.md#run-the-paired-rest-diagnostic-in-a-pull-request-92).
+On each side, [rest_fixture.rb](../../../tools/vultr/rest_fixture.rb) sends four
+GETs as the owner. The first, `/api/v4/user`, verifies the signed-in owner.
+Only the next three reads of `/api/v4/users` count as observations. Each
+expects HTTP 200.
+
+| QA ID suffix | Source line | Case | Username filter | Expected body projection |
+| --- | --- | --- | --- | --- |
+| `[1:1:1]` | 11 | `qa.users.list` | None | `null` (status only) |
+| `[1:1:2]` | 18 | `qa.users.known` | Signed-in owner | `["owner"]` |
+| `[1:1:3]` | 27 | `qa.users.absent` | Unused name | `[]` |
+
+Filtered results preserve order and count. Each other account becomes
+`"other"` and a non-array response becomes `"invalid_shape"`.
+
+[users_evidence.py](../../../tools/vultr/users_evidence.py) gives the six
+observations their own run ID and F02 receipt for leg A, attempt 1. They stay
+separate from the 104 REST observations and 520 blocked entries. After both
+containers exit, the launcher verifies the REST evidence, then the Users
+evidence. The second JSON line contains a `users` object with `receipt`,
+`run_sha256`, `metadata_sha256`, `statuses`, `observed` and `behavioral_passes`.
+F01 remains blocked and `behavioral_passes` stays at zero.
+
+### Use the translation independently
 
 Build the F02 profile with `[users.case(name) for name in users.MAPPING]`.
 Use the locked run and an authenticated `read(path, query)` callable per side

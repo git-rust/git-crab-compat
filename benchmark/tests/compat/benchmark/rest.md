@@ -61,18 +61,24 @@ disables `use_new_branches_finder_api` and `branch_list_keyset_pagination`,
 enables `only_positive_pagination_values` and verifies all three for the project.
 The comparison covers only this configuration.
 
-One attempt covers ten routes and three roles. The F02 ledger records **104
+One REST attempt covers ten routes and three roles. Its F02 ledger records **104
 observations** on leg A (52 per side) and **520 blocked entries** across the
 five other legs. F01 remains blocked. Even 30 matches give no Round A credit
 and leave `behavioral_passes` at zero.
 
-After container cleanup, `rest_pair.py` verifies the private bundle. Exit 0 means
-all 30 cases matched. Exit 1 means at least one difference. Exit 2 means the
-comparison was incomplete or invalid. CI retains a filtered JSON summary
-with counts, hashes and first differences when available. On a capture failure,
-CI logs the stage and any recognized error code. Credentials stay in the
-disposable containers. The exit trap deletes the private directory under
-`$RUNNER_TEMP` that holds raw responses and evidence. CI uploads no artifacts.
+The [three translated Users API checks](rspec.md#three-translated-users-api-checks)
+share the two instances and use a separate run ID and F02 receipt. After
+container cleanup, `rest_pair.py` verifies both bundles and prints two JSON
+lines. The first contains the REST summary and the second contains `users`.
+Exit 0 requires all 30 REST cases and all three Users cases to match.
+Exit 1 indicates at least one difference in a complete, valid comparison.
+Exit 2 indicates incomplete evidence, a lab failure or an invalid reference.
+
+CI logs filtered counts, hashes and first differences when available.
+If capture fails, the log identifies the stage and any recognized error code.
+Credentials stay in the disposable containers. The exit trap removes the
+private directory holding raw responses and evidence under `$RUNNER_TEMP`.
+CI uploads no artifacts.
 
 ## Run the read-only slice
 

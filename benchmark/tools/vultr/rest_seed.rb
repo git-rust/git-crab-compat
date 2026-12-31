@@ -88,6 +88,12 @@ module RestSeed
     value
   end
 
+  def user_names(owner, absent)
+    raise 'invalid fixture owner' unless owner.is_a?(String) && owner.match?(/\Aiid[0-9a-f]{12}owner\z/)
+    raise 'invalid absent name' unless absent.is_a?(String) && absent.match?(/\A[0-9a-f]{20}\z/)
+    { 'owner' => owner, 'absent' => absent }
+  end
+
   def create(side, &progress)
     yield 'seed-accounts' if block_given?
     accounts = ProjectAccounts.create(side)
@@ -97,6 +103,8 @@ module RestSeed
     actors = tokens.transform_values { |token| request(side, token, '/user') }
     ids = actors.transform_values { |actor| id(actor) }
     raise 'duplicate actor' unless ids.values.uniq.size == 3
+    names = user_names(actors.fetch('owner').fetch('username'), SecureRandom.hex(10))
+    raise 'existing fixture name' if actors.values.any? { |actor| actor['username'] == names['absent'] }
     owner = tokens.fetch('owner')
     yield 'seed-empty' if block_given?
     %w[/groups /projects].each { |path| raise 'nonempty fixture' unless request(side, owner, path) == [] }
@@ -120,10 +128,10 @@ module RestSeed
       configure_ce(pid)
     end
     yield 'seed-git' if block_given?
-    push(side, actors.fetch('owner').fetch('username'), owner, &progress)
+    push(side, names.fetch('owner'), owner, &progress)
     yield 'seed-ci' if block_given?
     status, updated = ProjectAccounts.request(side, owner, 'PUT', "/projects/#{pid}", 'builds_access_level' => 'enabled')
     raise 'CI enable failed' unless status == 200 && id(updated) == pid && updated['builds_access_level'] == 'enabled'
-    { 'tokens' => tokens, 'ids' => ids, 'project' => pid, 'commit' => COMMIT }
+    { 'tokens' => tokens, 'ids' => ids, 'names' => names, 'project' => pid, 'commit' => COMMIT }
   end
 end

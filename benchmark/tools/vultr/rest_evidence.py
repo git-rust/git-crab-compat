@@ -41,7 +41,9 @@ def binary_hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def provenance(lab, initial, seeds, run_id, started_ns):
+def provenance(lab, initial, seeds, run_id, started_ns, *, profile=None):
+    if profile is None:
+        profile = plan.profile()
     preflight.fields(initial, preflight.SIDES)
     preflight.fields(seeds, preflight.SIDES)
     for side in preflight.SIDES:
@@ -64,7 +66,9 @@ def provenance(lab, initial, seeds, run_id, started_ns):
     binary = binary_hash(lab / "forge-server")
     preflight.require(os.environ["APPROVED_BINARY_SHA256"] == binary == binary_hash(inputs / "forge-server"))
     preflight.require(runtime.IMAGE.endswith("@sha256:" + ledger.IMAGE_SHA256))
-    scope = ledger.decode(ledger.read_file(reviewed, "scope.lock.json"))
+    raw = ledger.read_file(reviewed, "scope.lock.json")
+    scope = ledger.decode(raw)
+    preflight.require(raw == inventory.dumps(scope))
     server = inventory.checkout_revision((ledger.ROOT / "server").resolve())
     driver = inventory.checkout_revision(ledger.ROOT.parent)
     preflight.require(scope["driver_sha"] == driver and scope["inputs"]["e8-plan.tsv"] == inventory.PLAN)
@@ -73,10 +77,10 @@ def provenance(lab, initial, seeds, run_id, started_ns):
                   inputs={name: binary_hash(inputs / name) for name in SCRIPTS})
     run = dict(version=1, run_id=run_id, runtime="docker", clock="monotonic_ns", fixture_seed=commit,
                source_dirty=False, ce_sha=ledger.CE, gitcrab_sha=server, driver_sha=driver,
-               plan_sha256=scope["plan_sha256"], scope_sha256=digest(scope), profile_sha256=digest(plan.profile()),
+               plan_sha256=scope["plan_sha256"], scope_sha256=digest(scope), profile_sha256=digest(profile),
                binary_sha256=binary, image_sha256=ledger.IMAGE_SHA256, machine_sha256=digest(machine),
                config_sha256=digest(config), fixture_sha256=digest(seeds))
-    ledger.validate_run(run, scope, plan.profile())
+    ledger.validate_run(run, scope, profile)
     return dict(machine=machine, config=config, seeds=seeds, run=run, started_ns=started_ns)
 
 
@@ -182,20 +186,26 @@ def diagnostic(case, pairs, workload, commit):
     return result
 
 
-def verify(lab, expected):
-    out = lab / "evidence"
+def open_bundle(lab, out, expected, workload):
     preflight.require(not out.is_symlink() and ledger.read_file(out, "receipt.json") == ledger.encode(expected._asdict()))
     raw = ledger.read_file(out, "metadata.json")
     preflight.require(ledger.digest(raw) == expected.metadata_sha256)
     saved = ledger.decode(raw)
-    current = provenance(lab, saved["machine"]["initial"], saved["seeds"], saved["run"]["run_id"], saved["started_ns"])
+    current = provenance(lab, saved["machine"]["initial"], saved["seeds"], saved["run"]["run_id"],
+                         saved["started_ns"], profile=workload)
     preflight.require(ledger.encode(current) == raw)
     bundle = out / "bundle"
     run, scope, profile, rows = ledger.verify(bundle, expected.receipt)
     preflight.require(digest(run) == expected.run_sha256 == digest(current["run"]))
-    preflight.require(ledger.check_inventory(lab / "reviewed", profile) == scope and profile == plan.profile())
+    preflight.require(ledger.check_inventory(lab / "reviewed", profile) == scope and profile == workload)
+    return run, scope, profile, rows
+
+
+def verify(lab, expected):
+    out = lab / "evidence"
+    run, scope, profile, rows = open_bundle(lab, out, expected, plan.profile())
     pairs = paired_rows(rows)
-    result = branches.evaluate(bundle, expected.receipt, scope, ORIGINS, run["fixture_seed"])
+    result = branches.evaluate(out / "bundle", expected.receipt, scope, ORIGINS, run["fixture_seed"])
     cases = result["cases"]
     preflight.require(len(cases) == 30 and {c["case_id"] for c in cases} == plan.CASES.keys())
     statuses = Counter(c["status"] for c in cases)
