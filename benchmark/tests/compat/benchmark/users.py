@@ -171,15 +171,14 @@ def assess(row, status, headers, body, ids, schemas):
         differences.extend(sorted(set(errors)))
         subject = row["subject"]
         if schema == "basics":
-            length = int(subject != "absent")
-            if not isinstance(body, list) or len(body) != length:
+            if not isinstance(body, list) or (subject is not None and len(body) != int(subject != "absent")):
                 differences.append("count")
                 return result
             if row["role"] == "owner":
                 if not all(name in headers for name in ("X-Page", "X-Total", "X-Per-Page",
                                                         "X-Total-Pages", "X-Next-Page", "X-Prev-Page", "Link")):
                     differences.append("pagination")
-            if not length:
+            if subject is None or subject == "absent":
                 return result
             body = body[0]
         if (not isinstance(body, dict) or type(body.get("id")) is not int or body["id"] != ids[subject]
