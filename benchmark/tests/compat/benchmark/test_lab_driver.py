@@ -537,15 +537,37 @@ class Fixture(Laboratory):
         self.assertEqual(driver.journal_status(self.root), ("unverified", False))
 
     def test_interrupt_during_docker_run_rechecks_and_stops_before_readiness(self):
-        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(self.root / "journal.jsonl"))
+        self.out.mkdir()
+        journal = self.out / "journal.jsonl"
+        os.environ.update(DOCKER_HOST=driver.LOCAL, SWAP_LAB_JOURNAL=str(journal))
         previous = signal.getsignal(signal.SIGTERM)
         self.interrupt = True
         with self.assertRaises(KeyboardInterrupt), self.lab.clean():
             self.fail("unexpected readiness")
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
-        self.assertEqual(driver.journal_status(self.root), ("stopped_before_ready", True))
+        self.assertEqual(driver.journal_status(self.out), ("stopped_before_ready", True))
         self.assertEqual([call.args[0] for call in self.docker.call_args_list],
                          ["run", "inspect", "inspect", "stop"])
+
+        other = self.root / "other"
+        other.mkdir()
+        (other / "journal.jsonl.cid").write_text(CID)
+        foreign = other / "journal.jsonl"
+        foreign.write_bytes(journal.read_bytes())
+        read_cid = lab.read_cid
+
+        def replace_journal(path):
+            foreign.replace(journal)
+            return read_cid(path)
+
+        with self.subTest(replaced=True), patch.object(lab, "read_cid", side_effect=replace_journal):
+            self.assertEqual(driver.journal_status(self.out), ("unverified", False))
+        foreign.hardlink_to(journal)
+        for directory in (self.out, other):
+            with self.subTest(directory=directory.name):
+                self.assertEqual(driver.journal_status(directory), ("unverified", False))
+        stops = [call.args[-1] for call in self.docker.call_args_list if call.args[0] == "stop"]
+        self.assertEqual(stops, [CID])
 
     def test_changed_creator_file_prevents_stop_before_any_teardown(self):
         journal = self.root / "journal.jsonl"
