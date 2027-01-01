@@ -118,6 +118,36 @@ class SchemaTests(unittest.TestCase):
         mapping = schema.map_fields(rows, rows)
         self.assertTrue(all(item["state"] == "unverified" for item in mapping))
         self.assertTrue(any(item["rust_type"] == item["ce_type"] == "integer" for item in mapping))
+        fields = {(item["ce"], item["rust"]) for item in mapping}
+        self.assertLessEqual({("projects.id", "projects.api_id"), ("users.id", "accounts.api_id"),
+                              ("issues.project_id", "issues.project_id"), ("issues.iid", "issues.iid"),
+                              ("issues.author_id", "issues.author")}, fields)
+
+        # Both projects use IID 1. Preserve public IDs while changing physical project keys and row order.
+        left, right = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+        ce = dict(projects=[dict(id=11), dict(id=22)],
+                  users=[dict(id=1, username="owner"), dict(id=2, username="reporter")],
+                  issues=[dict(project_id=11, iid=1, author_id=1), dict(project_id=22, iid=1, author_id=2)])
+        rust = dict(projects=[dict(id=right, api_id=22), dict(id=left, api_id=11)],
+                    accounts=[dict(api_id=2, username="reporter"), dict(api_id=1, username="owner")],
+                    issues=[dict(project_id=right, iid=1, author="reporter"),
+                            dict(project_id=left, iid=1, author="owner")])
+        schema.check_issue_attribution(ce, rust)
+        first, second = rust["issues"]
+        for changed in (
+            dict(rust, issues=[dict(first, author="owner"), second]),
+            dict(rust, issues=[dict(first, author="owner"), dict(second, author="reporter")]),
+            dict(rust, accounts=[dict(api_id=1, username="reporter"), dict(api_id=2, username="owner")]),
+        ):
+            with self.subTest(changed=changed), self.assertRaisesRegex(CheckpointError, "issue author"):
+                schema.check_issue_attribution(ce, changed)
+        with self.assertRaisesRegex(CheckpointError, "duplicate issue"):
+            schema.check_issue_attribution(ce, dict(rust, issues=[first, first]))
+        with self.assertRaisesRegex(CheckpointError, "unresolved issue relationship"):
+            schema.check_issue_attribution(ce, dict(rust, issues=[dict(first, author="missing"), second]))
+        with self.assertRaisesRegex(CheckpointError, "invalid issue mapping ID"):
+            bad = [dict(ce["issues"][0], author_id=True), ce["issues"][1]]
+            schema.check_issue_attribution(dict(ce, issues=bad), rust)
 
 
 if __name__ == "__main__":
