@@ -155,8 +155,19 @@ def plan_steps(profile):
                 yield key, leg, step["id"]
 
 
+def validate_driver_leg(case, leg):
+    if case["driver"] == "e8_converted":
+        require(leg in ("converted_forward", "converted_reverse"), "conversion is a separate leg")
+    elif case["driver"] == "e8_direct":
+        require(leg in ("B", "C") and all(step["kind"] == "transfer" for step in case["steps"]),
+                "migration diagnostics cannot stand in for replay")
+
+
 def validate_events(run, profile, events):
     expected = set(plan_steps(profile))
+    for case in profile:
+        for leg in case["legs"]:
+            validate_driver_leg(case, leg)
     require(isinstance(events, list), "invalid observations")
     attempts = {}
     records = set()

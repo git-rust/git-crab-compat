@@ -36,12 +36,7 @@ def collect(run, profile, shards):
             case = cases.get(event["case_id"])
             ledger.require(case and case["driver"] == driver and event["leg"] in case["legs"],
                            "wrong client for case")
-            if driver == "e8_converted":
-                ledger.require(event["leg"] in ("converted_forward", "converted_reverse"),
-                               "conversion is a separate leg")
-            if driver == "e8_direct":
-                ledger.require(event["leg"] in ("B", "C") and all(s["kind"] == "transfer" for s in case["steps"]),
-                               "migration diagnostics cannot stand in for replay")
+            ledger.validate_driver_leg(case, event["leg"])
             yield event, record["observation"]
 
 
