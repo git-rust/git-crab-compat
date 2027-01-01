@@ -1,0 +1,98 @@
+name: Direct database swap on GitLab CE and GitCrab
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/db-swap-pair.yml
+      - benchmark/tests/compat/db_swap/compare.py
+      - benchmark/tests/compat/db_swap/test_compare.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-swap-pair-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  db-swap:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SERVER_SHA: 774cc11a02270c61a1a104146865a4a895347936
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: companion
+          persist-credentials: false
+      - name: Check out the pinned server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: git-rust/git-crab
+          ref: ${{ env.SERVER_SHA }}
+          path: server
+          persist-credentials: false
+      - name: Seed both servers and replay on independent copies of each database
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(uname -sm) == 'Linux x86_64' && $EUID -ne 0 && -S /var/run/docker.sock ]]
+          pg_bin=$(pg_config --bindir)
+          for tool in postgres initdb pg_ctl psql pg_dump pg_isready; do
+            test -x "$pg_bin/$tool"
+          done
+          check_checkout() {
+            local head changes
+            head=$(git --no-lazy-fetch -C "$1" rev-parse HEAD)
+            changes=$(git --no-lazy-fetch -C "$1" status --porcelain)
+            [[ $head == "$2" && -z $changes ]]
+          }
+          check_checkout companion "$GITHUB_SHA"
+          check_checkout server "$SERVER_SHA"
+
+          lab=$(mktemp -d "$RUNNER_TEMP/swap.XXXXXXXX")
+          trap 'rm -rf -- "$lab"' EXIT
+          (cd server && CARGO_TARGET_DIR="$lab/target" cargo build --locked --bin forge-server --quiet)
+          mv "$lab/target/debug/forge-server" "$lab/forge-server"
+          rm -rf -- "$lab/target"
+          digest=$(sha256sum "$lab/forge-server" | cut -d' ' -f1)
+
+          cd companion/benchmark
+          python3 -B run prepare "$GITHUB_WORKSPACE/server" >"$lab/prepare.log"
+          rc=0
+          env -i HOME="$lab" TMPDIR="$lab" PATH="$pg_bin:$PATH" LC_ALL=C TZ=UTC \
+            DOCKER_HOST=unix:///var/run/docker.sock FORGE_SOURCE="$GITHUB_WORKSPACE/server" FORGE_BIN="$lab/forge-server" \
+            python3 -B tests/compat/db_swap/bench.py --samples 100 --out "$lab/out" >"$lab/bench.log" 2>&1 || rc=$?
+
+          cd tests/compat/db_swap
+          if ! python3 -B - "$lab/out/diff.json" "$digest" "$rc" 2>"$lab/summary.log" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          import compare
+          import lab
+
+          report = json.loads(Path(sys.argv[1]).read_bytes())
+          if (report["gitcrab"] != os.environ["SERVER_SHA"] or report["binary_sha256"] != sys.argv[2]
+                  or report["source_dirty"] is not False or report["ce"] != lab.PIN or report["image"] != lab.IMAGE):
+              raise SystemExit(2)
+          summary = compare.ci_summary(report)
+          if summary["passed"] is not (int(sys.argv[3]) == 0):
+              raise SystemExit(2)
+          summary.update(driver_sha=os.environ["GITHUB_SHA"], server_sha=os.environ["SERVER_SHA"],
+                         ce_sha=lab.PIN, binary_sha256=sys.argv[2])
+          print(json.dumps(summary, allow_nan=False, sort_keys=True))
+          PY
+          then
+            echo "Missing or inconsistent DB swap evidence" >&2
+            if (( rc == 0 )); then exit 2; fi
+          fi
+          exit "$rc"

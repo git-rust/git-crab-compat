@@ -1,10 +1,11 @@
 """Offline regression tests for DB swap reporting."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from compare import normalize, report
+from compare import ci_summary, normalize, report
 
 
 def copy_witness(label):
@@ -48,6 +49,48 @@ class Comparison(unittest.TestCase):
         self.assertEqual(result, json.loads((self.out / "diff.json").read_text()))
         self.markdown = (self.out / "compat_report.md").read_text()
         return result
+
+    def test_ci_summary_keeps_only_counts_and_numeric_samples(self):
+        run = dict(startup="started", counts=dict(passed=3, failed=0, skipped=0),
+                   metrics=dict(samples=1, p95_ms=8.6), errors=0)
+        counts = dict(passed=3, failed=0, skipped=0, missing=0, blocked=0)
+        self.assertEqual(ci_summary(self.evaluate()), {
+            "passed": True,
+            "runs": {key: run for key in ("ce", "rust", "B", "C")},
+            "pairs": {"seed": dict(counts=counts, failed_cases=[]), "replay": dict(counts=counts)},
+        })
+
+    def test_ci_summary_excludes_details_and_unlisted_case_names_on_failure(self):
+        marker = "synthetic-private-marker"
+        self.runs["B"] = dict(started=False, errors=[marker])
+        self.runs["rust"]["cases"]["projects.create"]["body"]["name"] = marker
+        self.runs["ce"]["cases"][marker] = dict(kind="check", ok=False, reason=marker)
+        self.runs["rust"]["cases"][marker] = dict(kind="check", ok=True)
+        result = self.evaluate()
+        result["details"] = marker
+        result["runs"]["ce"]["metrics"][marker] = 123
+        result["pairs"]["seed"]["counts"][marker] = 456
+        summary = ci_summary(result)
+        self.assertFalse(summary["passed"])
+        self.assertNotIn(marker, json.dumps(summary))
+        self.assertEqual(summary["runs"]["B"], dict(
+            startup="startup failed", errors=1, counts=dict(passed=0, failed=0, skipped=0), metrics={}))
+        self.assertEqual(summary["pairs"]["seed"]["failed_cases"], ["projects.create"])
+        self.assertEqual(summary["pairs"]["seed"]["counts"]["failed"], 2)
+        self.assertEqual(summary["pairs"]["replay"]["counts"]["blocked"], 3)
+
+    def test_ci_summary_rejects_invalid_public_values(self):
+        control = self.evaluate()
+        for field, value in (("startup", "synthetic-marker"), ("samples", True),
+                             ("p95_ms", float("nan")), ("rps", "synthetic-marker")):
+            with self.subTest(field=field):
+                result = deepcopy(control)
+                ce = result["runs"]["ce"]
+                target = ce if field == "startup" else ce["metrics"]
+                target[field] = value
+                with self.assertRaises(ValueError) as error:
+                    ci_summary(result)
+                self.assertNotIn("synthetic-marker", str(error.exception))
 
     def test_normalization_keeps_stable_data_and_structure(self):
         def body(port, number, commit):

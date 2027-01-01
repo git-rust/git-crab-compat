@@ -476,3 +476,46 @@ def report(data, outdir):
     (outdir / "diff.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (outdir / "compat_report.md").write_text("\n".join(_markdown(result)) + "\n", encoding="utf-8")
     return result
+
+
+def ci_summary(report):
+    """Project the private comparison onto the fixed public CI fields."""
+    counts = ("passed", "failed", "skipped")
+    measures = ("rps", "p50_ms", "p95_ms", "p99_ms", "mean_mib", "peak_mib")
+
+    def field(row, key, kind=dict):
+        if type(row) is not dict or type(row.get(key)) is not kind:
+            raise ValueError("invalid comparison field")
+        return row[key]
+
+    def numbers(row, names):
+        result = {}
+        for key in names:
+            value = row.get(key)
+            allowed = (int, float) if key in measures else (int,)
+            if type(value) not in allowed or not 0 <= value < 2**63:
+                raise ValueError("invalid comparison number")
+            result[key] = value
+        return result
+
+    runs = {}
+    for label in TARGETS:
+        run = field(field(report, "runs"), label)
+        startup = field(run, "startup", str)
+        if startup not in ("started", "startup failed", "blocked"):
+            raise ValueError("invalid comparison startup")
+        metrics = field(run, "metrics")
+        keys = (key for key in ("samples", "failures", *measures) if key in metrics)
+        runs[label] = dict(startup=startup, counts=numbers(field(run, "counts"), counts),
+                           metrics=numbers(metrics, keys), errors=len(field(run, "errors", list)))
+    pairs = {}
+    for phase in PAIRS:
+        pair = field(field(report, "pairs"), phase)
+        pairs[phase] = dict(counts=numbers(field(pair, "counts"), (*counts, "missing", "blocked")))
+        if phase == "seed":
+            cases = field(pair, "cases")
+            known = json.loads(Path(__file__).with_name("cases.json").read_text())["seed"]
+            pairs[phase]["failed_cases"] = [
+                name for name in known if name in cases and field(cases[name], "result", str) == "failed"
+            ]
+    return dict(passed=field(report, "passed", bool), runs=runs, pairs=pairs)
