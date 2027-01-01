@@ -4,7 +4,8 @@ capture_forward_identity() {
     local users projects
     users=$(jq -ce '[.[]|{id,username}]|select(length==4)' "$E7_CE_CREDS") || return 1
     projects=$(jq -ce '.projects' "$manifest") || return 1
-    ce -v users="$users" -v projects="$projects" -v g="$(<"$source/group")" -v label="$E7_LABEL" -v current="$1" <<'SQL'
+    ce -v users="$users" -v projects="$projects" -v g="$(<"$source/group")" -v label="$E7_LABEL" \
+        -v current="$1" -v branches="${2:-false}" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
 WITH people AS (
@@ -46,6 +47,10 @@ WITH people AS (
 SELECT jsonb_build_object('users',(SELECT jsonb_agg(u ORDER BY id) FROM people u),
     'projects',(SELECT jsonb_agg(p ORDER BY id) FROM repos p),
     'members',(SELECT jsonb_agg(m ORDER BY id) FROM grants m),'group',n.id,'path',n.path)
+\if :branches
+    || jsonb_build_object('group_default_branch_unset', NOT EXISTS (
+        SELECT FROM namespace_settings WHERE namespace_id=n.id AND default_branch_name IS NOT NULL))
+\endif
 FROM namespaces n WHERE n.type='Group' AND n.parent_id IS NULL AND n.state=2 AND n.id=(:'g'::jsonb->>'id')::bigint
   AND n.path=:'g'::jsonb->>'full_path' AND n.path=:'label'||'-team-deletion_scheduled-'||n.id
   AND n.shared_runners_enabled AND NOT n.allow_descendants_override_disabled_shared_runners
@@ -67,7 +72,7 @@ SQL
 check_forward_receipts() {
     local schema
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $schema == 387 || $schema == 395 || $schema == 399 ]] || return 0
+    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 ]] || return 0
     [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
        $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
         echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
@@ -76,25 +81,36 @@ check_forward_receipts() {
 }
 
 forward_identity() {
-    local schema snapshot current fresh=false file=${work:?}/identity.json
+    local schema snapshot current branches=false fresh=false file=${work:?}/identity.json
     [[ $# == 1 && ( $1 == import || $1 == verify ) ]] || return 2
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
     case $schema in
         28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) [[ ! -e $file ]]; return ;;
         387) current=false ;;
         395|399) current=true ;;
+        400) current=true; branches=true ;;
         *) echo 'Unsupported target schema for CE identity recovery.' >&2; return 1 ;;
     esac
-    if [[ ! -e $file ]]; then
+    if [[ -e $file ]]; then
+        [[ -s $file ]] || return 1
+        snapshot=$(<"$file")
+    else
         [[ $1 == import && ! -e $work/SHA256SUMS ]] || return 1
-        snapshot=$(capture_forward_identity "$current") || return 1
+        snapshot=$(capture_forward_identity "$current" "$branches") || return 1
         [[ -n $snapshot ]] || { echo 'Missing CE identity or unsupported source policy.' >&2; return 1; }
-        # The driver seals this private file in SHA256SUMS before restart.
-        (set -o noclobber; printf '%s\n' "$snapshot" > "$file") || return 1
         fresh=true
     fi
-    [[ -s $file ]] || return 1
-    target_db -v snap="$(<"$file")" -v label="$E7_LABEL" -v fresh="$fresh" -v current="$current" <<'SQL'
+    if [[ $branches == true ]]; then
+        jq -e '.group_default_branch_unset == true' <<<"$snapshot" >/dev/null || {
+            echo 'Missing proof of an unset CE group default branch.' >&2
+            return 1
+        }
+    fi
+    if [[ $fresh == true ]]; then
+        # The driver seals this private file in SHA256SUMS before restart.
+        (set -o noclobber; printf '%s\n' "$snapshot" > "$file") || return 1
+    fi
+    target_db -v snap="$snapshot" -v label="$E7_LABEL" -v fresh="$fresh" -v current="$current" -v branches="$branches" <<'SQL'
 \if :fresh
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 \else
@@ -105,6 +121,12 @@ SET LOCAL e8.snapshot = :'snap';
 SET LOCAL e8.label = :'label';
 SET LOCAL e8.fresh = :'fresh';
 SET LOCAL e8.current = :'current';
+\if :branches
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM namespaces WHERE default_branch_name IS NOT NULL)
+    THEN RAISE EXCEPTION 'Unsupported target group default branch'; END IF;
+END $$;
+\endif
 DO $$
 DECLARE
     snapshot jsonb := current_setting('e8.snapshot')::jsonb;
