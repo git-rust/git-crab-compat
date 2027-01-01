@@ -85,13 +85,28 @@ class Review(unittest.TestCase):
         self.assertEqual(self.request.call_count, 1)
 
     def test_never_replace_old_patch_with_new(self):
+        first = "+Review the changes.\n"
+        second = "+Read back the new branch.\n"
         row = dict(old_path=reviews.GUIDE, new_path=reviews.GUIDE, new_file=False, deleted_file=False,
-                   renamed_file=False, diff="+Review the changes.\n")
+                   renamed_file=False, diff=first)
         self.assertEqual(reviews.diff_errors([row], False), [])
         self.assertEqual(reviews.diff_errors([row], True), ["patch"])
-        row["diff"] += "+Read back the new branch.\n"
+        row["diff"] += second
         self.assertEqual(reviews.diff_errors([row], True), [])
         self.assertEqual(reviews.diff_errors([row], False), ["patch"])
+
+        row["diff"] = (f"--- a/{reviews.GUIDE}\n+++ b/{reviews.GUIDE}\n"
+                       f"@@ -1 +1,3 @@\n Getting started\n{first}{second}")
+        self.assertEqual(reviews.diff_errors([row], True), [])
+        for advanced, additions in (
+            (False, first * 2),
+            (True, second + first),
+            (True, first * 2 + second),
+            (True, first + second * 2),
+        ):
+            with self.subTest(advanced=advanced, additions=additions):
+                row["diff"] = additions
+                self.assertEqual(reviews.diff_errors([row], advanced), ["patch"])
 
     def test_reused_version_id_fails_before_detail(self):
         self.mr.heads.insert(0, NEXT)
