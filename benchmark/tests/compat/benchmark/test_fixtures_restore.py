@@ -1,6 +1,7 @@
 """Offline controls for F04 shard restore and isolation observations."""
 from copy import copy, deepcopy
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -96,6 +97,13 @@ class Restore(unittest.TestCase):
         after = deepcopy(before)
         after["0.candidate"]["system"] = "e"*64
         self.assertEqual(restore.compare(before, after, 35, "small"), [])
+        # Swapping two controls keeps every system distinct and the new target intact.
+        controls = ("0.reference", "1.candidate", "1.reference")
+        for left, right in combinations(controls, 2):
+            swapped = deepcopy(after)
+            swapped[left]["system"], swapped[right]["system"] = after[right]["system"], after[left]["system"]
+            with self.subTest(left=left, right=right), self.assertRaisesRegex(ValueError, "unexpected shard change"):
+                restore.compare(before, swapped, 35, "small")
 
     def test_unchanged_admin_gaps_are_not_passes(self):
         before = self.samples()
@@ -185,6 +193,9 @@ class Restore(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "serving"):
                 restore.check_origin(origin, self.root, {}, "first")
             pg.return_value = b"0"
+            storage.return_value = dict(volume, database=lease.repositories, repositories=lease.database)
+            with self.assertRaisesRegex(ValueError, "changed source volume"):
+                restore.check_origin(origin, self.root, {}, "first")
             for key in volume:
                 storage.return_value = dict(volume, **{key: "switched"})
                 with self.assertRaisesRegex(ValueError, "volume"):
