@@ -39,6 +39,23 @@ class DirectBoot(unittest.TestCase):
             self.assertEqual(self.verdict(), ("refusal_with_changes",
                                               "inconclusive" if index == 0 else "reproduced", 1))
 
+        # A stale summary flag must not hide the SQLx change on either copy.
+        for attempt in self.attempts:
+            attempt["catalog_changed"] = False
+            attempt["failure"] = direct_b.failure(
+                b"Error: incompatible schema: projects.id is bigint, GitCrab requires UUID")
+        with self.subTest(ledgers="both empty"):
+            self.assertEqual(self.verdict(), ("refusal_with_changes", "reproduced", 1))
+        self.attempts[1]["after"]["sqlx"].update(rows=1, success=1)
+        with self.subTest(ledgers="one populated"):
+            self.assertEqual(self.verdict(), ("refusal_with_changes", "inconclusive", 1))
+        self.attempts[0]["after"] = deepcopy(self.attempts[0]["before"])
+        with self.subTest(ledgers="only second changed"):
+            self.assertEqual(self.verdict(), ("refusal_with_changes", "inconclusive", 1))
+        self.attempts[1]["failure"] = direct_b.failure(
+            b'column "title" of relation "issues" does not exist SQLSTATE 42703')
+        self.assertEqual(self.verdict(), ("inconsistent_failure", "inconclusive", 2))
+
     def test_source_and_control_proofs_are_required(self):
         self.assertEqual(self.verdict(False)[2], 2)
         self.control["after"]["sqlx"]["success"] = 0
