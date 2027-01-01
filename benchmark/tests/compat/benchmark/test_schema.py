@@ -119,9 +119,9 @@ class SchemaTests(unittest.TestCase):
         self.assertTrue(all(item["state"] == "unverified" for item in mapping))
         self.assertTrue(any(item["rust_type"] == item["ce_type"] == "integer" for item in mapping))
         fields = {(item["ce"], item["rust"]) for item in mapping}
-        self.assertTrue({("projects.id", "projects.api_id"), ("users.id", "accounts.api_id"),
-                         ("issues.project_id", "issues.project_id"), ("issues.iid", "issues.iid"),
-                         ("issues.author_id", "issues.author")} <= fields)
+        self.assertLessEqual({("projects.id", "projects.api_id"), ("users.id", "accounts.api_id"),
+                              ("issues.project_id", "issues.project_id"), ("issues.iid", "issues.iid"),
+                              ("issues.author_id", "issues.author")}, fields)
 
         # Both projects use IID 1. Preserve public IDs while changing physical project keys and row order.
         left, right = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
