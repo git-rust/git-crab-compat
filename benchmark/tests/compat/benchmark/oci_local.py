@@ -253,10 +253,14 @@ def tags(registry, headers, expected):
     snapshot.require(listing["name"] == REPO and sorted(listing["tags"]) == names, "tag list mismatch")
     _, fields, raw = exchange(registry, target+"?n=1", headers=headers)
     first = ledger.decode(raw)
-    if first["name"] == REPO and sorted(first["tags"]) == names and len(names) > 1 and not fields.get("Link"):
+    links = [value for key, value in fields.items() if key.lower() == "link"]
+    if first["name"] == REPO and sorted(first["tags"]) == names and len(names) > 1 and not links:
         return "distribution_ignored_limit"
-    snapshot.require(first["name"] == REPO and first["tags"] == names[:1]
-                     and 'rel="next"' in fields.get("Link", ""), "unexpected first page")
+    snapshot.require(first["name"] == REPO and names and first["tags"] == names[:1]
+                     and len(links) == 1, "unexpected first page")
+    link = re.fullmatch(r'<([^>?]+)\?([^>]+)>;\s*rel="next"', links[0])
+    snapshot.require(link and link[1] == target and sorted(link[2].split("&")) == ["last="+names[0], "n=1"],
+                     "unexpected next tag link")
     _, _, raw = exchange(registry, target+"?n=1&last="+names[0], headers=headers)
     second = ledger.decode(raw)
     snapshot.require(second["name"] == REPO and second["tags"] == names[1:2], "unexpected second page")

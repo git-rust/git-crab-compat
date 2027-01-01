@@ -82,12 +82,32 @@ class Metadata(unittest.TestCase):
         with patch.object(oci, "exchange", return_value=self.page(tags)):
             self.assertEqual(oci.tags(None, {}, tags), "distribution_ignored_limit")
 
+        path = oci.IMAGE+"/tags/list"
+        for query in ("n=1&last=latest", "last=latest&n=1"):
+            first = self.page(tags[:1], {"Link": f'<{path}?{query}>; rel="next"'})
+            pages = [self.page(tags), first, self.page(tags[1:])]
+            with self.subTest(query=query), patch.object(oci, "exchange", side_effect=pages) as exchange:
+                self.assertEqual(oci.tags(None, {}, tags), "observed_two_pages")
+                exchange.assert_called_with(None, path+"?n=1&last=latest", headers={})
+
     def test_duplicate_or_repeated_page_rejected(self):
         tags = ["latest", "stable"]
-        first = self.page(tags[:1], {"Link": '<next>; rel="next"'})
+        path = oci.IMAGE+"/tags/list"
+        first = self.page(tags[:1], {"Link": f'<{path}?n=1&last=latest>; rel="next"'})
         for pages in ([self.page(["latest", "latest"])], [self.page(tags), first, first]):
             with patch.object(oci, "exchange", side_effect=pages), self.assertRaises(oci.snapshot.CheckpointError):
                 oci.tags(None, {}, tags)
+
+        for url in ("/v2/other/repo/tags/list?n=1&last=latest",
+                    f"https://example.invalid{path}?n=1&last=latest",
+                    path+"?n=1&last=stable", path+"?n=2&last=latest",
+                    path+"?n=1&last=latest&last=stable"):
+            first = self.page(tags[:1], {"Link": f'<{url}>; rel="next"'})
+            pages = [self.page(tags), first, self.page(tags[1:])]
+            with self.subTest(url=url), patch.object(oci, "exchange", side_effect=pages) as exchange:
+                with self.assertRaises(oci.snapshot.CheckpointError):
+                    oci.tags(None, {}, tags)
+                self.assertEqual(exchange.call_count, 2)
 
     def test_unrelated_error_is_not_a_deleted_manifest(self):
         missing = oci.ledger.encode({"errors": [{"code": "NAME_UNKNOWN"}]})
