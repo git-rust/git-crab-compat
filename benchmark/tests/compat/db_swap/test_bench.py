@@ -290,6 +290,49 @@ class Orchestration(unittest.TestCase):
                     self.fail("unexpected container")
             call.assert_not_called()
 
+    def test_standalone_lab_cancellation_finishes_owned_container_cleanup(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, bench.interrupt))
+        self.enterContext(patch.dict(os.environ, DOCKER_HOST="unix:///synthetic.sock", clear=True))
+        cid = "a"*64
+
+        def cancel():
+            signal.raise_signal(signal.SIGTERM)
+
+        def exercise(phase):
+            with patch.object(lab, "free_port", side_effect=[4201, 4202]):
+                instance = lab.Lab()
+            stopped = []
+
+            def verify():
+                self.assertEqual(instance.cid, cid)
+                if phase == "verify":
+                    cancel()
+                return dict(cid=cid, label=instance.label, http=instance.port, ssh=instance.ssh,
+                            image=lab.DIGEST, auto_remove=True)
+
+            def docker(operation, *args, **kwargs):
+                if operation == "stop":
+                    if phase == "stop":
+                        cancel()
+                    stopped.append(args[-1])
+                else:
+                    self.assertEqual(operation, "run")
+                return cid.encode()
+
+            with (patch.object(lab, "docker", side_effect=docker),
+                  patch.object(instance, "verify", side_effect=verify),
+                  patch.object(instance, "wait", side_effect=cancel) as wait,
+                  self.assertRaises(lab.Terminated)):
+                with instance.clean():
+                    self.fail("cancelled allocation yielded a container")
+            self.assertEqual(wait.call_count, int(phase == "stop"))
+            self.assertEqual(stopped, [cid])
+            self.assertIs(signal.getsignal(signal.SIGTERM), bench.interrupt)
+
+        for phase in ("verify", "stop"):
+            with self.subTest(phase=phase):
+                exercise(phase)
+
     def test_evidence_stays_outside_both_checkouts(self):
         benchmark = Path(__file__).resolve().parents[3]
         for checkout in (benchmark.parent, (benchmark / "server").resolve()):
@@ -443,6 +486,111 @@ class MergeRequestFollowup(unittest.TestCase):
         self.assertEqual(observed[0], dict(state="pending", changes_count="string", prepared_at="string",
                                            diff_refs="object", merge_status="unknown", detailed_merge_status="unknown"))
         self.assertNotIn(marker, json.dumps(observed))
+
+
+class ClosedMergeRequest(unittest.TestCase):
+    def setUp(self):
+        import mr_closed
+
+        self.observe = mr_closed.observe
+        self.fetch = self.enterContext(patch.object(client, "request"))
+        self.enterContext(patch("time.sleep"))
+        self.fixtures, self.opened = {}, {}
+        main, topic = "a"*40, "b"*40
+        for n, side in enumerate(("ce", "rust"), 1):
+            tokens = dict(owner=side, reader=side+"-reader", temporary="")
+            session = client.Client(f"http://127.0.0.1:{n}", tokens, 22, {})
+            ids = {"auth.owner": n, "projects.id": 70+n, "mr.id": 80+n, "mr.iid": n}
+            self.fixtures[side] = session, ids, main, topic
+            self.opened[side] = dict(
+                id=80+n, iid=n, project_id=70+n, author=dict(id=n, username="swapowner"),
+                state="opened", title="Review guide", source_branch="topic", target_branch="main",
+                sha=topic, diff_refs=dict(base_sha=main, start_sha=main, head_sha=topic),
+                changes_count="1", prepared_at="2026-01-01T10:00:00Z",
+                merge_status="can_be_merged", detailed_merge_status="mergeable")
+
+    def test_wait_for_both_before_close_and_preserve_distinct_statuses(self):
+        expected, calls = {}, {}
+        for side, opened in self.opened.items():
+            closed = dict(opened, state="closed", merge_status="cannot_be_merged", detailed_merge_status="not_open")
+            reader = dict(closed, merge_status="unchecked") if side == "ce" else dict(opened, state="closed")
+            replies = dict(before=opened, close=closed, owner=dict(closed, merge_status="checking"), reader=reader)
+            expected[side] = {}
+            session, ids, _, _ = self.fixtures[side]
+            path = f"/projects/{ids['projects.id']}/merge_requests/{ids['mr.iid']}"
+            pending = dict(opened, prepared_at=None, diff_refs=None, detailed_merge_status="preparing")
+            calls[session.base] = [(session.token, "GET", path, None, pending)]
+            for stage, reply in replies.items():
+                observation = compare.mr_observation(reply)
+                del observation["state"]
+                expected[side][stage] = observation
+                actor = session.reader_token if stage == "reader" else session.token
+                method, data = ("PUT", {"state_event": "close"}) if stage == "close" else ("GET", None)
+                calls[session.base].append((actor, method, path, data, reply))
+
+        def fetch(base, token, method, path, body=None, timeout=None):
+            if method == "PUT":
+                self.assertTrue(all(len(queue) <= 3 for queue in calls.values()))
+            actor, verb, route, payload, reply = calls[base].pop(0)
+            self.assertEqual((token, method, path, body, timeout), (actor, verb, route, payload, 5))
+            return 200, {}, reply
+
+        self.fetch.side_effect = fetch
+        self.assertEqual(self.observe(self.fixtures), expected)
+        self.assertFalse(any(calls.values()))
+
+    def test_unready_peer_or_invalid_fixture_never_closes(self):
+        pending = dict(self.opened["rust"], prepared_at=None, diff_refs=None, detailed_merge_status="preparing")
+        replies = self.opened | {"rust": pending}
+        self.fetch.side_effect = lambda base, token, *a, **kw: (200, {}, replies[token])
+        with self.assertRaises(ValueError):
+            self.observe(self.fixtures)
+        self.assertEqual(sum(c.args[1] == "rust" for c in self.fetch.call_args_list), 3)
+        replies["rust"] = self.opened["rust"]
+        session, ids, main, topic = self.fixtures["ce"]
+        invalid = [(ids, "c"*40, topic), (ids, main, "d"*40), (ids, main, main)]
+        invalid += [(ids | {key: value}, main, topic) for key in ids for value in (True, 0, "1")]
+        for fields, base, head in invalid:
+            refs = dict(base_sha=base, head_sha=head, start_sha=base)
+            replies["ce"] = dict(self.opened["ce"], sha=head, diff_refs=refs)
+            with self.subTest(ids=fields, base=base, head=head), self.assertRaises(ValueError):
+                self.observe(self.fixtures | {"ce": (session, fields, base, head)})
+        self.assertTrue(all(c.args[2] == "GET" for c in self.fetch.call_args_list))
+
+    def test_reject_wrong_identity_refs_status_or_lifecycle(self):
+        refs = self.opened["ce"]["diff_refs"]
+        invalid = [dict(id=99), dict(iid=True), dict(project_id=99), dict(author=dict(id=99)),
+                   dict(source_branch="other"), dict(target_branch="other"), dict(sha="c"*40)]
+        invalid += [dict(diff_refs=refs | {key: "c"*40}) for key in refs]
+
+        def reject(stage, status, change):
+            counts = dict(ce=0, rust=0)
+
+            def fetch(base, token, method, path, body=None, timeout=None):
+                side = token.removesuffix("-reader")
+                index = counts[side]
+                counts[side] += 1
+                if stage == 0:
+                    self.assertEqual(method, "GET")
+                    index = 0
+                reply = dict(self.opened[side], state="opened" if index == 0 else "closed")
+                if side == "ce" and index == stage:
+                    return status, {}, reply | change
+                return 200, {}, reply
+
+            self.fetch.side_effect = fetch
+            with self.subTest(stage=stage, status=status, change=change), self.assertRaises(ValueError):
+                self.observe(self.fixtures)
+
+        for change in invalid:
+            reject(0, 200, change)
+        reject(0, 200, dict(merge_status="cannot_be_merged", detailed_merge_status="conflict"))
+        reject(0, 503, {})
+        reject(0, 200, dict(state="closed"))
+        reject(1, 200, dict(state="opened"))
+        reject(2, 200, dict(id=99))
+        reject(3, 200, dict(state="opened"))
+        reject(3, 403, {})
 
 
 class SeedMeasurements(unittest.TestCase):

@@ -22,6 +22,19 @@ The optional `SWAP_CE_SOURCE` must point to a clean GitLab FOSS checkout at `1d6
 
 The exit code is 0 for passing scenarios and comparisons, 1 for failed or incomplete comparisons and 2 for invalid arguments or setup failures. Inspect startup evidence and errors for every run. Do not retry into a previous output directory.
 
+## Close a prepared merge request
+
+After saving the main evidence, reuse the prerequisites above from `benchmark/`. Give `--out` a new file outside both checkouts.
+
+```sh
+python3 -B tests/compat/db_swap/mr_closed.py --out "$(mktemp -d)/closed.json"
+```
+
+This diagnostic runs only the seed workload on a fresh pair with independent databases. It leaves the original workload unchanged and earns no replay, timing or compatibility credit.
+It checks matching `main` and `topic` commit SHAs across servers and verifies each project's MR identity and author.
+The owner makes up to three GETs per server. Both MRs must be prepared and report `can_be_merged` and `mergeable` before the owner closes either one.
+The owner and Reporter then read each closed MR. The file records only status labels and field types.
+
 ## Review coverage offline
 
 Run `python3 -B tests/compat/db_swap/scope.py "$OUT/results.json" > "$OUT/scope.json"` from the same

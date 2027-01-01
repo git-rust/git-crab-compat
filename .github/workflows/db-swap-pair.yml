@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/db-swap-pair.yml
       - benchmark/tests/compat/db_swap/compare.py
+      - benchmark/tests/compat/db_swap/mr_closed.py
       - benchmark/tests/compat/db_swap/test_compare.py
   workflow_dispatch:
 
@@ -66,9 +67,9 @@ jobs:
           cd companion/benchmark
           python3 -B run prepare "$GITHUB_WORKSPACE/server" >"$lab/prepare.log"
           rc=0
-          env -i HOME="$lab" TMPDIR="$lab" PATH="$pg_bin:$PATH" LC_ALL=C TZ=UTC \
-            DOCKER_HOST=unix:///var/run/docker.sock FORGE_SOURCE="$GITHUB_WORKSPACE/server" FORGE_BIN="$lab/forge-server" \
-            python3 -B tests/compat/db_swap/bench.py --samples 100 --out "$lab/out" >"$lab/bench.log" 2>&1 || rc=$?
+          clean_env=(env -i HOME="$lab" TMPDIR="$lab" PATH="$pg_bin:$PATH" LC_ALL=C TZ=UTC
+            DOCKER_HOST=unix:///var/run/docker.sock FORGE_SOURCE="$GITHUB_WORKSPACE/server" FORGE_BIN="$lab/forge-server")
+          "${clean_env[@]}" python3 -B tests/compat/db_swap/bench.py --samples 100 --out "$lab/out" >"$lab/bench.log" 2>&1 || rc=$?
 
           cd tests/compat/db_swap
           if ! python3 -B - "$lab/out/diff.json" "$digest" "$rc" 2>"$lab/summary.log" <<'PY'
@@ -94,5 +95,14 @@ jobs:
           then
             echo "Missing or inconsistent DB swap evidence" >&2
             if (( rc == 0 )); then exit 2; fi
+          elif (( rc == 0 || rc == 1 )); then
+            if "${clean_env[@]}" python3 -B mr_closed.py --out "$lab/closed.json" >"$lab/closed.log" 2>&1 &&
+              prepared=$(jq -cse --arg driver_sha "$GITHUB_SHA" --arg server_sha "$SERVER_SHA" --arg binary_sha256 "$digest" \
+                'select(length == 1) | .[0] | objects | $ARGS.named + {observations: .}' "$lab/closed.json" 2>>"$lab/closed.log"); then
+              printf 'Prepared MR observations %s\n' "$prepared"
+            else
+              echo "Prepared MR diagnostic failed" >&2
+              if (( rc == 0 )); then exit 2; fi
+            fi
           fi
           exit "$rc"
