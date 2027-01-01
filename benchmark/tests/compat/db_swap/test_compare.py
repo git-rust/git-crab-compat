@@ -169,15 +169,42 @@ class Comparison(unittest.TestCase):
             "groups.members": {"missing_rust": ["unknown"], "value": ["two_factor_enabled"]},
         })
 
+    def test_ci_summary_limits_field_names_to_group_and_project_details(self):
+        marker = "synthetic-private-marker"
+        groups = ("groups.create", "groups.read")
+        projects = ("projects.create", "projects.read", "projects.allowed", "projects.repeat")
+        ce, rust = self.runs["ce"]["cases"], self.runs["rust"]["cases"]
+        for case in groups:
+            ce[case] = dict(kind="rest", ok=True, status=200, headers={marker: marker},
+                            body={"description": marker, "request_access_enabled": True, "issues_enabled": False,
+                                  "merge_method": marker, marker: [{"description": marker}]})
+            rust[case] = dict(kind="rest", ok=True, status=201, headers={},
+                              body={"description": None, "request_access_enabled": False, marker: [{}]})
+        for case in projects:
+            ce[case] = dict(kind="rest", ok=True, status=200, headers={},
+                            body={"issues_enabled": True, "merge_method": marker})
+            rust[case] = dict(kind="rest", ok=True, status=200, headers={},
+                              body={"issues_enabled": False, "merge_method": "merge",
+                                    "subgroup_creation_level": marker, marker: [marker]})
+        summary = ci_summary(self.evaluate())
+        self.assertFalse(summary["passed"])
+        self.assertNotIn(marker, json.dumps(summary))
+        group = {"type": ["description"], "value": ["request_access_enabled", "status"],
+                 "missing_rust": ["headers", "unknown"]}
+        project = {"value": ["issues_enabled", "merge_method"], "missing_ce": ["unknown"]}
+        expected = dict.fromkeys(groups, group) | dict.fromkeys(projects, project)
+        self.assertEqual(summary["pairs"]["seed"]["fields"], expected)
+
     def test_ci_summary_distinguishes_failed_checks_without_response_differences(self):
         for label in ("ce", "rust", "B", "C"):
             cases = self.runs[label]["cases"]
             cases["projects.repeat"] = dict(cases["projects.create"], ok=label != "rust")
-            cases["issues.create"] = dict(cases["projects.repeat"])
+            for case in ("issues.create", "groups.create", "groups.read"):
+                cases[case] = dict(cases["projects.repeat"])
         self.runs["B"]["cases"]["projects.repeat"]["status"] = 200
         summary = ci_summary(self.evaluate())
         self.assertFalse(summary["passed"])
-        self.assertEqual(summary["pairs"]["seed"].get("no_deltas"), ["projects.repeat"])
+        self.assertEqual(summary["pairs"]["seed"].get("no_deltas"), ["groups.create", "groups.read", "projects.repeat"])
         self.assertNotIn("fields", summary["pairs"]["seed"])
         self.assertNotIn("no_deltas", summary["pairs"]["replay"])
         self.assertNotIn("fields", summary["pairs"]["replay"])

@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      SERVER_SHA: 2dfbf12231a1eb12673d73cfc795c51f4153eb42
+      SERVER_SHA: 74a4dd9805f6ca11791854b5f25b59221c1546ed
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_INCREMENTAL: 0
     steps:

@@ -563,11 +563,36 @@ _CI_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
     "_links", "permissions", "jobs_enabled", "shared_runners_enabled", "repository_object_format",
     "permissions.group_access.notification_level", "permissions.project_access.notification_level",
 )}
-_CI_DETAIL_CASES = {"projects.create", "projects.read", "projects.allowed", "projects.repeat", "groups.members"}
-_CI_PROJECT_FIELDS = {"/body/" + name: name for name in (
-    "auto_devops_enabled", "auto_devops_deploy_strategy", "auto_cancel_pending_pipelines", "build_git_strategy",
+_CI_GROUP_CASES = {"groups.create", "groups.read"}
+_CI_DETAIL_CASES = _CI_GROUP_CASES | {"projects.create", "projects.read", "projects.allowed", "projects.repeat",
+                                      "groups.members"}
+_CI_SHARED_FIELDS = (
+    "description", "request_access_enabled", "auto_devops_enabled", "emails_disabled", "emails_enabled",
+    "show_diff_preview_in_email", "max_artifacts_size", "lfs_enabled", "archived", "shared_with_groups",
+)
+_CI_GROUP_FIELDS = {"/body/" + name: name for name in (
+    *_CI_SHARED_FIELDS, "kind", "pending_deletion", "permanent_deletion_date", "subgroup_creation_level",
+    "share_with_group_lock", "mentions_disabled", "math_rendering_limits_enabled", "lock_math_rendering_limits_enabled",
+    "crm_enabled", "resource_access_token_notify_inherited", "lock_resource_access_token_notify_inherited",
+    "default_branch_protection", "default_branch_protection_defaults", "organization_id", "require_sha_for_merge",
+    "lock_require_sha_for_merge", "require_two_factor_authentication", "require_two_factor_authentication_from_ancestor",
+    "two_factor_grace_period", "prevent_sharing_groups_outside_hierarchy", "enabled_git_access_protocol",
+    "projects", "shared_projects", "avatar_url", "marked_for_deletion_on",
+)}
+_CI_PROJECT_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
+    *_CI_SHARED_FIELDS, "auto_devops_deploy_strategy", "auto_cancel_pending_pipelines", "build_git_strategy",
     "ci_default_git_depth", "group_runners_enabled", "container_registry_enabled", "packages_enabled",
     "allow_merge_on_skipped_pipeline", "only_allow_merge_if_pipeline_succeeds", "remove_source_branch_after_merge",
+    "issues_enabled", "merge_method", "_links.cluster_agents", "resolve_outdated_diff_discussions",
+    "service_desk_enabled", "creator_id", "description_html", "printing_merge_request_link_enabled",
+    "automatic_rebase_enabled", "enforce_auth_checks_on_uploads", "suggestion_commit_message", "merge_commit_template",
+    "squash_commit_template", "issue_branch_template", "warn_about_potentially_unwanted_characters",
+    "autoclose_referenced_issues", "forking_access_level", "analytics_access_level", "container_registry_access_level",
+    "security_and_compliance_access_level", "environments_access_level", "feature_flags_access_level",
+    "infrastructure_access_level", "monitor_access_level", "model_experiments_access_level", "model_registry_access_level",
+    "package_registry_access_level", "ci_delete_pipelines_in_seconds", "resource_group_default_process_mode",
+    "protect_merge_request_pipelines", "ci_display_pipeline_variables", "ci_skip_branch_pipelines_for_mrs",
+    "can_create_merge_request_in", "mr_default_title_template", "container_expiration_policy", "import_status",
 )}
 _CI_CATEGORIES = {
     "/body/_links": "links", "/body/permissions": "permissions", "/headers": "headers", "/status": "status",
@@ -598,7 +623,7 @@ def _ci_fields(differences, failed):
         else:
             name = _CI_FIELDS.get(path)
             if not name and case in _CI_DETAIL_CASES:
-                name = _CI_PROJECT_FIELDS.get(path)
+                name = (_CI_GROUP_FIELDS if case in _CI_GROUP_CASES else _CI_PROJECT_FIELDS).get(path)
         if not name and case in _CI_DETAIL_CASES:
             name = next((category for prefix, category in _CI_CATEGORIES.items()
                          if path == prefix or path.startswith(prefix + "/")), "unknown")
