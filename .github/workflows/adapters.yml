@@ -1,0 +1,55 @@
+name: GitLab CE adapters
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/adapters.yml
+      - 'interop/**'
+      - 'gitaly/*.sh'
+      - tests/adapter_paths.sh
+
+permissions:
+  contents: read
+
+jobs:
+  adapters:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - name: Check out the proposed adapters
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: compat
+          persist-credentials: false
+      - name: Check out the pinned server inputs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: git-rust/git-crab
+          ref: 706245b68e276dc37fcf846cd76a9751cb942942
+          path: server
+          persist-credentials: false
+      - name: Link the server sources
+        working-directory: compat
+        run: ./benchmark/run prepare "$GITHUB_WORKSPACE/server"
+      - name: Check Gitaly adapter paths
+        working-directory: compat
+        run: bash tests/adapter_paths.sh
+      - name: Check all three adapters with the server toolchain
+        working-directory: server
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/adapter-target"
+          for adapter in ce-web gitaly ce-work-items; do
+            manifest="$GITHUB_WORKSPACE/compat/interop/$adapter/Cargo.toml"
+            args=(--manifest-path "$manifest" --package "forge-$adapter")
+            flags=(-D warnings)
+            if [[ $adapter == ce-web ]]; then
+              flags+=(--force-warn=clippy::{unwrap_used,expect_used,panic,todo,unimplemented})
+            fi
+            cargo fmt "${args[@]}" --check -- --config-path "$GITHUB_WORKSPACE/server/rustfmt.toml"
+            cargo clippy "${args[@]}" --locked --all-targets --all-features -- "${flags[@]}"
+            cargo test "${args[@]}" --locked --all-features
+          done

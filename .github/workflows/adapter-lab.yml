@@ -1,0 +1,54 @@
+name: GitLab CE adapter lab
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/adapter-lab.yml
+      - 'gitaly/**'
+      - 'interop/gitaly/**'
+      - 'interop/ce-work-items/**'
+      - tests/test_adapter_lab.py
+      - tests/test_lab_checks.py
+      - tests/test_lab_fixture.rb
+      - benchmark/tools/vultr/preflight.py
+      - benchmark/tools/vultr/preflight_runtime.py
+      - benchmark/tools/vultr/ce.rb
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adapter-lab-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  adapter-lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.0'
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the lab and synthetic fixture
+        run: |
+          set -euo pipefail
+          test -s tests/test_adapter_lab.py
+          test -s tests/test_lab_checks.py
+          python3 -B -m unittest discover -s tests -p test_adapter_lab.py
+          python3 -B -m unittest discover -s tests -p test_lab_checks.py
+          ruby tests/test_lab_fixture.rb
+      - name: Build the Gitaly adapter and work item library
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/adapter-target"
+          cargo build --locked --manifest-path interop/gitaly/Cargo.toml
+          cargo build --locked --manifest-path interop/ce-work-items/Cargo.toml
+          printf 'CARGO_TARGET_DIR=%s\n' "$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
+      - name: Run the isolated GitLab CE 19.6.2 lab
+        run: python3 -B gitaly/adapter_lab.py "$CARGO_TARGET_DIR/debug"

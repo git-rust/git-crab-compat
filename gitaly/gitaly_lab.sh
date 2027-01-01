@@ -11,8 +11,8 @@ other=$3
 rails_project=${4:-}
 original=${GITALY_UPSTREAM_SOCKET:-/var/opt/gitlab/gitaly/gitaly.socket}
 root=${GITALY_STORAGE_ROOT:-/var/opt/gitlab/git-data/repositories}
-here=$(cd -- "$(dirname -- "$0")" && pwd)
-binary=${GITALY_BIN:-$here/../../../interop/gitaly/target/debug/forge-gitaly}
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+binary=${GITALY_BIN:-$here/../interop/gitaly/target/debug/forge-gitaly}
 version=$(docker exec "$container" /opt/gitlab/embedded/bin/gitaly --version | sed -n '1p')
 if [[ $version != 'Gitaly, version 19.6.2-g0682947' ]]; then
     printf 'Expected pinned Gitaly, got %s\n' "$version" >&2

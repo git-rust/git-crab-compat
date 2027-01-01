@@ -7,6 +7,7 @@ for script in gitaly/*.sh qa/run-gitlab-qa; do bash -n "$script"; done
 test -x qa/run-gitlab-qa
 test -s qa/qa-suites.tsv
 ruby tests/external_diffs.rb
+bash tests/adapter_paths.sh
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
