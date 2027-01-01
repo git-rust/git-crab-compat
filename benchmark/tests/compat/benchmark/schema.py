@@ -164,6 +164,43 @@ def map_fields(ce, rust):
             for left, right, scenario, impact in MAPPING]
 
 
+def check_issue_attribution(ce, rust):
+    """Check populated snapshot projections for the ID-preserving mapping only."""
+    def number(value):
+        require(type(value) is int and value > 0, "invalid issue mapping ID")
+        return value
+
+    def projection(rows, native):
+        projects, authors, issues = {}, {}, {}
+        for row in rows["projects"]:
+            key = row["id"]
+            if native:
+                require(isinstance(key, str) and key, "missing native project key")
+            require(key not in projects, "duplicate project key")
+            projects[key] = number(row["api_id"] if native else key)
+        require(len(set(projects.values())) == len(projects), "duplicate public project ID")
+        for row in rows["accounts" if native else "users"]:
+            uid, name = number(row["api_id" if native else "id"]), row["username"]
+            key = name if native else uid
+            require(isinstance(name, str) and name and key not in authors, "ambiguous issue author")
+            authors[key] = (uid, name)
+        require(len({uid if native else name for uid, name in authors.values()}) == len(authors),
+                "ambiguous issue author")
+        for row in rows["issues"]:
+            project = row["project_id"] if native else number(row["project_id"])
+            author = row["author"] if native else number(row["author_id"])
+            require(project in projects and author in authors, "unresolved issue relationship")
+            key = (projects[project], number(row["iid"]))
+            require(key not in issues, "duplicate issue in project")
+            issues[key] = authors[author]
+        require(issues, "empty issue snapshot")
+        return issues
+
+    expected, actual = projection(ce, False), projection(rust, True)
+    require(expected.keys() == actual.keys(), "changed project or issue IID")
+    require(expected == actual, "changed issue author")
+
+
 def check_history(expected, applied):
     actual = {}
     for version, success, checksum in applied:
