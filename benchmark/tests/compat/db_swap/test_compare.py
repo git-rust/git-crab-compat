@@ -92,6 +92,53 @@ class Comparison(unittest.TestCase):
                     ci_summary(result)
                 self.assertNotIn("synthetic-marker", str(error.exception))
 
+    def test_ci_summary_recognizes_only_exact_swap_diagnostics(self):
+        migration = 'while executing migration 1: error returned from database: relation "projects" already exists'
+        read = "column projects.path does not exist"
+        write = "unknown attribute 'author_id' for SwapIssue"
+        self.runs["B"] = dict(started=False, errors=[
+            migration, "incompatible schema: projects.id is bigint, GitCrab requires UUID"])
+        self.runs["C"] = dict(started=False, errors=[
+            "Rails unavailable, last HTTP status 502", "ActiveRecord::StatementInvalid",
+            "PG::UndefinedTable", 'relation "application_settings" does not exist'],
+            probes=dict(read=["PG::UndefinedColumn", "SQLSTATE 42703", read],
+                        write=["ActiveModel::UnknownAttributeError", write]))
+        runs = ci_summary(self.evaluate())["runs"]
+        self.assertEqual(runs["B"]["codes"], ["projects_already_exists", "projects_id_bigint"])
+        self.assertEqual(runs["C"]["codes"], ["missing_application_settings", "missing_projects_path",
+                                              "rails_502", "statement_invalid", "undefined_table", "unknown_issue_author"])
+
+        marker = "synthetic-private-marker"
+        self.runs["B"]["errors"] = [migration + marker, "PG::UndefinedTable"]
+        self.runs["C"].update(errors=[migration, f'relation "{marker}" does not exist'],
+                              probes=dict(read=[read + marker, write], write=[read]))
+        summary = ci_summary(self.evaluate())
+        self.assertNotIn(marker, json.dumps(summary))
+        for label in ("B", "C"):
+            self.assertNotIn("codes", summary["runs"][label])
+
+    def test_ci_summary_lists_only_known_seed_fields_without_values_or_indices(self):
+        marker = "synthetic-private-marker"
+
+        def replies(name, left, right, labels=("ce", "rust")):
+            for label, body in zip(labels, (left, right)):
+                self.runs[label]["cases"][name] = dict(kind="rest", ok=True, status=200, headers={}, body=body)
+
+        replies("groups.read", {}, {"access_level": 50})
+        replies("groups.read", {"access_level": 50}, {}, ("B", "C"))
+        replies("groups.members", [{}, {"web_url": marker}, {"web_url": marker}], [{}, {}, {}])
+        replies("projects.members", {marker: {"web_url": marker}}, {marker: {}})
+        replies("mr.create", {"merge_status": marker, "author": {"bot": False}, "password": marker, marker: 1},
+                {"merge_status": None, "author": {"bot": True}})
+        summary = ci_summary(self.evaluate())
+        self.assertEqual(summary["pairs"]["seed"]["fields"], {
+            "groups.read": {"missing_ce": ["access_level"]},
+            "groups.members": {"missing_rust": ["web_url"]},
+            "mr.create": {"type": ["merge_status"], "value": ["author.bot"]},
+        })
+        self.assertNotIn("fields", summary["pairs"]["replay"])
+        self.assertNotIn(marker, json.dumps(summary))
+
     def test_normalization_keeps_stable_data_and_structure(self):
         def body(port, number, commit):
             base = f"http://127.0.0.1:{port}"

@@ -478,6 +478,61 @@ def report(data, outdir):
     return result
 
 
+_CI_SIGNATURES = {
+    "B": (
+        ("errors", 'while executing migration 1: error returned from database: relation "projects" already exists',
+         "projects_already_exists"),
+        ("errors", "incompatible schema: projects.id is bigint, GitCrab requires UUID", "projects_id_bigint"),
+    ),
+    "C": (
+        ("errors", "Rails unavailable, last HTTP status 502", "rails_502"),
+        ("errors", "ActiveRecord::StatementInvalid", "statement_invalid"),
+        ("errors", "PG::UndefinedTable", "undefined_table"),
+        ("errors", 'relation "application_settings" does not exist', "missing_application_settings"),
+        ("read", "column projects.path does not exist", "missing_projects_path"),
+        ("write", "unknown attribute 'author_id' for SwapIssue", "unknown_issue_author"),
+    ),
+}
+_CI_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
+    "access_level", "visibility", "default_branch", "project_creation_level", "shared_runners_setting",
+    "author.bot", "changes_count", "merge_status", "detailed_merge_status", "prepared_at", "diff_refs",
+    "_links", "permissions", "jobs_enabled", "shared_runners_enabled", "repository_object_format",
+    "permissions.group_access.notification_level", "permissions.project_access.notification_level",
+)}
+
+
+def _ci_codes(label, run):
+    codes = []
+    for source, signature, code in _CI_SIGNATURES.get(label, ()):
+        messages = run["errors"] if source == "errors" else run["probes"].get(source)
+        if type(messages) is list and signature in messages:
+            codes.append(code)
+    return sorted(codes)
+
+
+def _ci_fields(differences, failed):
+    eligible = REST_CASES.intersection(failed)
+    fields = {}
+    for delta in differences:
+        case, path, kind = delta["case"], delta["path"], delta["kind"]
+        if delta["phase"] != "seed" or case not in eligible or kind not in ("type", "value", "missing"):
+            continue
+        if case in ("groups.members", "projects.members"):
+            match = re.fullmatch(r"/body/[0-9]+/(access_level|avatar_url|created_at|locked|web_url)", path)
+            name = match[1] if match else None
+        else:
+            name = _CI_FIELDS.get(path)
+        if not name:
+            continue
+        if kind == "missing":
+            left = delta["left"]["type"] == "missing"
+            if left == (delta["right"]["type"] == "missing"):
+                raise ValueError("ambiguous missing field")
+            kind = "missing_ce" if left else "missing_rust"
+        fields.setdefault(case, {}).setdefault(kind, set()).add(name)
+    return {case: {kind: sorted(names) for kind, names in changes.items()} for case, changes in fields.items()}
+
+
 def ci_summary(report):
     """Project the private comparison onto the fixed public CI fields."""
     counts = ("passed", "failed", "skipped")
@@ -508,6 +563,8 @@ def ci_summary(report):
         keys = (key for key in ("samples", "failures", *measures) if key in metrics)
         runs[label] = dict(startup=startup, counts=numbers(field(run, "counts"), counts),
                            metrics=numbers(metrics, keys), errors=len(field(run, "errors", list)))
+        if codes := _ci_codes(label, run):
+            runs[label]["codes"] = codes
     pairs = {}
     for phase in PAIRS:
         pair = field(field(report, "pairs"), phase)
@@ -518,4 +575,6 @@ def ci_summary(report):
             pairs[phase]["failed_cases"] = [
                 name for name in known if name in cases and field(cases[name], "result", str) == "failed"
             ]
+            if fields := _ci_fields(field(report, "differences", list), pairs[phase]["failed_cases"]):
+                pairs[phase]["fields"] = fields
     return dict(passed=field(report, "passed", bool), runs=runs, pairs=pairs)
