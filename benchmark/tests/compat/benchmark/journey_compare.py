@@ -9,8 +9,11 @@ import sys
 import contributor as c
 import contributor_local as lab
 import contributor_publish as publish
+import effects
 import journey_graphql_local as gql
 import ledger
+import rename_data
+import rename_issues
 
 PINS = ("source_sha_declared", "binary_sha256", "driver_sha", "postgres", "ce_sha",
         "client", "lfs_client", "review_sources")
@@ -38,6 +41,26 @@ def validate_shared(left, right):
         c.check(ledger.encode(left[key]) == ledger.encode(right[key]), "R00", "changed_" + key)
     c.check(right["publication"]["merge_sha"] == right["commits"]["merged"], "W09", "release_revision")
     c.check(right["publication"]["sha256"] == right["attachment_sha256"], "W08", "artifact_identity")
+
+
+def rename_replay(stages, first):
+    """Follow a single acknowledged issue hook across transfer, rename and restart."""
+    ledger.require([phase for phase, _, _ in stages] == list(rename_issues.STAGES), "incomplete rename replay")
+    _, seed, initial = stages[0]
+    issue = c.identity(seed["issue"], "W04")
+    project = issue["project_id"]
+    for phase, graph, journal in stages:
+        c.fields(graph.get("project"), dict(id=project, path_with_namespace=rename_issues.STAGES[phase]),
+                 "W02", phase+".project")
+        c.fields(graph.get("issue"), issue, "W04", phase+".issue")
+        c.check(not rename_data.edges(graph), "R00", phase+".handoffs")
+        for key, owner in (("fork", "W03"), ("pipeline", "W07"), ("job", "W07R")):
+            c.fields(graph[key], dict(id=seed[key]["id"]), owner, phase+"."+key)
+        c.fields(graph["pipeline"], dict(sha=seed["pipeline"]["sha"]), "W07", phase+".pipeline_revision")
+        c.check(effects.journal(journal, first, ["200"]), "W10", phase+".delivery")
+        c.check(journal[0]["id"] == initial[0]["id"], "W10", phase+".journal_identity")
+    c.fields(first["body"], dict(object_kind="issue", project=dict(id=project),
+                                  object_attributes=dict(issue, action="open")), "W10", "event_to_issue")
 
 
 def compose(*observers):
