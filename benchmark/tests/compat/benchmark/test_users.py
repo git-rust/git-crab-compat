@@ -133,6 +133,23 @@ class Users(unittest.TestCase):
         self.assertIn("count", users.assess(row, 200, HEADERS, [], IDS, SCHEMAS)["differences"])
         self.assertIn("media_type", users.assess(row, 200, {}, [], IDS, SCHEMAS)["differences"])
 
+        # CE users_spec.rb restricts public visibility for both unfiltered requests.
+        anonymous = users.case("restricted.anonymous", "GET /users", 458, role="anonymous", status=403)
+        regular = users.case("restricted.regular", "GET /users", 474, role="owner", schema="basics")
+        for case in (anonymous, regular):
+            self.assertEqual(users.target(case, IDS), ("GET", "/users"))
+        directory = [account("owner"), account("peer")]
+        headers = HEADERS | {"X-Total": "2"}
+        self.assertEqual(users.assess(anonymous, 403, HEADERS, {}, IDS, SCHEMAS)["differences"], [])
+        self.assertIn("status", users.assess(anonymous, 200, headers, directory, IDS, SCHEMAS)["differences"])
+        self.assertIn("status", users.assess(regular, 403, HEADERS, {}, IDS, SCHEMAS)["differences"])
+        for body in (directory, directory[:1]):
+            with self.subTest(count=len(body)):
+                page = HEADERS | {"X-Total": str(len(body))}
+                self.assertEqual(users.assess(regular, 200, page, body, IDS, SCHEMAS)["differences"], [])
+        malformed = [account("owner"), {"id": IDS["peer"]}]
+        self.assertIn("/*/username:missing", users.assess(regular, 200, headers, malformed, IDS, SCHEMAS)["differences"])
+
     def test_only_ordinary_distinct_identities(self):
         for patch_fields in (dict(id=17), dict(id=True), dict(id=0), dict(is_admin=True), dict(username="other")):
             replies = [(200, HEADERS, account("owner")), (200, HEADERS, account("peer") | patch_fields)]
