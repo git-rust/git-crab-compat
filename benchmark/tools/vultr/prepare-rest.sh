@@ -86,7 +86,7 @@ binary = lab / "forge-server"
 if (not all(p.is_absolute() and p.is_dir() for p in (lab, server, *source))
         or lab.is_symlink() or lab.stat().st_uid != os.getuid() or stat.S_IMODE(lab.stat().st_mode) != 0o700
         or binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK)
-        or any(os.path.lexists(lab / name) for name in ("register", "reviewed"))
+        or any(os.path.lexists(lab / name) for name in ("register", "baseline", "reviewed"))
         or any(lab.resolve().is_relative_to(root.resolve()) for root in (Path(".."), server, *source))):
     raise ValueError("expected private external lab and absolute checkout paths")
 PY
@@ -130,7 +130,13 @@ PY
     stage=review
     compile_scope "$work/reviewed" --reviews "$review"
     jq -e --arg sha "$review_sha" '.inputs["reviews.jsonl"] == $sha' "$work/reviewed/scope.lock.json"
-    mv "$work/reviewed" "$lab/reviewed"
+
+    stage=publish
+    mkdir "$lab/baseline" "$lab/reviewed"
+    mv -n "$work/first/"{inventory.jsonl,scope.lock.json} "$lab/baseline/"
+    mv -n "$work/reviewed/"{inventory.jsonl,scope.lock.json} "$lab/reviewed/"
+    # A skipped move can return success when a destination file already exists.
+    rmdir "$work/first" "$work/reviewed"
 }
 
 prepare "$@" >/dev/null 2>&1

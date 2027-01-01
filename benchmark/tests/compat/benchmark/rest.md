@@ -53,7 +53,19 @@ The [REST workflow](../../../../.github/workflows/rest-pair.yml) runs only on
 pull requests that change a file listed in its `paths` filter.
 It builds the pinned GitCrab server on Ubuntu 24.04 x86-64 and records its
 SHA-256. From `benchmark/`, it runs [prepare-rest.sh](../../../tools/vultr/prepare-rest.sh)
-to verify the ten reviewed mappings before starting either container.
+to preserve the F01 inventory in `lab/baseline` and compile `lab/reviewed`
+with exactly ten T02 assignments. Both inventories remain blocked. Of the
+4,026 required entries, 4,016 still lack cases after review. The review
+reduces both `missing_case` and `incomplete_fixture` by ten.
+For this T02 diagnostic, review any baseline change before updating the
+independent SHA-256 pin for `baseline/inventory.jsonl` in
+[rest_scope.py](../../../tools/vultr/rest_scope.py).
+
+Before either container starts, `rest_scope.snapshot(lab)` records the SHA-256
+digests of each inventory's `scope.lock.json` and `inventory.jsonl`, plus
+`required`, `missing_before`, `missing_after` and `bindings`. After verifying
+all four bundles, the runner repeats the snapshot. A mismatch exits 2
+without printing any summaries.
 
 [rest_pair.py](../../../tools/vultr/rest_pair.py) seeds separate, loopback-only
 GitLab CE 19.6.2 and GitCrab instances. On CE, [the seed](../../../tools/vultr/rest_seed.rb)
@@ -61,18 +73,38 @@ disables `use_new_branches_finder_api` and `branch_list_keyset_pagination`,
 enables `only_positive_pagination_values` and verifies all three for the project.
 The comparison covers only this configuration.
 
-One attempt covers ten routes and three roles. The F02 ledger records **104
+One REST attempt covers ten routes and three roles. Its F02 ledger records **104
 observations** on leg A (52 per side) and **520 blocked entries** across the
-five other legs. F01 remains blocked. Even 30 matches give no Round A credit
-and leave `behavioral_passes` at zero.
+five other legs. Even 30 matches leave `behavioral_passes` at zero, earn no
+Round A credit and do not freeze the F01 scope.
 
-After container cleanup, `rest_pair.py` verifies the private bundle. Exit 0 means
-all 30 cases matched. Exit 1 means at least one difference. Exit 2 means the
-comparison was incomplete or invalid. CI retains a filtered JSON summary
-with counts, hashes and first differences when available. On a capture failure,
-CI logs the stage and any recognized error code. Credentials stay in the
-disposable containers. The exit trap deletes the private directory under
-`$RUNNER_TEMP` that holds raw responses and evidence. CI uploads no artifacts.
+The [three translated Users API checks](rspec.md#three-translated-users-api-checks),
+[Reporter Git HTTP case](clients.md#paired-git-http-diagnostic) and
+[anonymous browser case](clients.md#paired-browser-diagnostic) share the
+two instances. Each profile has its own run ID and F02 receipt. After
+container cleanup, `rest_pair.py` verifies all four bundles. It prints
+the REST summary, `users`, `git` and `browser` on consecutive JSON lines.
+The fifth line adds a SHA-256 receipt to the initial snapshot. Hash the
+original snapshot and all four pinned F02 receipts together using
+[the ledger encoder](ledger.py), including its final newline.
+
+```python
+receipts = {"rest": expected.receipt, "users": user_pins.receipt,
+            "git": git_pins.receipt, "browser": browser_pins.receipt}
+receipt = ledger.digest(ledger.encode({"scope": initial_scope, "receipts": receipts}))
+scope_line = {"scope": {**initial_scope, "receipt": receipt}}
+```
+
+Exit 0 requires all 30 REST cases, three Users cases, one Git case and one
+browser case to match.
+Exit 1 indicates at least one difference in a complete, valid comparison.
+Exit 2 indicates incomplete evidence, a lab failure or an invalid reference.
+
+CI logs filtered counts, hashes and first differences when available.
+If capture fails, the log identifies the stage and any recognized error code.
+Credentials stay in the disposable containers. The exit trap removes the
+private directory holding raw responses and evidence under `$RUNNER_TEMP`.
+CI uploads no artifacts.
 
 ## Run the read-only slice
 

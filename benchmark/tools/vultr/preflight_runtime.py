@@ -91,6 +91,7 @@ def arguments(side):
         config = (HERE / "ce.rb").read_text() + """
 nginx['listen_addresses'] = ['127.0.0.1']
 registry_nginx['listen_addresses'] = ['127.0.0.1']
+gitlab_rails['env'] = { 'GITLAB_PRODUCT_USAGE_DATA_ENABLED' => 'false' }
 """
         return ["--hostname", "gitlab", "--tmpfs", "/var/opt/gitlab:exec,mode=0755",
                 "--tmpfs", "/etc/gitlab:mode=0755", "--env", "GITLAB_OMNIBUS_CONFIG=" + config,

@@ -42,6 +42,55 @@ package metadata without importing the client. Other executables are only
 located. Additional client probes and application-specific fixture checks are
 still required for those rows.
 
+## Paired Git HTTP diagnostic
+
+The [paired workflow](rest.md#run-the-paired-rest-diagnostic-in-a-pull-request-92)
+uses the Git executable embedded in each isolated instance. For
+`git.http.reporter`, the [fixture](../../../tools/vultr/rest_fixture.rb) runs
+`git ls-remote --symref` and then `git clone` into a fresh directory as a
+Reporter over loopback HTTP. Each command must exit successfully and show
+`main` as the default branch. The two branches, `main` and `zulu`, and
+`HEAD` must point to the seeded commit. The clone must have an empty tree.
+
+[git_evidence.py](../../../tools/vultr/git_evidence.py) checks four observations
+in a separate F02 receipt for leg A, attempt 1. The third JSON line records
+the actual Git version in `git.tool.version` and the executable digest in
+`git.tool.sha256`. Both values must agree across the two instances and steps.
+`behavioral_passes` stays at zero. Full T05 coverage still requires the
+[pinned Git 2.56.1 client](clients.tsv), owner pushes, rejected Reporter
+writes, fetches and SSH checks.
+
+## Paired browser diagnostic
+
+The [paired workflow](rest.md#run-the-paired-rest-diagnostic-in-a-pull-request-92)
+runs one `browser.sign_in.anonymous` case. On each side,
+[browser_runtime.py](../../../tools/vultr/browser_runtime.py) starts a separate
+Chromium container sharing only that server's network namespace. Playwright
+1.66.1 uses the `en-US` locale and a 1280 × 720 viewport.
+
+The fresh CE fixture opts out of product usage data collection and verifies
+that frontend tracking is off before the form check. Telemetry is outside
+the scope of this case. The probe's request rules remain unchanged.
+
+[The probe](../../../tools/vultr/browser_probe.cjs) opens the public sign-in
+page once per server with an anonymous `GET /users/sign_in`. It allows
+same-origin resources and rejects redirects. It checks the route, form,
+username field and submit control without submitting the form.
+Any blocked request results in `lab_error`. The report records only an
+allowlisted reason for the first block in `first_block`, or `none` if no
+request was blocked. It omits raw requests.
+
+[browser_evidence.py](../../../tools/vultr/browser_evidence.py) records two
+observations for leg A, attempt 1. After container cleanup, the driver
+verifies the separate F02 receipt and reports the observed Playwright and
+Chromium versions. This case earns zero behavioral passes. Full T04 browser
+coverage and the T05 client matrix still require separate runs.
+
+Local runs of `rest_pair.py` require the same `playwright-core` 1.66.1
+archive at `$lab/playwright-core.tgz` before startup. Use the
+[workflow download and SHA-256 check](../../../../.github/workflows/rest-pair.yml)
+with the pin from [clients.sh](../../../tools/vultr/clients.sh).
+
 ## Exercise both Git transports
 
 [clients_git.py](clients_git.py) uses the [DB Swap Git helpers](../db_swap/git_ops.py)

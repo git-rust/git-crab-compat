@@ -1,9 +1,11 @@
 require 'minitest/autorun'
+require 'digest'
 require_relative 'rest_seed'
 
 class RestSeedTest < Minitest::Test
   COMMIT = '8435a507ac234293fcf1488a4c75543444bb79c6'.freeze
   TOKENS = { 'owner' => 'fake-owner', 'reporter' => 'fake-reader', 'developer' => 'fake-nonmember' }.freeze
+  OWNER = 'iid0123456789abowner'.freeze
   Status = Struct.new(:success?)
 
   def setup
@@ -17,7 +19,8 @@ class RestSeedTest < Minitest::Test
     case [method, path]
     when ['GET', '/user']
       id = TOKENS.values.index(token) + 1
-      [200, { 'id' => id, 'username' => "user#{id}" }]
+      username = { 1 => @owner || OWNER, 2 => @reporter || 'user2', 3 => 'user3' }.fetch(id)
+      [200, { 'id' => id, 'username' => username }]
     when ['GET', '/groups'], ['GET', '/projects']
       [200, @populated ? [{}] : []]
     when ['POST', '/groups']
@@ -62,7 +65,7 @@ class RestSeedTest < Minitest::Test
       assert_includes args, "http://127.0.0.1:#{port}/swap-lab/sample.git"
       assert_includes args, 'http.followRedirects=false'
       assert_equal 'http.extraHeader', env.fetch('GIT_CONFIG_KEY_0')
-      assert_equal "Authorization: Basic #{Base64.strict_encode64('user1:fake-owner')}", env.fetch('GIT_CONFIG_VALUE_0')
+      assert_equal "Authorization: Basic #{Base64.strict_encode64("#{OWNER}:fake-owner")}", env.fetch('GIT_CONFIG_VALUE_0')
     elsif args.include?('commit')
       %w[AUTHOR COMMITTER].each do |role|
         assert_equal '2024-01-01T00:00:00Z', env.fetch("GIT_#{role}_DATE")
@@ -94,9 +97,13 @@ class RestSeedTest < Minitest::Test
 
   def test_same_commit_and_separate_grants_on_both_origins
     %w[ce forge].each do |side|
-      result = seed(side)
+      result = SecureRandom.stub(:hex, lambda { |bytes|
+        assert_equal 10, bytes
+        'a' * 20
+      }) { seed(side) }
       assert_equal({ 'tokens' => { 'owner' => 'fake-owner', 'reporter' => 'fake-reader', 'outsider' => 'fake-nonmember' },
                      'ids' => { 'owner' => 1, 'reporter' => 2, 'outsider' => 3 },
+                     'names' => { 'owner' => OWNER, 'absent' => 'a' * 20 },
                      'project' => 31, 'commit' => COMMIT }, result)
       assert @commands.any? { |args| args.include?('push') && args.include?('--atomic') && args.last(2) == %w[main zulu] }
       assert @commands.any? { |args| args.include?('ls-remote') && args.include?('--symref') }
@@ -108,6 +115,42 @@ class RestSeedTest < Minitest::Test
     %w[use_new_branches_finder_api branch_list_keyset_pagination only_positive_pagination_values].each do |flag|
       assert_includes script, "Feature.#{flag.start_with?('only') ? 'enable' : 'disable'}(:#{flag})"
       assert_includes script, "Feature.enabled?(:#{flag}, project)"
+    end
+  end
+
+  def test_invalid_user_names_stop_before_project_creation
+    @owner = 'not-a-fixture-owner'
+    assert_raises(RuntimeError) { seed('ce') }
+    @owner = OWNER
+    SecureRandom.stub(:hex, OWNER) { assert_raises(RuntimeError) { seed('forge') } }
+    @reporter = 'b' * 20
+    SecureRandom.stub(:hex, @reporter) { assert_raises(RuntimeError) { seed('ce') } }
+    assert_empty @commands
+    assert_empty @flags
+  end
+
+  def test_ce_rejects_active_frontend_tracking_before_changing_flags
+    Open3.stub(:capture3, method(:capture)) { RestSeed.configure_ce(31) }
+    rails = <<~RUBY
+      Project = [Struct.new(:full_path, :private?).new('swap-lab/sample', true)]
+      def Project.find(id)
+        first if id == 31
+      end
+      module Gitlab
+        module Tracking
+          EventEligibilityChecker = Struct.new(:send_frontend_events?).new(ARGV.fetch(0) == 'active')
+        end
+      end
+      module Feature
+        def self.disable(*)
+          exit 0
+        end
+      end
+    RUBY
+    %w[active inactive].each do |tracking|
+      _, error, status = Open3.capture3(RbConfig.ruby, '-', tracking, stdin_data: rails + @flags.fetch(0))
+      assert_empty error
+      assert_equal tracking == 'inactive', status.success?
     end
   end
 
@@ -171,5 +214,87 @@ class RestSeedTest < Minitest::Test
     @push_failure = true
     error = assert_raises(RuntimeError) { seed('forge') }
     refute_match(/private diagnostic|fake-owner/, error.message)
+  end
+
+  def test_probe_uses_real_git_objects_without_network
+    git = ENV.fetch('PATH').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'git') }.find { |f| File.executable?(f) }
+    reporter = 'iid0123456789abreporter'
+    tool = { version: '2.51.0.gl1', sha256: Digest::SHA256.file(git).hexdigest }
+    RestSeed.stub(:git_path, git) do
+      Dir.mktmpdir do |repo|
+        RestSeed.git(repo, 'init', '--bare', '--template=', '--initial-branch=main')
+        tree = RestSeed.git(repo, 'mktree').strip
+        head = RestSeed.git(repo, 'commit-tree', tree, '-m', 'fixture').strip
+        zulu = RestSeed.git(repo, 'commit-tree', tree, '-p', head, '-m', 'second').strip
+        RestSeed.git(repo, 'update-ref', 'refs/heads/main', head)
+        RestSeed.git(repo, 'update-ref', 'refs/heads/zulu', zulu)
+        RestSeed.git(repo, 'update-ref', 'refs/heads/extra', head)
+        RestSeed.git(repo, 'update-ref', 'refs/tags/example', head)
+
+        capture = Open3.method(:capture3)
+        local = lambda do |env, binary, *args|
+          options = args.pop
+          assert_equal git, binary
+          assert options.fetch(:unsetenv_others)
+          assert_equal 'http', env['GIT_ALLOW_PROTOCOL']
+          assert_equal ['-c', 'http.followRedirects=false'], args.shift(2)
+          @commands << args.dup
+          if args == ['--version']
+            next ["git version 2.51.0.gl1\n", 'private', Status.new(true)]
+          end
+          if %w[ls-remote clone].include?(args.first)
+            assert_equal RestSeed.auth(reporter, 'reader-key')['GIT_CONFIG_VALUE_0'], env.fetch('GIT_CONFIG_VALUE_0')
+            assert_includes args, "http://127.0.0.1:#{@port}/swap-lab/sample.git"
+            assert_empty args.grep(/reader-key|Authorization:/)
+            args[args.index(RestSeed.remote(@side))] = repo
+            env = env.merge('GIT_ALLOW_PROTOCOL' => 'file', 'GIT_CONFIG_COUNT' => '0')
+          else
+            refute env.key?('GIT_CONFIG_VALUE_0')
+          end
+          result = capture.call(env, binary, *args, options)
+          if @origin_action && args.first == 'clone'
+            RestSeed.git(options[:chdir], '-C', 'copy', 'symbolic-ref', *@origin_action)
+          end
+          if @break_clone && args.first == 'clone'
+            File.write(File.join(options[:chdir], 'copy/.git/refs/tags/broken'), "ffffffffffffffffffffffffffffffffffffffff\n")
+          end
+          result
+        end
+        Open3.stub(:capture3, local) do
+          { 'ce' => 8080, 'forge' => 18450 }.each do |side, port|
+            @side, @port = side, port
+            assert_equal tool, RestSeed.git_probe(side, 'tool', reporter, 'reader-key')
+            expected = { tool: tool, exit: 0, branch: 'main', origin_head: nil, head: head,
+                         main: head, zulu: zulu, ref_count: 4, tree: nil }
+            assert_equal expected, RestSeed.git_probe(side, 'refs', reporter, 'reader-key')
+            assert_equal expected.merge(tree: tree, origin_head: 'main'), RestSeed.git_probe(side, 'clone', reporter, 'reader-key')
+            assert @commands.any? { |cmd| cmd.first(2) == %w[ls-remote --symref] }
+            assert @commands.any? { |cmd| cmd.first(3) == %w[clone --no-checkout --no-local] }
+            assert @commands.any? { |cmd| cmd.include?('fsck') }
+            assert @commands.any? { |cmd| cmd.include?('cat-file') }
+            @commands.clear
+          end
+          RestSeed.git(repo, 'update-ref', 'refs/heads/zulu', head)
+          @origin_action = %w[refs/remotes/origin/HEAD refs/remotes/origin/zulu]
+          wrong = RestSeed.git_probe(@side, 'clone', reporter, 'reader-key')
+          assert_equal ['main', 'other', head, head, head, 4],
+                       wrong.values_at(:branch, :origin_head, :head, :main, :zulu, :ref_count)
+          @origin_action = %w[--delete refs/remotes/origin/HEAD]
+          missing = RestSeed.git_probe(@side, 'clone', reporter, 'reader-key')
+          assert_nil missing.fetch(:origin_head)
+          assert_equal 4, missing[:ref_count]
+          @origin_action = nil
+          RestSeed.git(repo, 'symbolic-ref', 'HEAD', 'refs/heads/extra')
+          RestSeed.git(repo, 'update-ref', '-d', 'refs/heads/zulu')
+          %w[refs clone].each do |op|
+            result = RestSeed.git_probe(@side, op, reporter, 'reader-key')
+            assert_equal ['other', head, head, nil, 3], result.values_at(:branch, :head, :main, :zulu, :ref_count)
+          end
+          @break_clone = true
+          error = assert_raises(RuntimeError) { RestSeed.git_probe(@side, 'clone', reporter, 'reader-key') }
+          assert_equal 'fixture Git failed', error.message
+        end
+      end
+    end
   end
 end

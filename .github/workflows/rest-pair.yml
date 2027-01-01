@@ -5,6 +5,15 @@ on:
     paths:
       - .github/workflows/rest-pair.yml
       - benchmark/tools/vultr/rest_*
+      - benchmark/tools/vultr/test_rest_scope.py
+      - benchmark/tools/vultr/users_evidence.py
+      - benchmark/tools/vultr/git_evidence.py
+      - benchmark/tools/vultr/browser_runtime.py
+      - benchmark/tools/vultr/browser_evidence.py
+      - benchmark/tools/vultr/browser_probe.cjs
+      - benchmark/tools/vultr/test_browser_probe.cjs
+      - benchmark/tools/vultr/test_browser_runtime.py
+      - benchmark/tools/vultr/test_browser_evidence.py
       - benchmark/tools/vultr/project_accounts.rb
       - benchmark/tools/vultr/prepare-rest.sh
       - benchmark/tools/vultr/preflight_runtime.py
@@ -23,6 +32,9 @@ on:
       - benchmark/tests/compat/benchmark/rest_requests.py
       - benchmark/tests/compat/benchmark/rest_branches.py
       - benchmark/tests/compat/benchmark/rest_client.py
+      - benchmark/tests/compat/benchmark/rspec.py
+      - benchmark/tests/compat/benchmark/rspec_users.py
+      - benchmark/tests/compat/benchmark/ingest.py
 
 permissions:
   contents: read
@@ -77,6 +89,11 @@ jobs:
           rm -rf -- "$lab/target"
 
           cd companion/benchmark
+          node --test tools/vultr/test_browser_probe.cjs
           bash tools/vultr/prepare-rest.sh "$lab" "$GITHUB_WORKSPACE/server"
+          curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 300 \
+            https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.1.tgz -o "$lab/playwright-core.tgz"
+          printf '%s  %s\n' 278b23535e0c0047aba3e773dc6733320afcc029d045664ee56b6e0d272ec743 \
+            "$lab/playwright-core.tgz" | sha256sum --check --strict --status
           cd tools/vultr
           python3 -B rest_pair.py "$lab"
