@@ -238,7 +238,7 @@ fn snapshot(
     roots: &resources_linux::Roots,
     observers: &mut [Observer],
     edge: u32,
-    zombies: &mut resources_linux::Zombies,
+    state: &mut resources_linux::Scan,
 ) -> Result<Snapshot> {
     for observer in observers.iter_mut() {
         writeln!(observer.child.stdin.as_mut().unwrap())?;
@@ -251,7 +251,7 @@ fn snapshot(
     let mut data = String::new();
     UnixStream::connect("network.sock")?.read_to_string(&mut data)?;
     let tcp = network(&data)?;
-    let mut sample = resources_linux::sample(roots, None, zombies)?;
+    let mut sample = resources_linux::sample(roots, None, state)?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while fs::metadata("network.tsv")?.ino() == inode {
         if Instant::now() > deadline {
@@ -407,8 +407,8 @@ fn measure(forge: bool, seconds: u64) -> Result<()> {
             }
         }
     }
-    let mut zombies = resources_linux::Zombies::new();
-    snapshot(&roots, &mut observers, edge, &mut zombies)?;
+    let mut state = resources_linux::Scan::default();
+    snapshot(&roots, &mut observers, edge, &mut state)?;
     barrier("resources.ready", "resources.start")?;
     let start = Instant::now();
     let mut samples = vec![];
@@ -425,7 +425,7 @@ fn measure(forge: bool, seconds: u64) -> Result<()> {
             offsets.push(poll.as_millis() as u64);
             poll
         };
-        samples.push(snapshot(&roots, &mut observers, edge, &mut zombies)?);
+        samples.push(snapshot(&roots, &mut observers, edge, &mut state)?);
         if done {
             break (poll.as_millis() as u64, now.as_millis() as u64);
         }
@@ -461,7 +461,8 @@ mod tests {
         let pid = std::process::id();
         let roots = resources_linux::Roots::from([(pid, "self".to_owned())]);
         let ino = fs::metadata("/proc/self")?.ino();
-        let mut zombies = resources_linux::Zombies::from([(pid, ino + 1)]);
+        let mut state = resources_linux::Scan::default();
+        state.zombies.insert((pid, ino + 1));
         let mut child = Command::new("true").spawn()?;
         let id = child.id();
         let start = Instant::now();
@@ -470,14 +471,14 @@ mod tests {
         {
             thread::sleep(Duration::from_millis(5));
         }
-        let first = resources_linux::sample(&roots, None, &mut zombies);
+        let first = resources_linux::sample(&roots, None, &mut state);
         child.wait()?;
         assert!(first?["self"].pss > 0);
-        assert!(zombies.iter().any(|&(p, _)| p == id));
-        assert!(!zombies.contains(&(pid, ino + 1)));
-        let second = resources_linux::sample(&roots, None, &mut zombies)?;
+        assert!(state.zombies.iter().any(|&(p, _)| p == id));
+        assert!(!state.zombies.contains(&(pid, ino + 1)));
+        let second = resources_linux::sample(&roots, None, &mut state)?;
         assert!(second["self"].pss > 0);
-        assert!(!zombies.iter().any(|&(p, _)| p == id));
+        assert!(!state.zombies.iter().any(|&(p, _)| p == id));
         Ok(())
     }
 
@@ -517,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn counter_reset_invalidates_interval() {
+    fn counter_reset_invalidates_interval() -> Result<()> {
         let s = Sample {
             ticks: 25,
             ..Default::default()
@@ -526,5 +527,44 @@ mod tests {
         assert!(result.contains(r#""cpu_cores":0.125000"#));
         assert!(result.contains(r#""peak_pss_bytes":11,"mean_pss_bytes":9"#));
         assert!(summary(s, Sample::default(), &[11, 7], 100, 2000).is_err());
+
+        let dir = env::temp_dir().join(format!("e7-proc-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let procfs = dir.to_str().ok_or("invalid scratch directory")?;
+        let roots = resources_linux::Roots::from([(41, "forge".to_owned())]);
+        let process = |pid: u32, parent: u32, start: u64, read: u64| -> Result<()> {
+            let path = dir.join(pid.to_string());
+            fs::create_dir_all(&path)?;
+            // Fields 5 through 21 precede the process start time.
+            let stat = format!("{pid} (worker) S {parent} {}{start} 0", "0 ".repeat(17));
+            fs::write(path.join("stat"), stat)?;
+            fs::write(
+                path.join("io"),
+                format!("read_bytes: {read}\nwrite_bytes: 0"),
+            )?;
+            fs::write(path.join("smaps_rollup"), "Pss: 1 kB")?;
+            Ok(())
+        };
+        let mut state = resources_linux::Scan::default();
+        let mut poll = || resources_linux::sample_at(procfs, &roots, None, &mut state);
+        process(41, 0, 812, 98)?;
+        process(42, 41, 900, 2)?;
+        assert_eq!(poll()?["forge"].read, 100);
+        fs::remove_dir_all(dir.join("42"))?;
+        process(41, 0, 812, 99)?;
+        assert_eq!(poll()?["forge"].read, 99);
+        process(41, 0, 812, 110)?;
+        assert_eq!(poll()?["forge"].read, 110);
+
+        // A reused PID starts a new counter. Its own middle poll must fail.
+        process(41, 0, 913, 100)?;
+        assert_eq!(poll()?["forge"].read, 100);
+        process(41, 0, 913, 99)?;
+        let middle = poll();
+        process(41, 0, 913, 110)?;
+        assert_eq!(poll()?["forge"].read, 110);
+        fs::remove_dir_all(dir)?;
+        assert!(middle.is_err_and(|e| e.to_string().contains("read_bytes decreased")));
+        Ok(())
     }
 }
