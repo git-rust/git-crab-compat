@@ -64,6 +64,31 @@ class Catalog(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 rs.resolve(rows, {example(1)["id"]})
 
+        source = "./qa/specs/features/api/3_create/merge_request/push_options_spec.rb"
+        names = {name for name in rs.pinned() if name.startswith(source + "[")}
+        spec = dict(file=source, included=[], category="code_review_workflow", tags=["smoke"], flags=None)
+        first = dict(spec, id=source + "[1:1:1]", line=36, selection="filtered",
+                     title="Create Merge request push options sets merge request details")
+        second = dict(spec, id=source + "[1:1:2]", line=48, selection="ready",
+                      title="Create Merge request push options removes labels on subsequent push")
+        self.assertEqual(names, {first["id"], second["id"]})
+        self.assertNotIn(second["id"], users.MAPPING)
+        selected = rs.single_example([second, first])
+        self.assertEqual(selected["id"], second["id"])
+        self.assertEqual(selected["definition"], "qa/" + source[2:] + "#L48")
+        self.assertEqual(selected["result"], "not_run")
+        for rows in (
+            [first, dict(second, selection="filtered")],
+            [first, dict(second, selection="pending")],
+            [dict(first, selection="skipped"), second],
+            [dict(first, selection="ready"), second],
+            [dict(first, selection="ready"), dict(second, selection="filtered")],
+            [first, dict(second, line=36)],
+            [second],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                rs.single_example(rows)
+
     def test_invalid_source_and_unexpected_attempts(self):
         for field, value in (
             ("file", "../wrong.rb"),

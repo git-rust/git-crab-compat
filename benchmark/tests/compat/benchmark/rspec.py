@@ -22,6 +22,8 @@ FIXTURES = ledger.ROOT / "tests/fixtures/ce-19.6.2"
 FAMILIES = ("api", "browser_ui")
 SELECTIONS = ("ready", "pending", "skipped", "filtered")
 SPEC = r"\./qa/specs/features/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.rb"
+PUSH_OPTIONS = "./qa/specs/features/api/3_create/merge_request/push_options_spec.rb"
+UNLABEL = PUSH_OPTIONS + "[1:1:2]"
 INPUTS = (
     "qa",
     "gems/gitlab-utils",
@@ -109,6 +111,19 @@ def runnable(examples):
     if not any(row["selection"] == "ready" for row in examples):
         raise ZeroSelection(examples)
     return examples
+
+
+def single_example(rows):
+    expected = {key for key in pinned() if key.startswith(PUSH_OPTIONS + "[")}
+    selected = [row for row in catalog(rows, expected) if row["selection"] != "filtered"]
+    ledger.require(
+        len(selected) == 1 and selected[0]["selection"] == "ready"
+        and selected[0]["id"] == UNLABEL
+        and selected[0]["definition"] == "qa/" + PUSH_OPTIONS[2:] + "#L48"
+        and not selected[0]["included"],
+        "unexpected RSpec push options selection",
+    )
+    return selected[0]
 
 
 def catalog(rows, expected):
@@ -303,9 +318,12 @@ def discover(source, plan, tag=None):
             str(controls.EXPORT),
             "--format",
             "GitCrabDeclarations",
-            "--out",
-            str(out),
         ]
+        single = root / "single.json"
+        command([*args, "--options", "/dev/null", "--out", str(single), UNLABEL],
+                qa, env, "RSpec single example")
+        original = single_example(ledger.decode(ledger.read_file(root, single.name)))
+        args.extend(["--out", str(out)])
         if tag is not None:
             ledger.require(re.fullmatch(r"[a-z][a-z0-9_]*", tag), "invalid tag")
             args.extend(["--tag", tag])
@@ -332,7 +350,7 @@ def discover(source, plan, tag=None):
                 scenario_ids=upstream["scenario_ids"],
                 required_legs=upstream["required_legs"],
             )
-        return runnable(rows), dict(shared=shared, missing_dependency="blocked_as_expected")
+        return runnable(rows), dict(shared=shared, single=original, missing_dependency="blocked_as_expected")
 
 
 def main():
