@@ -569,6 +569,7 @@ _CI_DETAIL_CASES = _CI_GROUP_CASES | {"projects.create", "projects.read", "proje
 _CI_SHARED_FIELDS = (
     "description", "request_access_enabled", "auto_devops_enabled", "emails_disabled", "emails_enabled",
     "show_diff_preview_in_email", "max_artifacts_size", "lfs_enabled", "archived", "shared_with_groups",
+    "runners_token",
 )
 _CI_GROUP_FIELDS = {"/body/" + name: name for name in (
     *_CI_SHARED_FIELDS, "kind", "pending_deletion", "permanent_deletion_date", "subgroup_creation_level",
@@ -577,7 +578,7 @@ _CI_GROUP_FIELDS = {"/body/" + name: name for name in (
     "default_branch_protection", "default_branch_protection_defaults", "organization_id", "require_sha_for_merge",
     "lock_require_sha_for_merge", "require_two_factor_authentication", "require_two_factor_authentication_from_ancestor",
     "two_factor_grace_period", "prevent_sharing_groups_outside_hierarchy", "enabled_git_access_protocol",
-    "projects", "shared_projects", "avatar_url", "marked_for_deletion_on",
+    "projects", "shared_projects", "avatar_url", "marked_for_deletion_on", "step_up_auth_required_oauth_provider",
 )}
 _CI_PROJECT_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
     *_CI_SHARED_FIELDS, "auto_devops_deploy_strategy", "auto_cancel_pending_pipelines", "build_git_strategy",
@@ -593,6 +594,10 @@ _CI_PROJECT_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
     "package_registry_access_level", "ci_delete_pipelines_in_seconds", "resource_group_default_process_mode",
     "protect_merge_request_pipelines", "ci_display_pipeline_variables", "ci_skip_branch_pipelines_for_mrs",
     "can_create_merge_request_in", "mr_default_title_template", "container_expiration_policy", "import_status",
+    "ci_config_path", "ci_id_token_sub_claim_components", "ci_job_token_scope_enabled",
+    "ci_push_repository_for_job_token_allowed", "cicd_catalog_enabled", "import_error", "import_type", "import_url",
+    "readme_url", "restrict_user_defined_variables", "runner_token_expiration_interval",
+    "service_desk_address", "updated_at",
 )}
 _CI_CATEGORIES = {
     "/body/_links": "links", "/body/permissions": "permissions", "/headers": "headers", "/status": "status",

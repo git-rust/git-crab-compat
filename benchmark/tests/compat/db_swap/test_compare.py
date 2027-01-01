@@ -195,6 +195,26 @@ class Comparison(unittest.TestCase):
         expected = dict.fromkeys(groups, group) | dict.fromkeys(projects, project)
         self.assertEqual(summary["pairs"]["seed"]["fields"], expected)
 
+        group_keys = ("runners_token", "step_up_auth_required_oauth_provider")
+        project_keys = (
+            "runners_token", "ci_config_path", "ci_id_token_sub_claim_components", "ci_job_token_scope_enabled",
+            "ci_push_repository_for_job_token_allowed", "cicd_catalog_enabled", "import_error", "import_type",
+            "import_url", "readme_url", "restrict_user_defined_variables", "runner_token_expiration_interval",
+            "service_desk_address", "updated_at",
+        )
+        expected = {}
+        for cases, keys, foreign in ((groups, group_keys, "import_url"), (projects, project_keys, group_keys[1])):
+            for case in cases:
+                left = dict.fromkeys(keys, marker) | {marker: marker, "nested": {"runners_token": marker}}
+                right = {foreign: marker, marker: "other", "nested": {"runners_token": None}}
+                ce[case] = dict(kind="rest", ok=True, status=200, headers={}, body=left)
+                rust[case] = dict(kind="rest", ok=True, status=200, headers={}, body=right)
+                expected[case] = {"missing_rust": sorted(keys), "missing_ce": ["unknown"],
+                                  "value": ["unknown"], "type": ["unknown"]}
+        summary = ci_summary(self.evaluate())
+        self.assertNotIn(marker, json.dumps(summary))
+        self.assertEqual(summary["pairs"]["seed"]["fields"], expected)
+
     def test_ci_summary_distinguishes_failed_checks_without_response_differences(self):
         for label in ("ce", "rust", "B", "C"):
             cases = self.runs[label]["cases"]
