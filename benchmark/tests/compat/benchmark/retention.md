@@ -206,6 +206,35 @@ python3 -B driver.py run compat.benchmark.test_shard_owned_retention --timeout 1
   deletion at expiry or protected execution. In `issue` and `verify`,
   both `store_verified` and `release` stay false.
 
+### Stage a verified report for upload
+
+Only `verify` accepts `--stage-report PATH`. Set `PRIVATE` to the canonical
+path of a directory you own outside the checkout, retained bundle and
+delivery trees. Create a private parent per attempt and give the verifier
+exclusive write access to it until handoff.
+
+This Actions example uploads nothing. Give the external uploader only a
+nonempty `report_dir` output, which points to the flat sanitized files.
+
+```bash
+parent=$(mktemp -d "${PRIVATE:?}/stage.XXXXXXXX") || exit 2
+stage="$parent/report"
+code=0
+result=$(python3 -B "$tool" verify "${common[@]}" --index-sha256 "$INDEX_SHA256" \
+  --stage-report "$stage") || code=$?
+if (( code <= 1 )) && jq -e '.current == true and .report_staged == true' \
+    <<<"$result" >/dev/null; then
+  printf 'report_dir=%s\n' "$stage" >>"$GITHUB_OUTPUT"
+fi
+exit "$code"
+```
+
+Staging preserves the attempt and verdict, including exit 1 for a current
+blocked or differing report. Missing deliveries, expiry, an occupied path
+or any error prevent handoff. Save the original `index_sha256` and the
+[upload action's outputs](#bind-the-upload-step-to-the-sharded-report)
+separately from the report. Staging proves neither storage nor release.
+
 ### Check a retained shard report after upload
 
 Keep the original schedule, delivery directory, policy window and trusted

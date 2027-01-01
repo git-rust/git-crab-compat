@@ -642,6 +642,105 @@ class ShardRetention(unittest.TestCase):
         self.execute(args, 2)
         self.assertEqual((root / "index.json").read_bytes(), index)
 
+    def test_stage_report_preserves_the_verdict_and_copies_only_public_bytes(self):
+        for outcome, code in (("match", 0), ("difference", 1), ("blocked", 1)):
+            with self.subTest(outcome=outcome):
+                args = self.prepare(["match", outcome])
+                issued = self.execute(args, code)
+                report = args["out"] / "report"
+                files = {path.name: path.read_bytes() for path in report.iterdir()}
+                stage = args["scope"].resolve() / "canary-stage"
+                with redirect_stderr(io.StringIO()) as errors:
+                    result = self.execute(dict(args, stage_report=stage), code, receipt=issued["index_sha256"])
+                self.assertEqual(errors.getvalue(), "")
+                self.assertEqual(result, dict(issued, report_staged=True))
+                self.assertIs(result["current"], True)
+                self.assertIs(result["compatible"], code == 0)
+                self.assertEqual({path.name for path in stage.iterdir()}, files.keys())
+                for name, data in files.items():
+                    self.assertFalse((stage / name).samefile(report / name))
+                    self.assertEqual((stage / name).read_bytes(), data)
+                    self.assertNotIn(b"canary", data)
+
+    def test_stage_report_requires_verify_mode(self):
+        args = self.prepare()
+        stage = args["scope"].resolve() / "canary-stage"
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            self.execute(dict(args, stage_report=stage))
+        self.assertEqual(failure.exception.code, 2)
+        index = self.execute(args)["index_sha256"]
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            self.execute(dict(self.store(args), stage_report=stage), receipt=index)
+        self.assertEqual(failure.exception.code, 2)
+        self.assertFalse(stage.exists())
+
+    def test_stage_report_keeps_missing_shard_diagnostics_without_files(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        next(args["incoming"].iterdir()).unlink()
+        stage = args["scope"].resolve() / "canary-stage"
+        missing = self.execute(args, 1, receipt=index)
+        self.assertTrue(missing["missing"])
+        self.assertEqual(self.execute(dict(args, stage_report=stage), 1, receipt=index), missing)
+        self.assertFalse(stage.exists())
+
+    def reject_stage(self, args, index, stage, now=1000):
+        with redirect_stderr(io.StringIO()) as errors:
+            result = self.execute(dict(args, stage_report=stage), 2, receipt=index, now=now)
+        self.assertEqual(errors.getvalue(), "")
+        self.assertFalse(result["current"])
+        self.assertNotIn("report_staged", result)
+
+    def test_stage_report_rejects_expired_unpinned_or_changed_files(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        stage = args["scope"].resolve() / "canary-stage"
+        self.reject_stage(args, index, stage, now=2000)
+        self.assertFalse(stage.exists())
+        self.reject_stage(args, "0" * 64, stage)
+        self.assertFalse(stage.exists())
+        (args["out"] / "report/summary.json").write_bytes(b"canary")
+        self.reject_stage(args, index, stage)
+        self.assertFalse(stage.exists())
+
+    def test_stage_report_discards_late_changes_or_expiry(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        stage = args["scope"].resolve() / "canary-stage"
+        self.reject_stage(args, index, stage, now=[1000, 1000, 1000, 1000, 2000])
+        self.assertFalse(stage.exists())
+        retain = tool.retain
+
+        def replace_after_verification(*a, **kw):
+            result = retain(*a, **kw)
+            path = args["out"] / "report/summary.json"
+            path.write_bytes(b"canary" + path.read_bytes()[6:])
+            return result
+
+        with patch.object(tool, "retain", side_effect=replace_after_verification):
+            self.reject_stage(args, index, stage)
+        self.assertFalse(stage.exists())
+
+    def test_stage_report_requires_a_fresh_separate_directory(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        root = args["scope"].resolve()
+        existing = root / "canary-existing"
+        existing.mkdir()
+        link = root / "canary-link"
+        target = root / "canary-target"
+        link.symlink_to(target)
+        parent = root / "canary-parent"
+        parent.symlink_to(existing)
+        nested = args["out"].resolve() / "canary-stage"
+        for stage in (existing, link, parent / "stage", nested):
+            with self.subTest(stage=stage.name):
+                self.reject_stage(args, index, stage)
+        self.assertEqual(list(existing.iterdir()), [])
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(target.exists())
+        self.assertFalse(nested.exists())
+
     def test_missing_jobs_have_private_aliases_and_prerequisite_diagnostics(self):
         args = self.prepare()
         for path in args["incoming"].iterdir():

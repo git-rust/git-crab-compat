@@ -266,6 +266,35 @@ def check_window(args, current):
                        "artifact lifetime exceeds policy")
 
 
+def stage_report(args, manifest_sha256, delivery_root, checked_at):
+    dest = args.stage_report.absolute()
+    parent = dest.parent
+    info = parent.lstat()
+    ledger.require(parent.resolve(strict=True) == parent and info.st_uid == os.getuid() and not info.st_mode & 0o022
+                   and not dest.is_symlink() and not dest.exists()
+                   and all(not dest.is_relative_to(root.resolve()) for root in (ledger.ROOT.parent, args.out, delivery_root)),
+                   "fresh separate stage required")
+    members = pinned_json(args.out / "retention.json", manifest_sha256, 16 * 1024)["members"]
+    report = args.out / "report"
+    ledger.require(not report.is_symlink() and {p.name for p in report.iterdir()} == members.keys(),
+                   "changed report members")
+    with tempfile.TemporaryDirectory(dir=parent) as work:
+        stage = Path(work) / "report"
+        stage.mkdir(mode=0o700)
+        for name, entry in members.items():
+            data = ledger.read_file(report, name)
+            ledger.require(len(data) == entry["bytes"] and ledger.digest(data) == entry["sha256"],
+                           "changed report member")
+            with (stage / name).open("xb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(data)
+        completed = retention.now()
+        check_window(args, completed)
+        ledger.require(completed >= checked_at and not dest.is_symlink() and not dest.exists(),
+                       "stale or occupied stage")
+        stage.rename(dest)
+
+
 def process(args):
     refresh = getattr(args, "refresh_actions", False)
     download = getattr(args, "verify_download", False)
@@ -368,6 +397,10 @@ def process(args):
             result.update(actions_refreshed=True, checked_at=completed)
             if download:
                 result.update(download_verified=True)
+        if args.stage_report is not None:
+            delivery_root = spool.parent if owned else spool if watched else args.incoming
+            stage_report(args, result["manifest_sha256"], delivery_root, completed)
+            result["report_staged"] = True
         return result
 
     if args.mode in ("verify", "verify-store"):
@@ -392,6 +425,7 @@ def main(argv=None):
     cli.add_argument("--schedule-sha256", required=True)
     cli.add_argument("--lock", required=True)
     cli.add_argument("--index-sha256")
+    cli.add_argument("--stage-report", type=Path, help="copy only verified public files into a fresh directory")
     cli.add_argument("--collector-status-sha256")
     cli.add_argument("--collector-ledger-sha256")
     cli.add_argument("--owner-receipt", help="original owner.json SHA-256 for a local offline rehearsal")
@@ -405,6 +439,8 @@ def main(argv=None):
     for name in ("workflow-id", "job-id", "run-attempt"):
         cli.add_argument("--" + name, type=int)
     args = retention.parse_store(cli, argv, sharded=True)
+    if args.stage_report is not None and args.mode != "verify":
+        cli.error("--stage-report requires verify")
     if (args.collector_status_sha256 is None) != (args.collector_ledger_sha256 is None):
         cli.error("supply both collector pins together")
     if args.owner_receipt is not None and args.collector_status_sha256 is None:
