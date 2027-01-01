@@ -107,6 +107,17 @@ class Releases(unittest.TestCase):
         self.assertEqual(check(step("link"), 200, None, dict(asset(), external=1)), ["external:type"])
         self.assertEqual(check(step("link"), 200, None, asset()), [])
 
+        for value in (True, False, 1, 0):
+            link = dict(asset(), external=value)
+            release = description("v2.0")
+            release["assets"].update(count=5, links=[link])
+            for op, data in (("link", link), ("links", [link]), ("detail", release),
+                             ("paths", [release, description("v1.0")])):
+                with self.subTest(op=op, external=value):
+                    diff = check(step(op, "restarted"), 200, None, data)
+                    expected = "0:external:type" if op == "paths" else "external:type"
+                    self.assertEqual(diff, [] if type(value) is bool else [expected])
+
     def test_latest_preserves_suffix_and_origin(self):
         self.fixture.link = 19
         check = self.fixture.assess
