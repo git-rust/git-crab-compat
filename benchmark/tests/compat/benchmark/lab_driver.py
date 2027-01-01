@@ -479,7 +479,15 @@ def ownership(raw, cid):
 
 
 def journal(out):
-    return ownership(ledger.read_file(out, "journal.jsonl"), lab.read_cid(out / "journal.jsonl.cid"))
+    path = out / "journal.jsonl"
+    before = path.lstat()
+    ledger.require(before.st_nlink == 1 and before.st_uid == os.getuid(), "shared or unowned journal")
+    raw = ledger.read_file(out, path.name)
+    cid = lab.read_cid(out / "journal.jsonl.cid")
+    after = path.lstat()
+    ledger.require(os.path.samestat(before, after) and before.st_ctime_ns == after.st_ctime_ns,
+                   "changed journal")
+    return ownership(raw, cid)
 
 
 def journal_status(out):
