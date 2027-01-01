@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import bench
 import client
@@ -315,6 +315,134 @@ class Orchestration(unittest.TestCase):
             self.assertEqual(result["totals"]["startup_failed"], 1)
             self.assertEqual(result["totals"]["startup_blocked"], 3)
             self.assertTrue((out/"compat_report.md").is_file())
+
+
+class MergeRequestFollowup(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.manifest = self.work / "fixture-ids.json"
+        self.ids = {"projects.id": 71, "mr.id": 81, "mr.iid": 9, "auth.owner": 18}
+        self.manifest.write_text(json.dumps(self.ids))
+        self.base = "http://127.0.0.1:1"
+        self.tokens = dict(owner="synthetic-owner", reader="synthetic-reader", temporary="temporary")
+        self.pending = dict(project_id=71, id=81, iid=9, state="opened", title="Review guide",
+                            source_branch="topic", target_branch="main", author=dict(id=18, username="swapowner"),
+                            changes_count=None, prepared_at=None, diff_refs=None,
+                            merge_status="unchecked", detailed_merge_status="preparing")
+        self.ready = dict(self.pending, sha="b"*40, changes_count="12", prepared_at="2026-01-01T10:00:00Z",
+                          diff_refs=dict(base_sha="a"*40, head_sha="b"*40, start_sha="c"*40),
+                          merge_status="can_be_merged", detailed_merge_status="mergeable")
+        self.run_data = bench.record("seed")
+        self.run_data["target"] = "ce"
+        self.run_data["cases"] = {
+            "projects.private": dict(kind="check", ok=True),
+            "mr.repeat": dict(kind="rest", ok=True, status=200, headers={}, body=compare.normalize(self.pending, "")),
+        }
+        self.fetch = self.enterContext(patch.object(client, "request"))
+        self.sleep = self.enterContext(patch("time.sleep"))
+        self.enterContext(patch.object(bench.workload, "run"))
+        self.enterContext(patch.object(upstream, "root"))
+        self.enterContext(patch.object(upstream, "check"))
+
+    def exercise(self):
+        bench.exercise(self.run_data, self.base, self.tokens, 22, self.work, 4, None)
+
+    def test_owner_get_follows_measurement_without_replacing_cases_or_metrics(self):
+        before = copy.deepcopy(self.run_data)
+        before.update(metrics={"samples": 4}, latency_ms=[1, 2, 3, 4])
+        before["cases"]["perf.success"] = dict(kind="check", ok=True)
+
+        def measure(session, samples, memory):
+            session.record.update(metrics={"samples": samples}, latency_ms=[1, 2, 3, 4])
+            session.check("perf.success", True)
+
+        def fetch(*args, **kwargs):
+            self.assertEqual(self.run_data, before)
+            return 200, {}, self.ready
+
+        self.fetch.side_effect = fetch
+        with patch.object(client.Client, "measure", measure):
+            self.exercise()
+        self.fetch.assert_called_once_with(self.base, self.tokens["owner"], "GET",
+                                           "/projects/71/merge_requests/9", timeout=5)
+        self.assertEqual(self.run_data.pop("mr_followup"), [
+            dict(state="ready", changes_count="string", prepared_at="string", diff_refs="object",
+                 merge_status="can_be_merged", detailed_merge_status="mergeable")])
+        self.assertEqual(self.run_data, before)
+        self.sleep.assert_not_called()
+
+    def test_no_followup_without_seed_repeat_or_on_replay(self):
+        with patch.object(client.Client, "measure"):
+            self.run_data.update(phase="replay", target="B")
+            self.run_data["cases"]["issues.next"] = dict(ok=True)
+            self.exercise()
+            self.assertNotIn("mr_followup", self.run_data)
+            self.run_data.update(phase="seed")
+            del self.run_data["target"]
+            self.exercise()
+            self.assertNotIn("mr_followup", self.run_data)
+            self.run_data["target"] = "rust"
+            del self.run_data["cases"]["mr.repeat"]
+            self.exercise()
+        self.assertNotIn("mr_followup", self.run_data)
+        self.fetch.assert_not_called()
+
+    def test_missing_or_invalid_seed_ids_never_issue_a_request(self):
+        self.manifest.unlink()
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        for value in (None, {}, self.ids | {"mr.iid": True}, self.ids | {"projects.id": "71/other"}):
+            with self.subTest(value=value):
+                if value is not None:
+                    self.manifest.write_text(json.dumps(value))
+                self.assertEqual(bench.mr_followup(session, self.work), [{"state": "error"}])
+        self.fetch.assert_not_called()
+
+    def test_pending_reads_stop_at_three_or_on_first_ready(self):
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        pending = dict(state="pending", changes_count="null", prepared_at="null", diff_refs="null",
+                       merge_status="unchecked", detailed_merge_status="preparing")
+        self.fetch.side_effect = [(200, {}, self.pending)] * 3
+        self.assertEqual(bench.mr_followup(session, self.work), [pending] * 3)
+        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.sleep.call_args_list, [call(1), call(1)])
+        self.sleep.reset_mock()
+        self.fetch.side_effect = [(200, {}, self.pending), (200, {}, self.ready)]
+        observed = bench.mr_followup(session, self.work)
+        self.assertEqual([row["state"] for row in observed], ["pending", "ready"])
+        self.sleep.assert_called_once_with(1)
+
+    def test_wrong_identity_and_transport_failures_are_terminal_diagnostics_only(self):
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        before = copy.deepcopy(self.run_data)
+        for field in ("project_id", "id", "iid", "state"):
+            with self.subTest(field=field):
+                self.fetch.return_value = (200, {}, self.ready | {field: "closed" if field == "state" else 99})
+                self.assertEqual(bench.mr_followup(session, self.work), [{"state": "error"}])
+        self.manifest.write_text(json.dumps(self.ids | {"mr.iid": 1}))
+        self.fetch.return_value = (200, {}, self.ready | {"iid": True})
+        self.assertEqual(bench.mr_followup(session, self.work), [{"state": "error"}])
+        self.fetch.side_effect = [(503, {}, self.ready), OSError("private-marker"), TimeoutError("private-marker")]
+        for state in ("error", "error", "timeout"):
+            self.assertEqual(bench.mr_followup(session, self.work), [{"state": state}])
+        self.sleep.assert_not_called()
+        self.assertEqual(self.run_data, before)
+
+    def test_followup_requires_complete_current_refs_and_known_statuses(self):
+        refs = self.ready["diff_refs"]
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        for invalid in ({"head_sha": "d"*40}, {"head_sha": None}, {"base_sha": "x"*40}, {"start_sha": ""}):
+            with self.subTest(field=next(iter(invalid))):
+                first = self.ready | {"diff_refs": refs | invalid}
+                self.fetch.side_effect = [(200, {}, first), (200, {}, self.ready)]
+                observed = bench.mr_followup(session, self.work)
+                self.assertEqual([row["state"] for row in observed], ["pending", "ready"])
+        marker = "synthetic-private-marker"
+        unknown = self.ready | dict(merge_status=marker, detailed_merge_status=marker, path=marker)
+        self.fetch.side_effect = [(200, {}, unknown), (200, {}, self.ready)]
+        observed = bench.mr_followup(session, self.work)
+        self.assertEqual(observed[0], dict(state="pending", changes_count="string", prepared_at="string",
+                                           diff_refs="object", merge_status="unknown", detailed_merge_status="unknown"))
+        self.assertNotIn(marker, json.dumps(observed))
 
 
 class SeedMeasurements(unittest.TestCase):

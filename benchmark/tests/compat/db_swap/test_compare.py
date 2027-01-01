@@ -182,6 +182,54 @@ class Comparison(unittest.TestCase):
         self.assertNotIn("no_deltas", summary["pairs"]["replay"])
         self.assertNotIn("fields", summary["pairs"]["replay"])
 
+    def test_mr_followup_never_repairs_repeat_or_changes_the_verdict(self):
+        ready = dict(state="ready", changes_count="string", prepared_at="string", diff_refs="object",
+                     merge_status="can_be_merged", detailed_merge_status="mergeable")
+        for label, status in (("ce", "preparing"), ("rust", "mergeable")):
+            self.runs[label]["cases"]["mr.repeat"] = dict(
+                kind="rest", ok=True, status=200, headers={}, body={"detailed_merge_status": status})
+        control = self.evaluate()
+        self.assertFalse(control["passed"])
+        for label in self.runs:
+            self.runs[label]["mr_followup"] = [ready]
+        result = self.evaluate()
+        summary = ci_summary(result)
+        for label in ("ce", "rust"):
+            self.assertEqual(result["runs"][label].pop("mr_followup"), [ready])
+            self.assertEqual(summary["runs"][label].pop("mr_followup"), [ready])
+        self.assertEqual(result, control)
+        self.assertEqual(summary, ci_summary(control))
+
+    def test_mr_followup_rechecks_public_fields_and_drops_raw_data(self):
+        marker = "synthetic-private-marker"
+        row = dict(state="pending", changes_count="null", prepared_at="missing", diff_refs="object",
+                   merge_status=marker, detailed_merge_status=marker, token=marker, path="/body/21/" + marker)
+        expected = dict(state="pending", changes_count="null", prepared_at="missing", diff_refs="object",
+                        merge_status="unknown", detailed_merge_status="unknown")
+        self.runs["ce"]["mr_followup"] = [row, {"state": "timeout", "error": marker}]
+        result = self.evaluate()
+        self.assertEqual(result["runs"]["ce"]["mr_followup"], [expected, {"state": "timeout"}])
+        self.assertNotIn(marker, json.dumps(result))
+        result["runs"]["ce"]["mr_followup"] = [row, {"state": "error", "body": marker}]
+        result["runs"]["B"]["mr_followup"] = [row]
+        summary = ci_summary(result)
+        self.assertTrue(summary["passed"])
+        self.assertEqual(summary["runs"]["ce"]["mr_followup"], [expected, {"state": "error"}])
+        self.assertNotIn("mr_followup", summary["runs"]["B"])
+        self.assertNotIn(marker, json.dumps(summary))
+
+    def test_mr_followup_rejects_unrecognized_state_or_type(self):
+        marker = "synthetic-private-marker"
+        row = dict(state="pending", changes_count="null", prepared_at="null", diff_refs="null",
+                   merge_status="unchecked", detailed_merge_status="preparing")
+        result = self.evaluate()
+        for key in ("state", "changes_count", "prepared_at", "diff_refs"):
+            with self.subTest(key=key):
+                result["runs"]["rust"]["mr_followup"] = [row | {key: marker}]
+                with self.assertRaises(ValueError) as error:
+                    ci_summary(result)
+                self.assertNotIn(marker, str(error.exception))
+
     def test_normalization_keeps_stable_data_and_structure(self):
         def body(port, number, commit):
             base = f"http://127.0.0.1:{port}"

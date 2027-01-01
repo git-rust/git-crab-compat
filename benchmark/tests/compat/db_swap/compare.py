@@ -1,5 +1,5 @@
 """Offline comparison of disposable DB swap observations. No network access."""
-from datetime import date
+from datetime import date, datetime
 import json
 from pathlib import Path
 import re
@@ -81,14 +81,14 @@ def normalize(value, base):
 
 
 MISSING = object()
+JSON_TYPES = {dict: "object", list: "array", str: "string", bool: "boolean",
+              int: "integer", float: "number", type(None): "null"}
 
 
 def _typed(value):
     if value is MISSING:
         return {"type": "missing"}
-    types = {dict: "object", list: "array", str: "string", bool: "boolean",
-             int: "integer", float: "number", type(None): "null"}
-    return {"type": types[type(value)], "value": value}
+    return {"type": JSON_TYPES[type(value)], "value": value}
 
 
 def _diff(left, right, path=""):
@@ -212,6 +212,68 @@ def _pair(phase, runs, expected, differences):
             "passed": ready and bool(cases) and counts["passed"] == len(cases)}
 
 
+MR_ATTEMPTS = 3
+_MR_TYPES = {"changes_count": "string", "prepared_at": "string", "diff_refs": "object"}
+_MR_STATUSES = {
+    "merge_status": ("unchecked", "checking", "cannot_be_merged_recheck", "can_be_merged", "cannot_be_merged"),
+    "detailed_merge_status": (
+        "approvals_syncing", "checking", "ci_must_pass", "ci_still_running", "commits_status", "conflict",
+        "discussions_not_resolved", "draft_status", "jira_association_missing", "mergeable", "merge_request_blocked",
+        "merge_time", "need_rebase", "not_approved", "not_open", "preparing", "requested_changes",
+        "security_policy_pipeline_check", "security_policy_violations", "status_checks_must_pass", "unchecked",
+        "locked_paths", "locked_lfs_files", "title_regex",
+    ),
+}
+
+
+def _mr_statuses(row):
+    return {key: row[key] if row.get(key) in known else "unknown" for key, known in _MR_STATUSES.items()}
+
+
+def _settled(row):
+    return (row["merge_status"] in ("can_be_merged", "cannot_be_merged")
+            and row["detailed_merge_status"] not in ("unknown", "checking", "unchecked", "preparing",
+                                                     "approvals_syncing", "ci_still_running", "not_open"))
+
+
+def mr_observation(body):
+    """Reduce one fresh, identity-checked response before any evidence is saved."""
+    row = _mr_statuses(body)
+    row.update({key: _typed(body.get(key, MISSING))["type"] for key in _MR_TYPES})
+    refs = body.get("diff_refs")
+    try:
+        prepared = datetime.fromisoformat(body.get("prepared_at")).tzinfo is not None
+    except (TypeError, ValueError):
+        prepared = False
+    ready = (prepared and _settled(row)
+             and isinstance(body.get("changes_count"), str) and re.fullmatch(r"[0-9]+|1000\+", body["changes_count"])
+             and isinstance(refs, dict) and refs.get("head_sha") == body.get("sha")
+             and all(isinstance(refs.get(key), str) and re.fullmatch(r"[0-9a-f]{40}", refs[key])
+                     and refs[key] != "0"*40 for key in ("base_sha", "head_sha", "start_sha")))
+    return dict(row, state="ready" if ready else "pending")
+
+
+def _mr_followup(attempts):
+    if not isinstance(attempts, list) or not 1 <= len(attempts) <= MR_ATTEMPTS:
+        raise ValueError("invalid MR observation count")
+    result = []
+    for attempt in attempts:
+        state = attempt.get("state") if isinstance(attempt, dict) else None
+        if state not in ("error", "timeout", "ready", "pending") or (result and result[-1]["state"] != "pending"):
+            raise ValueError("invalid MR observation state")
+        row = {"state": state}
+        if state in ("ready", "pending"):
+            row.update(_mr_statuses(attempt))
+            for key in _MR_TYPES:
+                if attempt.get(key) not in (*JSON_TYPES.values(), "missing"):
+                    raise ValueError("invalid MR observation type")
+                row[key] = attempt[key]
+            if state == "ready" and (not _settled(row) or not _MR_TYPES.items() <= row.items()):
+                raise ValueError("inconsistent MR observation")
+        result.append(row)
+    return result
+
+
 def _preparation(run):
     cases = run.get("cases", {})
     early = cases.get("mr.read", {}).get("body")
@@ -222,8 +284,7 @@ def _preparation(run):
     # a write in between, so a change in user-specific state is expected.
     if early.get("detailed_merge_status") != "preparing":
         return []
-    fields = ("changes_count", "prepared_at", "diff_refs", "merge_status", "detailed_merge_status")
-    return [k for k in fields if early.get(k) != late.get(k)]
+    return [k for k in (*_MR_TYPES, *_MR_STATUSES) if early.get(k) != late.get(k)]
 
 
 def active_record_confirmed(run):
@@ -456,6 +517,9 @@ def report(data, outdir):
     differences = []
     raw = data["runs"]
     runs = {label: _run(raw.get(label, {}), phase) for phase, labels in PAIRS.items() for label in labels}
+    for label in PAIRS["seed"]:
+        if "mr_followup" in raw.get(label, {}):
+            runs[label]["mr_followup"] = _mr_followup(raw[label]["mr_followup"])
     for label in PAIRS["replay"]:
         if runs[label]["startup"] == "started" and (reason := copy_error(label, raw[label].get("witness"))):
             runs[label]["errors"].append(reason)
@@ -581,6 +645,8 @@ def ci_summary(report):
                            metrics=numbers(metrics, keys), errors=len(field(run, "errors", list)))
         if codes := _ci_codes(label, run):
             runs[label]["codes"] = codes
+        if label in PAIRS["seed"] and "mr_followup" in run:
+            runs[label]["mr_followup"] = _mr_followup(run["mr_followup"])
     pairs = {}
     for phase in PAIRS:
         pair = field(field(report, "pairs"), phase)
