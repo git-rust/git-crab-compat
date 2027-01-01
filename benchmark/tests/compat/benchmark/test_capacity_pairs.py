@@ -367,6 +367,21 @@ class Pairs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "environment"):
             self.replay()
 
+        # Each exchange is internally consistent, but its limits differ from the frozen pair.
+        for field, value in (("cpu_max", "200000 100000"), ("memory_max", "4294967296")):
+            with self.subTest(limit=field):
+                docs = exchange(1, BEFORE)
+                for doc in docs[:2]:
+                    doc["environment"]["limits"][field] = value
+                for windows in docs[2]["rounds"].values():
+                    for window in windows.values():
+                        for limits in window["limits"].values():
+                            limits[field] = value
+                self.assertEqual(capacity_profile.evaluate(**fixtures.freeze(*docs))["misses"], [])
+                self.replace(1, docs)
+                with self.assertRaisesRegex(ValueError, "changed build or environment"):
+                    self.replay()
+
     def test_dropped_client_rejects_complete_looking_exchange_and_resealed_index(self):
         docs = exchange(1, BEFORE)
         del docs[0]["rounds"]["B"]["raw"]["forge"]["load"][80:100]
