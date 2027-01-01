@@ -88,6 +88,7 @@ toolchain and preloaded Cargo cache. Set `CARGO_HOME` and `RUSTUP_HOME`
 explicitly when the worker uses those directories. Keep the build output
 and log private. Store the returned receipt digest independently before
 provisioning either origin.
+For an [F02 measurement ledger](#record-origin-measurements-in-f02), pin the F01 scope before launch.
 
 ```bash
 git -C server submodule update --init -- tools/ce
@@ -110,7 +111,11 @@ driver=tests/compat/benchmark/lab_driver.py
 pinned="$(mktemp /tmp/ce-preflight-XXXXXXXX)"
 python3 -B "$driver" preflight --pin "${inputs[@]}" | tee "$pinned"
 launch="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["launch"]["sha256"])' < "$pinned")"
-python3 -B "$driver" run --disposable --expect-launch "$launch" "${inputs[@]}"
+driver_exit=0
+python3 -B "$driver" run --disposable --expect-launch "$launch" "${inputs[@]}" || driver_exit=$?
+(( driver_exit <= 1 )) || exit "$driver_exit"
+# For F02, replace the final exit with the ledger steps below.
+exit "$driver_exit"
 ```
 
 The builder stages the pinned tree through a separate Git index, excluding
@@ -383,12 +388,58 @@ a fresh run. The directory is evidence only, never a resumable checkpoint.
 [Compare two completed runs and an interruption](lab_isolation.md) using
 the saved reports and independent receipts. The offline tests simulate Docker.
 
+## Record origin measurements in F02
+
+Before a new run, [compile the F01 scope](inventory.md#build-and-compare)
+for the same candidate and driver. Set `SCOPE` to the unapproved inventory
+directory and save the first field of
+`sha256sum "$SCOPE/scope.lock.json"` independently as `SCOPE_SHA256`.
+Before the first warm-up read, the driver binds the [serial profile](samples.md)
+and sample count to `origin_label`, the F02 `run_id`. Historical logs
+cannot supply that binding.
+
+Continue the Bash script in place of `exit "$driver_exit"`. After the
+scoped stop, save the [completed F03 capture digest](lab_isolation.md#keep-independent-receipts)
+as `CAPTURE_SHA256` outside `$dest` before the next run. Keep the scope,
+capture and [ledger](ledger.md) in separate private directories outside
+the checkouts. Use canonical paths. Retain `receipt.sha256` independently
+of the ledger even when `issue` exits 1.
+
+```bash
+tool=tests/compat/benchmark/lab_measurements.py
+evidence=$(mktemp -d /tmp/ce-ledger-XXXXXXXX)
+pins=(--capture "$dest" "$CAPTURE_SHA256" --expect-launch "$launch"
+      --candidate "$candidate" --binary-sha256 "$binary_sha" --build-receipt "$receipt"
+      --samples 100 --scope "$SCOPE" --scope-sha256 "$SCOPE_SHA256" --out "$evidence/ledger")
+issue_exit=0
+issued=$(python3 -B "$tool" issue "${pins[@]}") || issue_exit=$?
+(( issue_exit <= 1 )) || exit "$issue_exit"
+python3 -c 'import json, sys; print(json.load(sys.stdin)["receipt"])' \
+  <<< "$issued" > "$evidence/receipt.sha256"
+
+read -r ledger_sha < "$evidence/receipt.sha256"
+verify_exit=0
+python3 -B "$tool" verify "${pins[@]}" --receipt "$ledger_sha" || verify_exit=$?
+(( verify_exit <= 1 )) || exit "$verify_exit"
+(( verify_exit == issue_exit )) || exit 2
+exit "$(( driver_exit || issue_exit ))"
+```
+
+Only attempt 1 of leg A contributes warm-up and timed reads from CE
+(reference) and GitCrab (candidate). B and C remain separate replays.
+`fixture_seed` hashes the seed plan and `fixture_sha256` hashes both
+origins' observed seed cases.
+
+Exit 1 preserves a negative F03 result or flags missing or unsuccessful
+reads. Exit 2 means inconclusive evidence. Even exit 0 gives zero behavioral
+passes and makes no performance or release claim.
+
 ## Coverage limits
 
 This first profile accepts only newly provisioned pairs. Dedicated object, registry and callback
 fixtures, independent job delivery, complete extension and service inventories, reproducible
-builds, paired execution of focused replays, checkpoint resume, owned URL diagnostics, E8 conversion and ledger
-integration are pending. The host supplies network isolation. Offline controls use a
+builds, paired execution of focused replays, checkpoint resume, owned URL diagnostics, E8 conversion and
+behavioral ledger integration are pending. The host supplies network isolation. Offline controls use a
 Docker double for two distinct launches, a failed B with C observed, a mid-create
 interrupt, a changed container label and an altered report. The cancellation
 controls also signal private supervisor and child processes during simulated

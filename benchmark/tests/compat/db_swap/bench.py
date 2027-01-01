@@ -18,6 +18,7 @@ import compare
 import exchange
 import lab
 import runtime_probe
+import swap_samples
 import upstream
 import workload
 
@@ -155,6 +156,14 @@ def save(data, out):
     return compare.report(data, out)
 
 
+def bind_seed(data, target):
+    if "f02" in data:
+        try:
+            swap_samples.bind(data, target)
+        except Exception as exc:
+            error(data["runs"][target], "F02 measurement", exc)
+
+
 def native_environment():
     env = {k: v for k, v in os.environ.items()
            if k in {"HOME", "PATH", "LD_LIBRARY_PATH", "PGSHAREDIR", "TMPDIR", "LANG", "LC_ALL"}}
@@ -204,6 +213,7 @@ def run(ce, out, admin, samples, data):
             exercise(runs["ce"], ce.url, ce_keys, ce.ssh, ce_work, samples, puma(ce))
         except Exception as exc:
             error(runs["ce"], "CE seed", exc)
+        bind_seed(data, "ce")
         save(data, out)
         try:
             print("A / GitCrab", flush=True)
@@ -213,6 +223,7 @@ def run(ce, out, admin, samples, data):
                                  expiry=expiry, native_cluster=native_cluster)
         except Exception as exc:
             error(runs["rust"], "GitCrab seed", exc)
+        bind_seed(data, "rust")
         save(data, out)
         try:
             runtime_probe.separate(env, runs["ce"], ce, expected=native_cluster)
@@ -286,6 +297,8 @@ def main():
         with lab.Lab().clean() as ce:
             if os.environ.get("SWAP_LAB_JOURNAL"):
                 data["origin_label"] = ce.label
+                stage = "F02 initialization"
+                swap_samples.begin(data, args.samples)
             stage = "CE runtime"
             data["runs"]["ce"]["runtime"] = runtime_probe.omnibus(ce)
             stage = "CE admin bootstrap"
