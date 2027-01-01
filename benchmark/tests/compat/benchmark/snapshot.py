@@ -251,7 +251,12 @@ class Checkpoint:
         require(type(record["version"]) is int and record["version"] == 1
                 and record["profile"] == "synthetic-pg-bare-git"
                 and record["origin"] == self.side and record["marker"] == self.marker
-                and record["stores"] == STORES, "origin or store mismatch")
+                and record.get("stores") == STORES, "origin or store mismatch")
+        match record:
+            case {"witness": {"sql": {"relation": [marker, _, _, _, _]}}}:
+                require(marker == self.marker, "wrong checkpoint witness")
+            case _:
+                raise CheckpointError("incomplete checkpoint witness")
         require(record["layers"] == {name: layer(self.archive / name) for name in LAYERS}, "layer changed")
         return record
 
