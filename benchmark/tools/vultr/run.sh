@@ -26,30 +26,9 @@ if [[ $MODE == preflight ]]; then
     exit 0
 fi
 stage clients
+source tools/vultr/server-qa.sh
 source tools/vultr/clients.sh
-(
-    cd -P server
-    export GITHUB_WORKSPACE="$PWD" GITHUB_SHA="$SERVER_SHA" CARGO_TARGET_DIR="$PWD/target"
-    stage smoke
-    python3 -B deploy/test-ce-import.py
-    python3 -B deploy/test-ce-ci-history.py
-    python3 -B deploy/test-rollback-evidence.py
-    initdb --no-locale -D "$LAB/pg-smoke" -A trust
-    if [[ $MODE == compatibility || $MODE == full ]]; then
-        stage build
-        cargo test --locked --package forge-server --test server --no-run
-        stage import
-        python3 -B deploy/ce_import.py
-        stage reviews
-        python3 -B deploy/ce_external_review.py
-        stage history
-        python3 -B deploy/ce_ci_history.py
-        stage rollback
-        cargo test --locked --test server --no-run
-        python3 -B deploy/test-ce-rollback.py baseline
-        python3 -B deploy/test-ce-rollback.py expanded
-    fi
-)
+bench_server_qa
 if [[ $MODE == performance || $MODE == full ]]; then
     stage paired
     export E8_CAPACITY=1 E8_LAB="$LAB/paired" E8_FORGE_SHA="$CANDIDATE_SHA"
