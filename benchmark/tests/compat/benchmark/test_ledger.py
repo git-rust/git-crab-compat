@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import ledger
 
@@ -78,6 +79,32 @@ class Ledger(unittest.TestCase):
 
         rows[0] = event, {"stage": "capture", "reason": "client unavailable"}
         self.assertEqual(ledger.verify(self.root, legacy_receipt(rows[0][1])), args)
+
+    def test_e8_driver_constraints_at_seal_and_verify(self):
+        direct_error = "migration diagnostics cannot stand in for replay"
+        for driver, leg, kind, error in (
+            ("e8_direct", "A", "transfer", direct_error),
+            ("e8_direct", "B", "read", direct_error),
+            ("e8_converted", "B", "transfer", "conversion is a separate leg"),
+        ):
+            run, scope, profile, rows = fixture()
+            event = dict(rows[0][0], leg=leg)
+            profile[0].update(driver=driver, legs=[leg], steps=[dict(id=event["step"], kind=kind)])
+            run["profile_sha256"] = ledger.digest(ledger.encode(profile))
+            body = rows[0][1]
+            if kind == "transfer":
+                body = dict(origin="ce", stage="copy", checkpoint_sha256="a"*64,
+                            copy_sha256="b"*64, confirmed=True)
+            observations = [(dict(event, side=side), body) for side in ledger.SIDES]
+            name = f"{driver}-{leg}-{kind}"
+            with self.subTest(seal=name), self.assertRaisesRegex(ValueError, error):
+                ledger.seal(self.root.with_name(name), run, scope, profile, observations)
+
+            legacy = self.root.with_name("legacy-" + name)
+            with patch.object(ledger, "validate_events", return_value=None):
+                receipt = ledger.seal(legacy, run, scope, profile, observations)
+            with self.subTest(verify=name), self.assertRaisesRegex(ValueError, error):
+                ledger.verify(legacy, receipt)
 
     def test_scope_driver_must_match_run(self):
         run, scope, profile, events = fixture()
