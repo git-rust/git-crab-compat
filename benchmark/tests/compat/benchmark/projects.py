@@ -171,7 +171,7 @@ def target(route, key=None, uid=None, *, runner_type=None):
     return "/api/v4" + url
 
 
-def compare(response, status, fields):
+def compare(response, status, fields, *, page=1):
     issues = []
     body = response["body"]
     ctype = response["headers"].get("content-type")
@@ -188,16 +188,18 @@ def compare(response, status, fields):
     if issues:
         return issues
     if isinstance(fields, list):
-        if not isinstance(body, list) or len(body) != len(fields):
+        ledger.require(identifier(page), "bad page")
+        expected = fields[page - 1:page]
+        if not isinstance(body, list) or len(body) != len(expected):
             issues.append("length")
-        elif fields:
+        elif expected:
             item = body[0]
             if not isinstance(item, dict) or any(
                 k not in item or ledger.encode(item[k]) != ledger.encode(v)
-                for k, v in fields[0].items()
+                for k, v in expected[0].items()
             ):
                 issues.append("member")
-        for key, want in {"x-page": "1", "x-per-page": "1", "x-total": str(len(fields))}.items():
+        for key, want in {"x-page": str(page), "x-per-page": "1", "x-total": str(len(fields))}.items():
             if response["headers"].get(key) != want:
                 issues.append(key)
         return issues
