@@ -21,8 +21,10 @@ import exchange
 import lab
 import regression
 import scope
+import swap_samples
 import upstream
 from test_compare import copy_witness
+from test_samples import PAYLOADS
 
 
 class ContractScope(unittest.TestCase):
@@ -313,6 +315,173 @@ class Orchestration(unittest.TestCase):
             self.assertEqual(result["totals"]["startup_failed"], 1)
             self.assertEqual(result["totals"]["startup_blocked"], 3)
             self.assertTrue((out/"compat_report.md").is_file())
+
+
+class SeedMeasurements(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.out = root / "report"
+        self.argv = ["bench.py", "--out", str(self.out), "--samples", "4"]
+        self.enterContext(patch("sys.argv", self.argv))
+        self.enterContext(patch.dict(os.environ, BASE_URL="", SWAP_CE_SOURCE="", SWAP_LAB_JOURNAL=str(root / "journal")))
+        self.enterContext(patch("bench.os.umask"))
+        self.enterContext(patch("bench.signal.signal"))
+        self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
+        ce = self.enterContext(patch.object(lab, "Lab")).return_value.clean.return_value.__enter__.return_value
+        ce.label = "a" * 24
+        self.enterContext(patch.object(bench.smoke, "BINARY", sys.executable))
+        self.enterContext(patch.object(bench.subprocess, "check_output", side_effect=["b" * 40, ""]))
+        self.enterContext(patch.object(bench.smoke, "cluster"))
+        self.enterContext(patch.object(bench.smoke, "run")).return_value.stdout = b"synthetic"
+        self.enterContext(patch.object(bench.runtime_probe, "omnibus", return_value={}))
+        self.enterContext(patch.object(bench.runtime_probe, "workers", return_value={}))
+        self.isolate = self.enterContext(patch.object(bench.runtime_probe, "separate"))
+        self.tokens = self.enterContext(patch.object(client, "token_set", return_value={"owner": "synthetic"}))
+        self.enterContext(patch.object(bench, "puma"))
+        self.ce = self.enterContext(patch.object(bench, "exercise", side_effect=self.measure))
+        self.rust = self.enterContext(patch.object(bench, "rust_run", side_effect=self.measure))
+        self.fence = self.enterContext(patch.object(exchange, "fence"))
+        self.replay_b = self.enterContext(patch.object(bench, "run_b", side_effect=self.replay))
+        self.replay_c = self.enterContext(patch.object(bench, "run_c", side_effect=self.replay))
+        self.events = []
+        self.samples = self.enterContext(patch.object(bench, "swap_samples"))
+        self.samples.begin.side_effect = self.begin
+        self.samples.bind.side_effect = self.bind
+        save = bench.save
+
+        def checkpoint(data, out):
+            self.events.append("save")
+            return save(data, out)
+
+        self.enterContext(patch.object(bench, "save", side_effect=checkpoint))
+
+    def begin(self, data, count):
+        self.events.append(("begin", data["origin_label"], count))
+        swap_samples.begin(data, count)
+
+    def measure(self, run, *args, **kwargs):
+        self.events.append(run["target"])
+        run["started"] = True
+        tokens = dict(owner="one", reader="two", temporary="three")
+        session = client.Client("http://127.0.0.1:1", tokens, 22, run)
+        bodies = iter(PAYLOADS * 2)
+
+        def fetch(*args, trace, **kwargs):
+            if run["target"] == "rust":
+                raise TimeoutError
+            body = next(bodies)
+            trace["received_bytes"] = len(json.dumps(body))
+            return 200, {}, body
+
+        with patch.object(client, "request", side_effect=fetch):
+            session.measure(4, lambda: 10.0)
+        return {"owner": "synthetic"}
+
+    def replay(self, ce, run, *args):
+        run["witness"] = copy_witness(run["target"])
+        if run["target"] == "C":
+            run["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
+        self.measure(run)
+
+    def bind(self, data, name):
+        self.events.append("bind-" + name)
+        swap_samples.bind(data, name)
+
+    def results(self):
+        return json.loads((self.out / "results.json").read_text())
+
+    def test_journal_binds_each_seed_before_its_checkpoint(self):
+        self.assertEqual(bench.main(), 1)
+        self.assertEqual(self.events, [("begin", "a" * 24, 4), "ce", "bind-ce", "save",
+                                       "rust", "bind-rust", "save", "B", "bind-B", "save", "C", "bind-C", "save"])
+        data = self.results()
+        records = swap_samples.records(data, 4)
+        self.assertEqual(len(records), 16)
+        self.assertTrue(all(event["state"] == "observed" for event, _ in records))
+        self.assertEqual([body["completed"] for _, body in records], [True] * 8 + [False] * 8)
+        for leg in ("B", "C"):
+            profile, = swap_samples.profile(4, leg=leg)
+            self.assertEqual(profile["legs"], [leg])
+            replay = swap_samples.records(data, 4, leg=leg)
+            self.assertEqual([(event["leg"], event["side"], event["state"]) for event, _ in replay],
+                             [(leg, "reference", "missing")] * 8 + [(leg, "candidate", "observed")] * 8)
+        for name in ("diff.json", "compat_report.md"):
+            report = (self.out / name).read_text()
+            self.assertNotIn(data["f02"]["run_id"], report)
+            for digest in data["f02"]["bindings"].values():
+                self.assertNotIn(digest, report)
+
+    def test_failed_seed_still_binds_absence(self):
+        self.ce.side_effect = self.rust.side_effect = ValueError("fixture")
+        self.assertEqual(bench.main(), 1)
+        data = self.results()
+        for name in ("ce", "rust"):
+            self.assertTrue(data["runs"][name]["errors"])
+        records = swap_samples.records(data, 4)
+        self.assertEqual(len(records), 16)
+        self.assertTrue(all(event["state"] == "missing" for event, _ in records))
+        self.replay_c.assert_not_called()
+        self.assertNotIn("bind-C", self.events)
+        self.assertNotIn("C", data["f02"]["bindings"])
+
+    def test_failed_b_still_binds_missing_measurements_and_runs_c(self):
+        def startup_failure(ce, run, *args):
+            run.update(started=False, witness=copy_witness("B"))
+            raise TimeoutError("fixture")
+
+        self.replay_b.side_effect = startup_failure
+        self.assertEqual(bench.main(), 1)
+        data = self.results()
+        self.assertTrue(data["runs"]["B"]["errors"])
+        self.assertEqual(self.events[-5:], ["bind-B", "save", "C", "bind-C", "save"])
+        for leg, state in (("B", "missing"), ("C", "observed")):
+            records = swap_samples.records(data, 4, leg=leg)
+            self.assertEqual([e["state"] for e, _ in records if e["side"] == "candidate"], [state] * 8)
+
+    def test_failed_fence_does_not_bind_unattempted_replays(self):
+        self.fence.side_effect = ValueError("fixture")
+        self.assertEqual(bench.main(), 1)
+        self.replay_b.assert_not_called()
+        self.replay_c.assert_not_called()
+        self.assertEqual(self.samples.bind.call_count, 2)
+        self.assertEqual(set(self.results()["f02"]["bindings"]), {"ce", "rust"})
+
+    def test_missing_ce_credentials_skip_only_b(self):
+        self.tokens.side_effect = ValueError("fixture")
+        self.assertEqual(bench.main(), 1)
+        self.replay_b.assert_not_called()
+        self.replay_c.assert_called_once()
+        self.assertNotIn("bind-B", self.events)
+        self.assertEqual(set(self.results()["f02"]["bindings"]), {"ce", "rust", "C"})
+
+    def test_binding_failure_preserves_primary_evidence(self):
+        self.samples.bind.side_effect = ValueError("private-measurement")
+        self.assertEqual(bench.main(), 1)
+        data = self.results()
+        for name in ("ce", "rust", "B", "C"):
+            self.assertEqual(len(data["runs"][name]["performance"]["raw"]["requests"]), 8)
+            self.assertTrue(any("F02 measurement ValueError" in error for error in data["runs"][name]["errors"]))
+        self.assertNotIn("private-measurement", (self.out / "diff.json").read_text())
+
+    def test_isolation_failure_does_not_bind_unattempted_seeds(self):
+        self.isolate.side_effect = ValueError("fixture")
+        self.assertEqual(bench.main(), 1)
+        self.samples.begin.assert_called_once()
+        self.samples.bind.assert_not_called()
+
+    def test_unjournalled_exchange_has_no_measurement_binding(self):
+        del os.environ["SWAP_LAB_JOURNAL"]
+        self.assertEqual(bench.main(), 1)
+        self.assertNotIn("f02", self.results())
+        self.assertEqual(self.samples.mock_calls, [])
+
+    def test_standalone_probe_has_no_measurement_binding(self):
+        self.argv.extend(["--base-url", "http://127.0.0.1:1", "--disposable"])
+        self.ce.side_effect = None
+        with patch.object(client, "from_env"):
+            self.assertEqual(bench.main(), 0)
+        self.assertNotIn("f02", self.results())
+        self.assertEqual(self.samples.mock_calls, [])
 
 
 class Regression(unittest.TestCase):
