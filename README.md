@@ -37,14 +37,23 @@ When this repository is checked out at `tools/ce`, run the [reference stack](htt
 docker compose -f qa/ce-web.compose.yaml up -d --build --wait --wait-timeout 720
 ```
 
-The Gitaly adapter and work item library build independently. From this repository's root, build Linux artifacts for the CE container's architecture.
+### Run the isolated CE adapter lab
+
+The Gitaly adapter and work item library build independently of GitCrab. To repeat the [CI check](.github/workflows/adapter-lab.yml), use a disposable Linux x86_64 machine with local Docker, Python 3.11 or later, Ruby and Rust 1.100.0. Run from this repository's root.
 
 ```sh
+set -eu
+export RUSTUP_TOOLCHAIN=1.100.0 CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+CARGO_TARGET_DIR=$(mktemp -d)
+export CARGO_TARGET_DIR
 cargo build --locked --manifest-path interop/gitaly/Cargo.toml
 cargo build --locked --manifest-path interop/ce-work-items/Cargo.toml
+python3 -B gitaly/adapter_lab.py "$CARGO_TARGET_DIR/debug"
 ```
 
-The [Gitaly labs](interop/gitaly/README.md) use `interop/gitaly/target/debug/forge-gitaly` by default. Set `GITALY_BIN` for another build. Work item probes require `FORGE_CE_WORK_ITEM_LIB` pointing to the built `libforge_ce_work_items.so`.
+The lab starts GitLab CE 19.6.2 with `--network none` and synthetic data. It compares proxied reads with Gitaly, checks refs and branch operations, and verifies work item creation and rollback in the Puma fixture without a browser. GitCrab compatibility requires a separate paired run.
+
+The [manual Gitaly labs](interop/gitaly/README.md) use `interop/gitaly/target/debug/forge-gitaly` by default. For the build above, set `GITALY_BIN` to `$CARGO_TARGET_DIR/debug/forge-gitaly` and `FORGE_CE_WORK_ITEM_LIB` to `$CARGO_TARGET_DIR/debug/libforge_ce_work_items.so` for work item probes.
 
 ## Develop
 
