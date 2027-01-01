@@ -81,6 +81,10 @@ def provenance(lab, initial, seeds, run_id, started_ns, *, profile=None, git_too
     if git_tools is not None:
         config["git"] = git_tools
         config["git_urls"] = GIT_URLS
+    if any(case["driver"] == "browser" for case in profile):
+        import browser_runtime
+
+        config["browser"] = browser_runtime.config(lab)
     run = dict(version=1, run_id=run_id, runtime="docker", clock="monotonic_ns", fixture_seed=commit,
                source_dirty=False, ce_sha=ledger.CE, gitcrab_sha=server, driver_sha=driver,
                plan_sha256=scope["plan_sha256"], scope_sha256=digest(scope), profile_sha256=digest(profile),

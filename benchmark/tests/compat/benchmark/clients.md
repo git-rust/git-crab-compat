@@ -60,6 +60,29 @@ the actual Git version in `git.tool.version` and the executable digest in
 [pinned Git 2.56.1 client](clients.tsv), owner pushes, rejected Reporter
 writes, fetches and SSH checks.
 
+## Paired browser diagnostic
+
+The [paired workflow](rest.md#run-the-paired-rest-diagnostic-in-a-pull-request-92)
+runs one `browser.sign_in.anonymous` case. On each side,
+[browser_runtime.py](../../../tools/vultr/browser_runtime.py) starts a separate
+Chromium container sharing only that server's network namespace. Playwright
+1.66.1 uses the `en-US` locale and a 1280 × 720 viewport.
+
+[The probe](../../../tools/vultr/browser_probe.cjs) opens the public sign-in
+page once per server with an anonymous `GET /users/sign_in`. It allows
+same-origin resources and rejects redirects. It checks the route, form,
+username field and submit control without submitting the form.
+[browser_evidence.py](../../../tools/vultr/browser_evidence.py) records two
+observations for leg A, attempt 1. After container cleanup, the driver
+verifies the separate F02 receipt and reports the observed Playwright and
+Chromium versions. This case earns zero behavioral passes. Full T04 browser
+coverage and the T05 client matrix still require separate runs.
+
+Local runs of `rest_pair.py` require the same `playwright-core` 1.66.1
+archive at `$lab/playwright-core.tgz` before startup. Use the
+[workflow download and SHA-256 check](../../../../.github/workflows/rest-pair.yml)
+with the pin from [clients.sh](../../../tools/vultr/clients.sh).
+
 ## Exercise both Git transports
 
 [clients_git.py](clients_git.py) uses the [DB Swap Git helpers](../db_swap/git_ops.py)

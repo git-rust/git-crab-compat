@@ -1,4 +1,4 @@
-"""Synthetic REST and Git pair. All Docker, clock and evidence operations are local doubles."""
+"""Synthetic REST, Git and browser pair. Docker and browser operations are local doubles."""
 from collections import Counter
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import browser_evidence
 import git_evidence
 import preflight_runtime
 from rest_evidence import Pins
@@ -52,8 +53,11 @@ class Pair(unittest.TestCase):
         self.evidence = Mock()
         self.users = Mock()
         self.git = Mock(wraps=git_evidence)
+        self.browser = Mock(wraps=browser_evidence)
+        self.browser_runtime = Mock()
         self.enterContext(patch.dict(sys.modules, rest_evidence=self.evidence, users_evidence=self.users,
-                                     git_evidence=self.git))
+                                     git_evidence=self.git, browser_evidence=self.browser,
+                                     browser_runtime=self.browser_runtime))
         self.evidence.capture.side_effect = self.capture
         self.evidence.verify.side_effect = self.verify
         self.users.capture.side_effect = self.capture_users
@@ -68,6 +72,15 @@ class Pair(unittest.TestCase):
         self.tool = dict(version="2.45.1", sha256="7"*64)
         self.git_result = dict(self.git_pins._asdict(), statuses=Counter(match=1), observed=4,
                                behavioral_passes=0, tool=self.tool)
+        self.browser_runtime.prepare.side_effect = lambda lab: self.events.append("prepare-browser")
+        self.browser_runtime.read.side_effect = self.read_browser
+        self.browser.capture.side_effect = self.capture_browser
+        self.browser.verify.side_effect = self.verify_browser
+        self.browser_pins = Pins("8"*64, "9"*64, "a"*64)
+        checks = dict(status=200, route=True, login=True, form=True, username=True, submit=True, blocked=0)
+        self.browser_result = dict(self.browser_pins._asdict(), statuses={"match": 1}, observed=2,
+                                   checks={"reference": checks.copy(), "candidate": checks.copy()},
+                                   behavioral_passes=0, tool=dict(playwright="1.66.1", chromium="159.0.0.0"))
         self.expected = object()
         self.summary = SUMMARY
         self.seeds = {side: {"project": i, "commit": "f"*40} for i, side in enumerate(IDS, 1)}
@@ -168,6 +181,18 @@ class Pair(unittest.TestCase):
                 self.assertEqual(read(side, operation), self.git_response)
         return self.git_pins
 
+    def read_browser(self, lab, side, cid, netns):
+        self.assertEqual((lab, cid, netns), (self.lab, IDS[side], self.facts(side, cid)["netns"]))
+        self.events.append("browser-" + side)
+        return {"private": side}
+
+    def capture_browser(self, lab, initial, seeds, read):
+        self.assertEqual((lab, initial, seeds), self.git.capture.call_args.args[:3])
+        self.events.append("capture-browser")
+        self.assertEqual(read("reference"), {"private": "ce"})
+        self.assertEqual(read("candidate"), {"private": "forge"})
+        return self.browser_pins
+
     @property
     def plan(self):
         return json.loads((self.inputs / "rest_plan.json").read_text())
@@ -193,11 +218,19 @@ class Pair(unittest.TestCase):
         self.events.append("verify-git")
         return self.git_result
 
+    def verify_browser(self, lab, pins):
+        self.assertEqual(lab, self.lab)
+        self.assertIs(pins, self.browser_pins)
+        self.assertEqual(self.events[-5:], ["cleanup-forge", "cleanup-ce", "verify", "verify-users", "verify-git"])
+        self.events.append("verify-browser")
+        return self.browser_result
+
     def assert_receipts(self):
-        first, second, third = self.stdout.getvalue().splitlines()
+        first, second, third, fourth = self.stdout.getvalue().splitlines()
         self.assertEqual(first, self.summary)
         self.assertEqual(json.loads(second), {"users": self.users_result})
         self.assertEqual(json.loads(third), {"git": self.git_result})
+        self.assertEqual(json.loads(fourth), {"browser": self.browser_result})
         self.assertNotIn("private", self.stdout.getvalue())
 
     def rejected(self):
@@ -210,6 +243,7 @@ class Pair(unittest.TestCase):
         self.evidence.verify.assert_not_called()
         self.users.verify.assert_not_called()
         self.git.verify.assert_not_called()
+        self.browser.verify.assert_not_called()
 
     def test_exact_plan_and_both_cleanups_before_summary(self):
         self.assertEqual(rest_pair.main([str(self.lab)]), 0, self.stderr.getvalue())
@@ -222,13 +256,17 @@ class Pair(unittest.TestCase):
         expected = {(role, route.split()[0], target) for role in plan.ROLES for route in plan.ROUTES
                     for target in plan.targets(role, route).values()}
         self.assertEqual([tuple(row) for row in self.plan], sorted(expected))
-        self.assertEqual(self.events, ["start-ce", "start-forge", "seed-ce", "seed-forge", "capture",
+        self.assertEqual(self.events, ["prepare-browser", "start-ce", "start-forge", "seed-ce", "seed-forge", "capture",
                                        *(["read-ce"] * len(expected)), *(["read-forge"] * len(expected)),
                                        "capture-users", *(["user-ce"] * 5), *(["user-forge"] * 5),
                                        "capture-git", "git-ce", "git-forge", "git-ce", "git-ce", "git-forge", "git-forge",
+                                       "capture-browser", "browser-ce", "browser-forge",
                                        "finish-ce", "finish-forge", "cleanup-forge", "cleanup-ce",
-                                       "verify", "verify-users", "verify-git"])
+                                       "verify", "verify-users", "verify-git", "verify-browser"])
         self.git.check_tool.assert_called_once_with(self.tool)
+        self.browser_runtime.prepare.assert_called_once_with(self.lab)
+        self.browser.check_tool.assert_called_once_with(self.browser_result["tool"])
+        self.browser.check_checks.assert_called_once_with(self.browser_result["checks"])
 
     def test_isolation_failure_prevents_writes(self):
         with patch.object(rest_pair.preflight, "controls", side_effect=ValueError("private")):
@@ -338,7 +376,7 @@ class Pair(unittest.TestCase):
         self.assertEqual(rest_pair.main([str(self.lab)]), 2)
         self.assertEqual(self.stdout.getvalue(), "")
 
-    def test_git_difference_keeps_all_three_receipts(self):
+    def test_git_difference_keeps_all_receipts(self):
         self.git_result["statuses"] = Counter(difference=1)
         self.assertEqual(rest_pair.main([str(self.lab)]), 1)
         self.assert_receipts()
@@ -385,14 +423,116 @@ class Pair(unittest.TestCase):
                 self.assertEqual(self.stdout.getvalue(), "")
                 self.assertEqual(self.stderr.getvalue().splitlines()[-1], "verify-git")
 
-    def test_git_rejects_malformed_receipt_without_partial_output(self):
-        for change in (dict(receipt=self.pins.receipt), dict(extra="private"), dict(observed=6), dict(observed=4.0),
-                       dict(behavioral_passes=False), dict(statuses={"match": True}), dict(statuses={"match": 2})):
-            with self.subTest(change=change), patch.dict(self.git_result, change):
+    def assert_bad_client_receipts(self, result, stage):
+        for change in (dict(receipt=self.pins.receipt), dict(extra="private"), dict(observed=6),
+                       dict(observed=float(result["observed"])), dict(behavioral_passes=False),
+                       dict(statuses={"match": True}), dict(statuses={"match": 2})):
+            with self.subTest(change=change), patch.dict(result, change):
                 self.new_lab()
                 self.assertEqual(rest_pair.main([str(self.lab)]), 2)
                 self.assertEqual(self.stdout.getvalue(), "")
-                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "verify-git")
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], stage)
+
+    def test_git_rejects_malformed_receipt_without_partial_output(self):
+        self.assert_bad_client_receipts(self.git_result, "verify-git")
+
+    def test_browser_prepare_failure_prevents_starting_either_server(self):
+        self.browser_runtime.prepare.side_effect = ValueError("private")
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.runtime.container.assert_not_called()
+        self.assertEqual(self.stderr.getvalue(), "prepare-browser\n")
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_browser_only_accepts_plan_sides(self):
+        for side in ("private", "ce", "forge"):
+            with self.subTest(side=side):
+                self.browser.capture.side_effect = lambda *a: a[-1](side)
+                self.rejected()
+                self.browser_runtime.read.assert_not_called()
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "capture-browser")
+
+    def test_browser_checks_ownership_immediately_before_read(self):
+        def lose_owner(lab, initial, seeds, read):
+            self.owners.clear()
+            return read("candidate")
+
+        self.browser.capture.side_effect = lose_owner
+        self.rejected()
+        self.browser_runtime.read.assert_not_called()
+        self.assertEqual(self.stderr.getvalue(), "browser-forge\n")
+
+    def test_browser_rejects_server_restart_during_read_before_next_probe(self):
+        def restart(lab, side, cid, netns):
+            self.states[cid] = self.states[cid].replace("2026", "2027")
+            return self.read_browser(lab, side, cid, netns)
+
+        self.browser_runtime.read.side_effect = restart
+        self.rejected()
+        self.assertNotIn("browser-forge", self.events)
+        self.assertEqual(self.stderr.getvalue(), "browser-ce\n")
+
+    def test_browser_interruption_runs_both_cleanups(self):
+        self.browser_runtime.read.side_effect = KeyboardInterrupt("private")
+        self.rejected()
+        self.assertEqual(self.stderr.getvalue(), "browser-ce\n")
+
+    def test_browser_difference_fails_even_if_other_clients_match(self):
+        self.browser_result["statuses"] = {"difference": 1}
+        self.browser_result["checks"]["candidate"]["login"] = False
+        self.assertEqual(rest_pair.main([str(self.lab)]), 1)
+        self.assert_receipts()
+
+    def test_browser_bad_oracle_overrides_git_difference(self):
+        self.git_result["statuses"] = {"difference": 1}
+        self.browser_result["statuses"] = {"invalid_oracle": 1}
+        self.browser_result["checks"]["reference"]["status"] = 503
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assert_receipts()
+
+    def test_browser_checks_reject_missing_sides_extra_fields_and_wrong_types(self):
+        pair = self.browser_result["checks"]
+        row = pair["candidate"]
+        for change in ({"reference": row}, dict(pair, extra="private"), dict(pair, reference=dict(row, status=True)),
+                       dict(pair, candidate=dict(row, blocked=False)), dict(pair, reference=dict(row, submit=1)),
+                       dict(pair, candidate=dict(row, extra="private"))):
+            with self.subTest(change=change), patch.dict(self.browser_result, checks=change):
+                self.new_lab()
+                self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+                self.browser.check_checks.assert_called_with(change)
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "verify-browser")
+
+    def test_only_browser_receipt_accepts_checks(self):
+        for result, stage in ((self.users_result, "verify-users"), (self.git_result, "verify-git")):
+            with self.subTest(stage=stage), patch.dict(result, checks=self.browser_result["checks"]):
+                self.new_lab()
+                self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], stage)
+
+    def test_browser_receipt_requires_checks(self):
+        del self.browser_result["checks"]
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), "verify-browser\n")
+
+    def test_browser_rejects_unverified_tool_without_partial_output(self):
+        for change in (dict(playwright="1.66.0"), dict(chromium="159.0.0.0\nprivate"), dict(extra="private")):
+            with self.subTest(change=change), patch.dict(self.browser_result["tool"], change):
+                self.new_lab()
+                self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+                self.browser.check_tool.assert_called_with(self.browser_result["tool"])
+                self.assertEqual(self.stdout.getvalue(), "")
+                self.assertEqual(self.stderr.getvalue().splitlines()[-1], "verify-browser")
+
+    def test_browser_verification_failure_never_prints_partial_receipts(self):
+        self.browser.verify.side_effect = ValueError("private")
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), "verify-browser\n")
+
+    def test_browser_rejects_malformed_receipt_without_partial_output(self):
+        self.assert_bad_client_receipts(self.browser_result, "verify-browser")
 
     def test_rejects_replaced_stopped_or_relabelled_container_before_read(self):
         cid = IDS["ce"]

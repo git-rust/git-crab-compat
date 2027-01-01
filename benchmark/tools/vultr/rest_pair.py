@@ -1,4 +1,4 @@
-"""Capture reviewed REST and Git probes on a disposable, loopback-only pair."""
+"""Capture reviewed REST, Git and browser probes on a disposable, loopback-only pair."""
 from contextlib import ExitStack
 from pathlib import Path
 import signal
@@ -66,21 +66,25 @@ def outcome(statuses, total):
     return int("difference" in statuses)
 
 
-def diagnostic_outcome(result, pins, *, cases, observed, extra=()):
+def diagnostic_outcome(result, pins, *, cases, observed, **validators):
     hashes = pins._asdict()
     preflight.fields(hashes, ("receipt", "run_sha256", "metadata_sha256"))
-    preflight.fields(result, (*hashes, "statuses", "observed", "behavioral_passes", *extra))
+    preflight.fields(result, (*hashes, "statuses", "observed", "behavioral_passes", *validators))
     for key, value in hashes.items():
         preflight.digest(value)
         preflight.require(result[key] == value)
     preflight.require(type(result["observed"]) is int and result["observed"] == observed)
     preflight.require(type(result["behavioral_passes"]) is int and result["behavioral_passes"] == 0)
+    for key, validate in validators.items():
+        validate(result[key])
     return outcome(result["statuses"], cases)
 
 
 def main(args):
     stage = "arguments"
     try:
+        import browser_evidence
+        import browser_runtime
         import git_evidence
         import rest_evidence
         import users_evidence
@@ -96,6 +100,8 @@ def main(args):
             clock = lab / "clock"
             clock.mkdir(mode=0o700)
             preflight.check_clock(preflight_clock.verify(clock))
+            stage = "prepare-browser"
+            browser_runtime.prepare(lab)
             stage = "start-ce"
             with runtime.container("ce", inputs) as ce:
                 stage = "start-forge"
@@ -140,6 +146,18 @@ def main(args):
                         stage = "capture-git"
                         return row
 
+                    def read_browser(side):
+                        nonlocal stage
+                        preflight.require(side in SIDES)
+                        server = SIDES[side]
+                        stage = "browser-" + server
+                        cid = ids[server]
+                        preflight.require(identity(cid) == bound[server])
+                        row = browser_runtime.read(lab, server, cid, initial[server]["netns"])
+                        preflight.require(identity(cid) == bound[server])
+                        stage = "capture-browser"
+                        return row
+
                     seeds = {}
                     for side in ids:
                         stage = "seed-" + side
@@ -155,6 +173,8 @@ def main(args):
                     user_pins = users_evidence.capture(lab, initial, seeds, read_user)
                     stage = "capture-git"
                     git_pins = git_evidence.capture(lab, initial, seeds, read_git)
+                    stage = "capture-browser"
+                    browser_pins = browser_evidence.capture(lab, initial, seeds, read_browser)
                     for side in ids:
                         stage = "finish-" + side
                         preflight.require(fixture(side, "finish") == "ready")
@@ -169,12 +189,19 @@ def main(args):
             users_summary = ledger.encode({"users": users}).decode().strip()
             stage = "verify-git"
             git = git_evidence.verify(lab, git_pins)
-            status = max(status, diagnostic_outcome(git, git_pins, cases=1, observed=4, extra=("tool",)))
-            git_evidence.check_tool(git["tool"])
+            status = max(status, diagnostic_outcome(git, git_pins, cases=1, observed=4,
+                                                    tool=git_evidence.check_tool))
             git_summary = ledger.encode({"git": git}).decode().strip()
+            stage = "verify-browser"
+            browser = browser_evidence.verify(lab, browser_pins)
+            status = max(status, diagnostic_outcome(browser, browser_pins, cases=1, observed=2,
+                                                    tool=browser_evidence.check_tool,
+                                                    checks=browser_evidence.check_checks))
+            browser_summary = ledger.encode({"browser": browser}).decode().strip()
         print(summary)
         print(users_summary)
         print(git_summary)
+        print(browser_summary)
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         if type(error) is RuntimeError and error.args in [(code,) for code in FAILURES]:
             stage += " " + error.args[0]
