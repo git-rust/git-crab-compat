@@ -147,6 +147,7 @@ def accepted_events(events):
         intent, response = events[2*index:2*index+2]
         status = "response_discarded" if n == IDS[-1] else "acknowledged"
         snapshot.require(intent["status"] == "intent" and response["status"] == status
+                         and isinstance(intent["value"], dict) and intent["value"].get("operation") == f"write-{n}"
                          and ledger.encode(intent["value"]) == ledger.encode(response["value"]),
                          "ledger response mismatch")
         result.append(intent["value"])
