@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import conversion
 import ledger
 import migration_ci as ci
 import snapshot
@@ -59,6 +60,31 @@ class History(unittest.TestCase):
                 ci.check_preview(bad, True, (reason, 101))
         with self.assertRaises(snapshot.CheckpointError):
             ci.check_preview(clean, False)
+
+    def test_ci_receipt_binds_only_the_selected_migration_sources(self):
+        candidate = "a"*40
+        old = "migrations/0239_import_ci_history.sql"
+        legacy = {239: dict(source=old, sha384="1"*96)}
+
+        def pins(sources):
+            def blob(repo, action, kind, ref):
+                self.assertEqual((repo, action, kind), (ci.schema.ROOT / "server", "cat-file", "blob"))
+                self.assertTrue(ref.startswith(candidate+":"))
+                return ref.encode()
+
+            with patch.object(ci.schema, "native_sources", return_value=sources), patch.object(ci.schema, "git", blob):
+                profile, files = ci.candidate_sources(candidate)
+            return profile, {path: digest for path, digest in files.items() if path.startswith("migrations/")}
+
+        self.assertEqual(pins(legacy), ("legacy_0239", {old: ledger.digest(f"{candidate}:{old}".encode())}))
+        fresh = conversion.BASELINE_SOURCES
+        paths = ("migrations/0401_schema.sql", "migrations/0402_integrity.sql", "migrations/0403_defaults.sql")
+        self.assertEqual(pins(fresh), ("baseline_401_403", {
+            path: ledger.digest(f"{candidate}:{path}".encode()) for path in paths}))
+        for invalid in ({}, legacy | fresh, {401: fresh[401], 402: fresh[402]},
+                        fresh | {402: dict(fresh[402], sha384="0"*96)}, {239: dict(legacy[239], source="other.sql")}):
+            with self.subTest(versions=sorted(invalid)), self.assertRaises(ValueError):
+                pins(invalid)
 
     def test_sql_projection_includes_history_actor_git_and_receipt(self):
         row = ci.expected(self.rows[0], 1)

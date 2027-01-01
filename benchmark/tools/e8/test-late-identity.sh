@@ -53,8 +53,11 @@ SQL
 bash "$driver" verify
 src -c 'UPDATE _sqlx_migrations SET version=388'
 reject import 'future schema'
-src <<'SQL'
+legacy=true
+if [[ -f migrations/0403_defaults.sql ]]; then legacy=false; fi
+src -v legacy="$legacy" <<'SQL'
 UPDATE _sqlx_migrations SET version=387;
+\if :legacy
 CREATE TABLE accounts(username text PRIMARY KEY, api_id bigint UNIQUE, blocked boolean DEFAULT false);
 CREATE TABLE namespaces(id bigint PRIMARY KEY, kind text, personal_owner text, parent_id bigint, full_path text,
                         deletion_marked_at timestamptz);
@@ -72,6 +75,29 @@ BEGIN;
 \i migrations/0386_group_shared_runners.sql
 \i migrations/0387_project_shared_runners.sql
 COMMIT;
+\else
+-- The identity model assigns synthetic IDs and intentionally mutates them.
+-- Use the baseline columns and defaults without its generated IDs or routes.
+BEGIN;
+\i migrations/0401_schema.sql
+\i migrations/0402_integrity.sql
+\i migrations/0403_defaults.sql
+CREATE SCHEMA fixture;
+ALTER DATABASE postgres SET search_path = fixture, public;
+SET search_path = fixture, public;
+CREATE TABLE fixture.accounts (LIKE public.accounts INCLUDING DEFAULTS);
+ALTER TABLE accounts ALTER COLUMN token_digest SET DEFAULT 'token',
+    ALTER COLUMN created_at SET DEFAULT '2025-01-01';
+CREATE TABLE fixture.namespaces (LIKE public.namespaces INCLUDING DEFAULTS);
+ALTER TABLE namespaces ALTER COLUMN path SET DEFAULT 'fixture', ALTER COLUMN name SET DEFAULT 'Fixture',
+    ALTER COLUMN traversal_ids SET DEFAULT '{}';
+CREATE TABLE fixture.projects (LIKE public.projects INCLUDING DEFAULTS);
+CREATE TABLE fixture.members (LIKE public.members INCLUDING DEFAULTS);
+CREATE TABLE fixture.membership_requests (LIKE public.membership_requests INCLUDING DEFAULTS INCLUDING IDENTITY);
+CREATE TABLE fixture.gitlab_account_imports (LIKE public.gitlab_account_imports INCLUDING DEFAULTS);
+CREATE TABLE fixture.gitlab_repository_import_projects (LIKE public.gitlab_repository_import_projects);
+COMMIT;
+\endif
 INSERT INTO accounts(username,api_id) VALUES('owner',1),('developer',2),('reporter',3),('outsider',4);
 UPDATE accounts SET current_sign_in_at='2026-03-03 02:00:00.123456+02',
     last_sign_in_at='2026-03-01 00:01:02+00',last_activity_on='2026-03-03',
@@ -82,7 +108,7 @@ UPDATE accounts SET current_sign_in_at='2026-02-10 03:00:00+00',last_sign_in_at=
     WHERE username='reporter';
 INSERT INTO namespaces(id,kind,personal_owner,full_path) SELECT api_id+10,'user',username,username FROM accounts;
 INSERT INTO namespaces(id,kind,full_path,deletion_marked_at) VALUES(15,'group','e712345678-team-deletion_scheduled-15',now());
-INSERT INTO projects SELECT md5(i::text)::uuid,i+100,11,'owner','e712345678-'||kind
+INSERT INTO projects(id,api_id,namespace_id,owner,name) SELECT md5(i::text)::uuid,i+100,11,'owner','e712345678-'||kind
     FROM (VALUES(1,'git'),(2,'registry'),(3,'ui'),(4,'ci')) p(i,kind);
 INSERT INTO members SELECT p.id,a.username,CASE WHEN a.api_id=2 THEN 'writer' ELSE 'reader' END,NULL,
     timestamptz '2026-03-01 00:00:00.123456+00'+(p.api_id+a.api_id)*interval '1 minute',
@@ -211,12 +237,14 @@ reject import 'lost receipt'
 reject verify 'lost receipt'
 echo 'Verified four accounts, four direct members, runner defaults, read-only replay and identity drift.'
 
-src <<'SQL'
+src -v legacy="$legacy" <<'SQL'
+\if :legacy
 ALTER TABLE accounts ADD COLUMN created_at timestamptz NOT NULL DEFAULT '2025-01-01';
 \i migrations/0388_project_remove_source_branch.sql
 \i migrations/0389_membership_requests.sql
 \i migrations/0390_account_updated_at.sql
 \i migrations/0392_project_ci_controls.sql
+\endif
 UPDATE _sqlx_migrations SET version=395;
 UPDATE projects SET remove_source_branch_after_merge=true;
 UPDATE accounts SET updated_at=timestamptz '2026-11-01 02:00:00.123450+03'+api_id*interval '1 microsecond';
@@ -267,6 +295,10 @@ expected_schema=399
 if [[ -f migrations/0400_group_default_branch.sql ]]; then
     expected_schema=400
     src -f migrations/0400_group_default_branch.sql -c 'UPDATE _sqlx_migrations SET version=400'
+    bash "$driver" verify
+elif [[ $legacy == false ]]; then
+    expected_schema=403
+    src -c 'UPDATE _sqlx_migrations SET version=403'
     bash "$driver" verify
 fi
 drift src 'UPDATE projects SET group_runners_enabled=false WHERE api_id=101' 'UPDATE projects SET group_runners_enabled=true'
@@ -332,19 +364,23 @@ SQL
     [[ $(src -c 'SELECT count(*) FROM members m JOIN gitlab_member_imports i ON m.project_id=i.project_id AND
                  m.username=i.username AND m.created_at=i.source_created_at WHERE m.created_by_id IS NULL') == 4 ]]
 else
-    src <<'SQL'
+    src -v legacy="$legacy" <<'SQL'
+\if :legacy
 ALTER TABLE accounts ADD COLUMN primary_email text, ADD COLUMN external boolean DEFAULT false,
     ADD COLUMN instance_admin boolean DEFAULT false, ADD COLUMN resource_bot boolean DEFAULT false,
     ADD COLUMN token_digest bytea DEFAULT 'token', ADD COLUMN password_hash text;
+\endif
 UPDATE accounts SET current_sign_in_at=NULL,last_sign_in_at=NULL,last_activity_on=NULL,
     account_confirmed_at=NULL,color_scheme_id=NULL,sign_ins_tracked_from_creation=true,
     primary_email=CASE WHEN api_id<>4 THEN username||'@example.invalid' END;
 UPDATE members SET created_by_id=NULL;
 UPDATE projects SET api_id=api_id+100;
 UPDATE namespaces SET id=55,full_path='e712345678-team-deletion_scheduled-55' WHERE id=15;
+\if :legacy
 \i migrations/0098_gitlab_account_imports.sql
 \i migrations/0303_restricted_account_imports.sql
 \i migrations/0238_import_project_identities.sql
+\endif
 INSERT INTO gitlab_account_imports SELECT 'e712345678',api_id+40,username,false FROM accounts;
 INSERT INTO gitlab_repository_import_projects SELECT api_id,'e712345678',id FROM projects;
 CREATE TABLE gitlab_member_imports AS SELECT p.id AS project_id,p.api_id AS source_container,
@@ -367,7 +403,7 @@ refuse_forward() {
 }
 refuse_forward verify 'no input'
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
-if [[ $expected_schema == 400 ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 403 ]]; then
     capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
     ce -c "INSERT INTO namespace_settings VALUES(55,'release')"
     refuse_forward import 'unsupported CE group default branch'
@@ -422,7 +458,7 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
-if [[ $expected_schema == 400 ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 403 ]]; then
     mkdir "$root/legacy"
     for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
         jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"

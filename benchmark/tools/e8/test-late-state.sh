@@ -1,8 +1,8 @@
 # shellcheck shell=bash
-# Sourced by test-schema.sh for the isolated 387, 399 and 400 databases.
+# Sourced by test-schema.sh for the isolated databases.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
-[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 ) &&
+[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 || $PGDATABASE == current_403 ) &&
    $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
 source_sql <<'SQL'
 INSERT INTO accounts(username,token_digest) VALUES ('reader',sha256(gen_random_uuid()::text::bytea));

@@ -55,6 +55,8 @@ def reference(args):
 
 def projections(versions):
     """Predict all observed synthetic fields from the actual source sequence, including its holes."""
+    ledger.require(310 in versions and 321 in versions and max(versions) < 401,
+                   "unsupported control set")
     forward = [dict(control=name, marker_matches=name != "marker", profile_matches=name != "release_links")
                for name in ("baseline", "marker", "release_links")]
     cases = [(v, "baseline", "accepted" if v <= inventory.LIMIT else "unsupported")

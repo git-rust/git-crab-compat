@@ -14,6 +14,7 @@ import subprocess
 import time
 import zipfile
 
+import conversion
 import conversion_grants as git
 import fixtures_local as lab
 import ledger
@@ -388,13 +389,27 @@ def observe(home, env, binary, tokens, rows, fault, totals):
     return dispositions(rows, observed)
 
 
+def candidate_sources(candidate):
+    expected = schema.native_sources(candidate)
+    if conversion.fresh_baseline(expected):
+        profile = "baseline_401_403"
+        migrations = tuple(item["source"] for item in expected.values())
+    else:
+        legacy = "migrations/0239_import_ci_history.sql"
+        ledger.require(expected and max(expected) <= 400 and expected.get(239, {}).get("source") == legacy,
+                       "unsupported CI history migration sources")
+        profile, migrations = "legacy_0239", (legacy,)
+    paths = ("src/import_ci_history.rs", "src/import_ci_history/preflight.rs", "src/v4/ci_jobs.rs",
+             "scripts/export-project-ci-history.sql", *migrations)
+    return profile, {path: ledger.digest(schema.git(schema.ROOT / "server", "cat-file", "blob", candidate+":"+path))
+                     for path in paths}
+
+
 def run(binary, digest, candidate, fault=None):
     ledger.hexadecimal(candidate, 40)
     ledger.hexadecimal(digest)
     migration.verify_binary(binary, digest)
-    sources = {path: ledger.digest(schema.git(schema.ROOT / "server", "cat-file", "blob", candidate+":"+path))
-               for path in ("src/import_ci_history.rs", "src/import_ci_history/preflight.rs", "src/v4/ci_jobs.rs",
-                            "scripts/export-project-ci-history.sql", "migrations/0239_import_ci_history.sql")}
+    profile, sources = candidate_sources(candidate)
     with lab.cluster() as (home, env):
         database = lab.local.verify_database(home, env)
         tokens, tips = setup(home, env, binary)
@@ -424,7 +439,7 @@ def run(binary, digest, candidate, fault=None):
         pins = {path.name: ledger.digest(data) for path, data in inputs.items()}
     migration.verify_binary(binary, digest)
     return dict(kind="migration_ci_history", synthetic=True, candidate=candidate, candidate_files=sources,
-                driver=schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip(),
+                migration_profile=profile, driver=schema.git(schema.ROOT, "rev-parse", "HEAD").decode().strip(),
                 implementation_sha256=ledger.digest(Path(__file__).read_bytes()), database=database,
                 binary_sha256=digest, git_refs_sha256=ledger.digest(ledger.encode(tips)), files=pins,
                 records=records, exact=not changes, counterexample=fault, **totals,

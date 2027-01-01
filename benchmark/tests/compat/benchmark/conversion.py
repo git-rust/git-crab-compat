@@ -18,13 +18,21 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "c1c765dbd77b7cb2423a135b15472d5de1ae8f1d23a25b41142997ecf517d6f3",
+    "reverse/schema.sh": "c3e1a601bda431c8db535b4b586e1b572494114623b132406c6860e2884c33d9",
     "forward.sh": "32977e414fc2cf482d4cf85523a4faf8e51ac5f157bdcaa782d18f28610ae4b9",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400)
+PINNED = (387, 395, 399, 400, 403)
+BASELINE_SOURCES = {
+    401: dict(source="migrations/0401_schema.sql",
+              sha384="acaf196cfe409a3327b29df8f16b34e253ce0f4c5a734d0b3226ab12c54e94046f6afe27fe085d0fb79407cc016b3f44"),
+    402: dict(source="migrations/0402_integrity.sql",
+              sha384="bf44b8c375662379159f293ac9d30d87128979f453e0f64768573f5912d1b256c8d82145f3aff31e1da2b24b066c6237"),
+    403: dict(source="migrations/0403_defaults.sql",
+              sha384="7401453f64fb1aeb28ccd0eafb10398e441e0e821b69132f92fdfcaeb9f407755e2bf6def03a3169f3c0b3c15f796cd4"),
+}
 # Only constant predicates. Select the same columns as check_schema so an
 # absent column also blocks the probe on an otherwise empty relation.
 EMPTY = [
@@ -101,10 +109,17 @@ esac
     return result.returncode == 0
 
 
+def fresh_baseline(expected):
+    return expected == BASELINE_SOURCES
+
+
 def boundaries(expected):
     latest = max(expected)
+    if latest >= 401:
+        snapshot.require(fresh_baseline(expected), "unreviewed SQLx baseline")
     checks = []
-    for version in sorted({*BOUNDARIES, latest}):
+    versions = sorted(expected) if latest >= 401 else sorted({*BOUNDARIES, latest})
+    for version in versions:
         exists = version in expected
         accepted = gate("version", version)
         prefix = gate("prefix", version, sorted(v for v in expected if v <= version)) if exists and accepted else None
@@ -124,7 +139,10 @@ def history(expected, rows):
     # other. Validate their common supported prefix against E8 independently.
     latest = max(expected)
     end = latest if latest in PINNED else min(latest, 320)
-    prefix = gate("prefix", end, (v for v in versions if v <= end)) if gate("version", end) else None
+    if latest >= 401 and not fresh_baseline(expected):
+        prefix = False
+    else:
+        prefix = gate("prefix", end, (v for v in versions if v <= end)) if gate("version", end) else None
     return dict(rows=len(rows), last=versions[-1] if versions else None,
                 errors=errors, supported_prefix=prefix, valid=not errors and prefix is True)
 

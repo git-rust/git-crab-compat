@@ -58,9 +58,14 @@ The source tree at `8218ec96c472cb3e02fe1085c84f6139fa3b8fb1` contains
 [388](https://github.com/git-rust/git-crab/blob/3e2b4bb9bc7f46b4d8f757de4d997bf05c7e30bd/migrations/0388_ci_skip_branch_pipelines_for_mrs.sql)
 adds `public.projects.ci_skip_branch_pipelines_for_mrs`. A retained
 catalog ending at 383 cannot establish that this column exists. The
-offline test reads all SQL files in the checkout and constructs an
-in-memory history to check review coverage. Verifying an applied history
-still requires the candidate's own D02 receipt and files.
+offline test checks source lines on a checkout containing those migrations.
+Verifying an applied history still requires the candidate's own D02 receipt and files.
+
+The fresh baseline has three files, 401–403. The offline checks compare
+their paths and SHA-384 hashes against the [conversion pins](conversion.py).
+The historical review has no object anchors for this baseline. Even a
+valid three-row SQLx history and an accepted E8 source gate leave this
+inventory unreviewed (exit 2). Keep the original review and its digest intact.
 
 Each `impact` item contains a source path, version, checksum and object
 anchors in the [review](reverse_inventory.jsonl). Each anchor contains

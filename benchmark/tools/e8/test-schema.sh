@@ -87,6 +87,10 @@ PY
     echo 'Verified the empty 0302 fixture and rejected missing tables and migration state.'
     exit 0
 fi
+if [[ -f migrations/0403_defaults.sql ]]; then
+    first_fixture=403
+else
+    first_fixture=399
 # Replay the pinned DDL on an empty database. Truncating the current
 # migration ledger would leave tables and columns from later migrations.
 (
@@ -117,19 +121,25 @@ PY
     grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
     source tools/e8/test-late-state.sh
 )
+fi
 
-DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
+create_user() {
+    DATABASE_URL="postgres://bench@localhost:$PGPORT/$PGDATABASE?host=$root" "$FORGE_BIN" create-user "$1" >/dev/null
+}
+create_user tester
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
 current_count=$(check_sqlx_history migrations "$current_version")
-if [[ -f migrations/0400_group_default_branch.sql ]]; then
+if [[ $first_fixture == 403 ]]; then
+    [[ $current_version:$current_count == 403:3 ]]
+elif [[ -f migrations/0400_group_default_branch.sql ]]; then
     [[ $current_version:$current_count == 400:348 ]]
 else
     [[ $current_version:$current_count == 399:347 ]]
 fi
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
 grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
-for ((fixture_version=399; fixture_version<=current_version; fixture_version++)); do
+for ((fixture_version=first_fixture; fixture_version<=current_version; fixture_version++)); do
 (
     export PGDATABASE=current_$fixture_version
     source_sql -d template1 -c "CREATE DATABASE $PGDATABASE TEMPLATE postgres"
@@ -276,6 +286,33 @@ echo 'Verified dump recovery for projects, requests, repository health, daily fe
 # Migration 393 is absent. A failed row above the previous endpoint must
 # invalidate that prefix even when its last successful migration is correct.
 echo "Verified $current_count SQLx rows through $current_version."
+if [[ $current_version == 403 ]]; then
+    ledger() { source_sql -c 'SELECT * FROM _sqlx_migrations ORDER BY version'; }
+    before=$(ledger)
+    create_user second
+    [[ $(ledger) == "$before" && $(check_sqlx_history migrations 403) == 3 ]]
+    reject_start() {
+        local before
+        before=$(ledger)
+        if create_user rejected 2>"$root/error"; then exit 1; fi
+        grep -Fq "$1" "$root/error"
+        [[ $(ledger) == "$before" ]]
+    }
+    source_sql -c "UPDATE _sqlx_migrations SET checksum=sha384('bad'::bytea) WHERE version=402"
+    reject_start 'migration 402 was previously applied but has been modified'
+    [[ $(source_sql -c "SELECT count(*) FROM accounts WHERE username='rejected'") == 0 ]]
+    source_sql -d template1 -c 'CREATE DATABASE legacy TEMPLATE template0'
+    export PGDATABASE=legacy
+    source_sql <<'SQL'
+CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);
+INSERT INTO _sqlx_migrations VALUES(400,true,decode(
+    'f484258f3fa14e449d8c7846759d9f90d937fa20d4cf9966e1a5ef684b2fc7dc8283c8a43c87938469495e32fbfd538a','hex'));
+SQL
+    reject_start 'migration 400 was previously applied but is missing in the resolved migrations'
+    [[ $(source_sql -c "SELECT to_regclass('public.accounts') IS NULL") == t ]]
+    echo 'Verified SQLx 403 restart and rejection of changed and old histories without migration.'
+    exit 0
+fi
 for previous in {399..394} {392..383}; do
     (( previous < current_version )) || continue
     source_sql -c "UPDATE _sqlx_migrations SET success=false WHERE version=$current_version"
