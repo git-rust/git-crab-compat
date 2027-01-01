@@ -87,6 +87,7 @@ def main(args):
         import browser_runtime
         import git_evidence
         import rest_evidence
+        import rest_scope
         import users_evidence
 
         preflight.require(len(args) == 1)
@@ -94,6 +95,9 @@ def main(args):
         with ExitStack() as stack:
             for number in (signal.SIGINT, signal.SIGTERM):
                 stack.callback(signal.signal, number, signal.signal(number, preflight.cancel))
+            stage = "scope"
+            initial_scope = rest_scope.snapshot(lab)
+            scope_bytes = ledger.encode(initial_scope)
             stage = "prepare"
             inputs, plan = prepare(lab)
             stage = "clock"
@@ -198,10 +202,17 @@ def main(args):
                                                     tool=browser_evidence.check_tool,
                                                     checks=browser_evidence.check_checks))
             browser_summary = ledger.encode({"browser": browser}).decode().strip()
+            stage = "verify-scope"
+            preflight.require(ledger.encode(rest_scope.snapshot(lab)) == scope_bytes)
+            receipts = {"rest": expected.receipt, "users": user_pins.receipt,
+                        "git": git_pins.receipt, "browser": browser_pins.receipt}
+            receipt = ledger.digest(ledger.encode({"scope": initial_scope, "receipts": receipts}))
+            scope_summary = ledger.encode({"scope": dict(initial_scope, receipt=receipt)}).decode().strip()
         print(summary)
         print(users_summary)
         print(git_summary)
         print(browser_summary)
+        print(scope_summary)
     except (Exception, KeyboardInterrupt, SystemExit) as error:
         if type(error) is RuntimeError and error.args in [(code,) for code in FAILURES]:
             stage += " " + error.args[0]

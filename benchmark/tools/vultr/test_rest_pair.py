@@ -16,11 +16,15 @@ import git_evidence
 import preflight_runtime
 from rest_evidence import Pins
 import rest_pair
+import ledger
 
 IDS = {"ce": "a" * 64, "forge": "b" * 64}
 LABELS = {"ce": "c" * 32, "forge": "d" * 32}
 SCRIPTS = ("project_accounts.rb", "rest_seed.rb", "rest_observer.rb", "rest_fixture.rb")
 SUMMARY = '{"behavioral_passes":0,"statuses":{"match":30},"slice_match":true}'
+SCOPE = dict(baseline_lock_sha256="b"*64, reviewed_lock_sha256="c"*64,
+             baseline_plan_sha256="d"*64, reviewed_plan_sha256="e"*64,
+             required=4026, missing_before=4026, missing_after=4016, bindings=10)
 
 
 class Pair(unittest.TestCase):
@@ -55,9 +59,11 @@ class Pair(unittest.TestCase):
         self.git = Mock(wraps=git_evidence)
         self.browser = Mock(wraps=browser_evidence)
         self.browser_runtime = Mock()
+        self.scope = Mock()
+        self.scope.snapshot.side_effect = self.snapshot
         self.enterContext(patch.dict(sys.modules, rest_evidence=self.evidence, users_evidence=self.users,
                                      git_evidence=self.git, browser_evidence=self.browser,
-                                     browser_runtime=self.browser_runtime))
+                                     browser_runtime=self.browser_runtime, rest_scope=self.scope))
         self.evidence.capture.side_effect = self.capture
         self.evidence.verify.side_effect = self.verify
         self.users.capture.side_effect = self.capture_users
@@ -82,7 +88,7 @@ class Pair(unittest.TestCase):
         self.browser_result = dict(self.browser_pins._asdict(), statuses={"match": 1}, observed=2,
                                    checks={"reference": checks.copy(), "candidate": checks.copy()},
                                    behavioral_passes=0, tool=dict(playwright="1.66.1", chromium="159.0.0.0"))
-        self.expected = object()
+        self.expected = Pins("f"*64, "0"*64, "7"*64)
         self.summary = SUMMARY
         self.seeds = {side: {"project": i, "commit": "f"*40} for i, side in enumerate(IDS, 1)}
         self.response = dict(status=404, headers={}, body={"message": "private"}, transport=True,
@@ -90,6 +96,11 @@ class Pair(unittest.TestCase):
         self.finish = "ready"
         self.cleanup_failure = self.change = self.error = None
         self.fail_at = ("ce", "read")
+
+    def snapshot(self, lab):
+        self.assertEqual(lab, self.lab)
+        self.events.append("scope")
+        return SCOPE.copy()
 
     @contextmanager
     def container(self, side, inputs):
@@ -227,11 +238,15 @@ class Pair(unittest.TestCase):
         return self.browser_result
 
     def assert_receipts(self):
-        first, second, third, fourth = self.stdout.getvalue().splitlines()
+        first, second, third, fourth, fifth = self.stdout.getvalue().splitlines()
         self.assertEqual(first, self.summary)
         self.assertEqual(json.loads(second), {"users": self.users_result})
         self.assertEqual(json.loads(third), {"git": self.git_result})
         self.assertEqual(json.loads(fourth), {"browser": self.browser_result})
+        receipts = {"rest": self.expected.receipt, "users": self.pins.receipt,
+                    "git": self.git_pins.receipt, "browser": self.browser_pins.receipt}
+        receipt = ledger.digest(ledger.encode({"scope": SCOPE, "receipts": receipts}))
+        self.assertEqual(json.loads(fifth), {"scope": dict(SCOPE, receipt=receipt)})
         self.assertNotIn("private", self.stdout.getvalue())
 
     def rejected(self):
@@ -257,17 +272,37 @@ class Pair(unittest.TestCase):
         expected = {(role, route.split()[0], target) for role in plan.ROLES for route in plan.ROUTES
                     for target in plan.targets(role, route).values()}
         self.assertEqual([tuple(row) for row in self.plan], sorted(expected))
-        self.assertEqual(self.events, ["prepare-browser", "start-ce", "start-forge", "seed-ce", "seed-forge", "capture",
+        self.assertEqual(self.events, ["scope", "prepare-browser", "start-ce", "start-forge", "seed-ce", "seed-forge", "capture",
                                        *(["read-ce"] * len(expected)), *(["read-forge"] * len(expected)),
                                        "capture-users", *(["user-ce"] * 5), *(["user-forge"] * 5),
                                        "capture-git", "git-ce", "git-forge", "git-ce", "git-ce", "git-forge", "git-forge",
                                        "capture-browser", "browser-ce", "browser-forge",
                                        "finish-ce", "finish-forge", "cleanup-forge", "cleanup-ce",
-                                       "verify", "verify-users", "verify-git", "verify-browser"])
+                                       "verify", "verify-users", "verify-git", "verify-browser", "scope"])
         self.git.check_tool.assert_called_once_with(self.tool)
         self.browser_runtime.prepare.assert_called_once_with(self.lab)
         self.browser.check_tool.assert_called_once_with(self.browser_result["tool"])
         self.browser.check_checks.assert_called_once_with(self.browser_result["checks"])
+
+    def test_invalid_scope_prevents_provisioning(self):
+        self.scope.snapshot.side_effect = ValueError("private")
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), "scope\n")
+        self.runtime.prepare.assert_not_called()
+        self.clock.assert_not_called()
+        self.browser_runtime.prepare.assert_not_called()
+        self.runtime.container.assert_not_called()
+
+    def test_rehashed_scope_after_capture_prevents_all_output(self):
+        changed_plan = ledger.digest(b"changed")
+        changed_lock = ledger.digest(ledger.encode({"plan_sha256": changed_plan}))
+        self.scope.snapshot.side_effect = [SCOPE, dict(SCOPE, reviewed_lock_sha256=changed_lock,
+                                                       reviewed_plan_sha256=changed_plan)]
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.events[-1], "verify-browser")
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), "verify-scope\n")
 
     def test_isolation_failure_prevents_writes(self):
         with patch.object(rest_pair.preflight, "controls", side_effect=ValueError("private")):

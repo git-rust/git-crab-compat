@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/rest-pair.yml
       - benchmark/tools/vultr/rest_*
+      - benchmark/tools/vultr/test_rest_scope.py
       - benchmark/tools/vultr/users_evidence.py
       - benchmark/tools/vultr/git_evidence.py
       - benchmark/tools/vultr/browser_runtime.py
