@@ -785,9 +785,16 @@ On the `2d419a9` inventory the 4,000 contracts included 601 mapped IDs and 3,399
 ### Scenario assignments on 27 December 2026
 
 The [eaf13da2 export](https://github.com/git-rust/git-crab/commit/eaf13da2d3267553b77b48ac7b6c1fa3c7290f2a)
-adds the web state `explore/project topic`. It has no assigned scenario.
-Regenerate the inventory and plan together. The current evaluator rejects
-the older export because it lacks that state.
+added the unassigned web state `explore/project topic`, bringing the total
+to 4,001 contracts.
+
+### Scenario assignments at cf375b7b
+
+The [cf375b7b export](https://github.com/git-rust/git-crab/commit/cf375b7b29ca62ece3c865881c16ff19d38c75f3)
+keeps those 4,001 rows byte for byte. The four new web states
+(`merge requests/reports`, `pipelines/editor`, `repository/contributors`
+and `repository/graph`) are required and unassigned. Regenerate the
+inventory and plan together. F01 rejects the previous export.
 
 | Contract family | Required IDs | Assigned | Unassigned |
 | --- | ---: | ---: | ---: |
@@ -795,13 +802,13 @@ the older export because it lacks that state.
 | GraphQL operations | 991 | 193 | 798 |
 | GraphQL roots | 953 | 30 | 923 |
 | Upstream QA | 368 | 12 | 356 |
-| Web states | 145 | 55 | 90 |
-| Total | 4,001 | 601 | 3,400 |
+| Web states | 149 | 55 | 94 |
+| Total | 4,005 | 601 | 3,404 |
 
 An assignment identifies the scenario responsible for an ID. The plan
 contains no execution results. The 21 capability gaps are tracked separately.
 The SHA-256 of the plan produced by `contract-report.py --inventory` on this
-revision is `6ad46144110e758722b3244676aa53a4ba72f5dfead125a1be380d15479ba57e`.
+revision is `b21bc944644c3cabed89b4148d62ef3d27d7e31f871a0d24a122a5c9a99e3482`.
 See the [rehearsal record](https://github.com/git-rust/git-crab/blob/main/docs/ce-rehearsal.md) for the scope and
 independent results from earlier builds.
 

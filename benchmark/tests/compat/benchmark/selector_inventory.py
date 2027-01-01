@@ -174,6 +174,9 @@ def collect(routes, root, source, binary):
         seen.add(identity)
         present.add(module)
         current = identity[1:] == (source, binary)
+        if module == "rest":
+            request_plan = data.get("request_plan_sha256", adapters.REST_LEGACY_PLAN)
+            current = current and request_plan == adapters.REST_PLAN
         info = dict(
             name=name,
             module=module,
@@ -202,7 +205,7 @@ def collect(routes, root, source, binary):
                 implementation_sha256=data["implementation_sha256"], driver_cleanliness="unrecorded"
             )
         if module == "rest":
-            info.update(format_version=data.get("format_version", 0), request_plan_sha256=adapters.REST_PLAN,
+            info.update(format_version=data.get("format_version", 0), request_plan_sha256=request_plan,
                         local_differences=sum(row["local_difference"] for row in parsed["steps"]),
                         restart_unchanged=data["unchanged"])
         reports.append(info)

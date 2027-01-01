@@ -41,9 +41,11 @@ source SHA **or** binary digest makes the run historical. Unrelated files are ig
 | `projects.json`, `planning.json`, `pipelines.json`, `runner.json`, `effects.json`, `admin.json`, `oci.json` | Match unique step selectors to explicit REST IDs in `requested_routes`. Exclude non-HTTP queue counts and separately record extensions. |
 | `oci-control.json` | The Distribution control carries no REST step bindings. Keep the file digest for provenance. |
 
-T02 version 1 pins the ordered request and assertion plan. Unversioned reports
-are accepted only from the reviewed driver revisions `da682601` and `af47d8ef`
-and indexed as version 0. A missing response invalidates the batch. A received
+T02 version 1 requires the current ordered request and assertion plan, including
+route parameters and defaults in pagination links. Unversioned reports from the
+reviewed drivers `da682601` and `af47d8ef` retain the earlier plan digest as
+version 0. Their calls remain historical even on the same server build.
+A missing response invalidates the batch. A received
 response with a failed assertion remains a call marked `local_difference`.
 Report metadata includes the number of such calls and `restart_unchanged`.
 The driver compares full responses, so the restart can differ even when the

@@ -35,7 +35,7 @@ Exit 0 means the scope was approved. Exit 1 means that the compiler wrote a scop
 
 * `inventory.jsonl` contains one row per `(kind,id)`. The lock binds its exact bytes, compiler and catalog digests, counts, dispositions and blockers. Blockers can overlap.
 * The E8 TSV includes dynamically registered cases. The compiler checks the exact pinned digest and all 4,005 contract IDs, including REST parameter and wildcard names. The normalized `matrix_id` is only a secondary lookup. Regenerate and review both the fixtures and the export before changing pins. A prior lock with a different CE pin cannot be used for an in-place comparison.
-* 601 rows carry `e8_assignment`. The remaining 3,400 have no E8 assignment. A registration identifies a client and intended predicate. The executable workload still needs a fixture and specific `scenario_ids`. Keep the 358 page entries and 21 capability gaps separate from the five E8 families.
+* 601 rows carry `e8_assignment`. The remaining 3,404 have no E8 assignment. A registration identifies a client and intended predicate. The executable workload still needs a fixture and specific `scenario_ids`. Keep the 358 page entries and 21 capability gaps separate from the five E8 families.
 * `diff.json` lists added and removed keys, changed definitions under `remapped` and new exclusions of existing keys under `excluded`. Changing an anchor or its metadata can change a definition. None of these counters represents a compatibility percentage.
 
 For the optional W01/T01 profile, [bind the six inherited Developer

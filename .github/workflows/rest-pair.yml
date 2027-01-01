@@ -1,0 +1,82 @@
+name: REST comparison on GitLab CE and GitCrab
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/rest-pair.yml
+      - benchmark/tools/vultr/rest_*
+      - benchmark/tools/vultr/project_accounts.rb
+      - benchmark/tools/vultr/prepare-rest.sh
+      - benchmark/tools/vultr/preflight_runtime.py
+      - benchmark/tools/vultr/preflight.py
+      - benchmark/tools/vultr/iid_pair.py
+      - benchmark/tools/vultr/preflight_clock.py
+      - benchmark/tools/vultr/ce.rb
+      - benchmark/tools/vultr/forge-empty.sh
+      - benchmark/tools/vultr/observe.rb
+      - benchmark/tools/e7/registry-service.sh
+      - benchmark/tests/compat/benchmark/ledger.py
+      - benchmark/tests/compat/benchmark/inventory.py
+      - benchmark/tests/compat/benchmark/oracle.py
+      - benchmark/tests/compat/benchmark/owners.py
+      - benchmark/tests/compat/benchmark/rest.py
+      - benchmark/tests/compat/benchmark/rest_requests.py
+      - benchmark/tests/compat/benchmark/rest_branches.py
+      - benchmark/tests/compat/benchmark/rest_client.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rest-pair-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rest-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SERVER_SHA: cf375b7b29ca62ece3c865881c16ff19d38c75f3
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Check out the benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: companion
+          persist-credentials: false
+      - name: Check out the pinned server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: git-rust/git-crab
+          ref: ${{ env.SERVER_SHA }}
+          path: server
+          persist-credentials: false
+      - name: Prepare the REST cases and compare the two servers
+        run: |
+          set -euo pipefail
+          umask 077
+          git --version
+          check_checkout() {
+            local head changes
+            head=$(git --no-lazy-fetch -C "$1" rev-parse HEAD)
+            changes=$(git --no-lazy-fetch -C "$1" status --porcelain)
+            [[ $head == "$2" && -z $changes ]]
+          }
+          check_checkout companion "$GITHUB_SHA"
+          check_checkout server "$SERVER_SHA"
+
+          lab=$(mktemp -d "$RUNNER_TEMP/rest-pair.XXXXXXXX")
+          trap 'rm -rf -- "$lab"' EXIT
+          export LAB="$lab"
+          (cd server && CARGO_TARGET_DIR="$lab/target" cargo build --locked --bin forge-server --quiet)
+          APPROVED_BINARY_SHA256=$(sha256sum "$lab/target/debug/forge-server" | cut -d' ' -f1)
+          export APPROVED_BINARY_SHA256
+          mv "$lab/target/debug/forge-server" "$lab/forge-server"
+          rm -rf -- "$lab/target"
+
+          cd companion/benchmark
+          bash tools/vultr/prepare-rest.sh "$lab" "$GITHUB_WORKSPACE/server"
+          cd tools/vultr
+          python3 -B rest_pair.py "$lab"

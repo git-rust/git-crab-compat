@@ -97,6 +97,14 @@ def fetch(side, role, target, method="GET"):
     if resource not in ("commits", "commits/main/refs"):
         pages["last"] = (len(items) + limit - 1) // limit or 1
         headers.update({"X-Total": str(len(items)), "X-Total-Pages": str(pages["last"])})
+    # CE's OffsetHeaderBuilder merges route parameters and Grape defaults into each link.
+    query["id"] = "swap-lab/sample"
+    if resource == "commits":
+        query.update(order="default", trailers="false", pagination="legacy")
+    elif resource.startswith("commits/main/"):
+        query["sha"] = "main"
+        if resource.endswith("/diff"):
+            query["unidiff"] = "false"
     base = ORIGINS[side] + url.path + "?"
     headers.update({"X-Per-Page": str(limit), "X-Page": str(index),
                     "X-Prev-Page": str(pages.get("prev", "")), "X-Next-Page": str(pages.get("next", "")),
@@ -385,12 +393,20 @@ class Rest(unittest.TestCase):
         self.assertFalse(adapter.schema_valid([branch]))
 
     def test_lost_filter_in_link(self):
+        losses = {"filter": "search=zulu", "full": "pagination=legacy",
+                  "first_ref": "sha=main", "empty": "id=swap-lab%2Fsample"}
+
         def mutate(event, data):
-            if event["side"] == "candidate" and event["step"] == "filter":
-                data["headers"]["Link"] = data["headers"]["Link"].replace("&search=zulu", "")
+            if event["side"] == "candidate" and event["step"] in losses:
+                lost = "&" + losses[event["step"]]
+                data["headers"]["Link"] = data["headers"]["Link"].replace(lost, "")
         result = self.evaluate(mutate)
         self.assertEqual(result["cases"][0]["first_step"], "filter")
         self.assertEqual(result["cases"][0]["status"], "difference")
+        failed = {x["case_id"] for x in result["cases"] if x["status"] == "difference"}
+        self.assertEqual(failed, {f"rest.{route}.reporter" for route in (
+            "branches.offset", "commits.offset", "commits.refs", "commits.diff",
+            "commits.comments", "commits.merge_requests")})
 
     def test_duplicate_link_and_foreign_host(self):
         url = ORIGINS["reference"] + plan.PATH + "?page=2"
