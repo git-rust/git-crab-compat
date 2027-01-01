@@ -170,6 +170,15 @@ def number(value):
     return type(value) is int and value > 0
 
 
+def external_errors(links):
+    if isinstance(links, list) and any(
+        isinstance(link, dict) and "external" in link and type(link["external"]) is not bool
+        for link in links
+    ):
+        return ["external:type"]
+    return []
+
+
 def release(tag, updated=False):
     revision = " revised" if updated else ""
     return dict(name=tag + revision, description="Notes for " + tag + revision)
@@ -253,6 +262,8 @@ class Fixture:
         elif data.get("description_html") is not None:
             diff.append("unexpected_html")
         assets = data.get("assets")
+        if isinstance(assets, dict):
+            diff.extend(external_errors(assets.get("links")))
         sources = assets.get("sources") if isinstance(assets, dict) else None
         prefix = self.origin + self.path + f"archive/{tag}/probe-http-{tag}."
         if (not isinstance(sources, list) or len(sources) != 4
@@ -293,15 +304,14 @@ class Fixture:
                        state="stopped" if tag == "stopped" or op in ("stop", "repeat_stop") else "available")
             return git_content.errors(data, ([env] if tag else []) if op == "environments" else env)
         if op == "links":
-            return git_content.errors(data, [self.expected_link(variant)] if variant else [])
+            expected = [self.expected_link(variant)] if variant else []
+            return git_content.errors(data, expected) + external_errors(data)
         if op in ("add", "edit", "link", "remove"):
             expected = self.expected_link(variant)
             diff = git_content.errors(data, expected)
             if isinstance(data, dict) and set(data).difference(expected, {"external"}):
                 diff.append("unexpected_link_field")
-            if isinstance(data, dict) and "external" in data and type(data["external"]) is not bool:
-                diff.append("external:type")
-            return diff
+            return diff + external_errors([data])
         if op in ("list", "paths", "rendered"):
             tags = [] if not tag else [V1] if tag == V1 else [V2, V1]
             if not isinstance(data, list) or len(data) != len(tags):
