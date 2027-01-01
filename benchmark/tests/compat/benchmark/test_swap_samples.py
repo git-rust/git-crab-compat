@@ -1,4 +1,4 @@
-"""Offline F02 controls for the two seed trials of DB Swap."""
+"""Offline F02 controls for DB Swap seed and replay measurements."""
 from copy import deepcopy
 from itertools import count
 import unittest
@@ -8,6 +8,7 @@ import ledger
 import samples
 import swap_samples
 import test_samples
+from test_compare import copy_witness
 
 
 COUNT = 8
@@ -35,7 +36,7 @@ def measure(target, tick, *, failed=False):
         return 200, body
 
     trial = samples.collect(target, COUNT, fetch, lambda: 10, clock=count(37, tick).__next__)
-    run = dict(target=target, phase="seed", started=True, cases={})
+    run = dict(target=target, phase=samples.PHASE[target], started=True, cases={})
     client = test_samples.client.Client("http://127.0.0.1:1", dict(owner="o", reader="r", temporary="t"), 22, run)
     with patch.object(samples, "collect", return_value=trial):
         client.measure(COUNT, None)
@@ -86,6 +87,89 @@ class SwapSamples(unittest.TestCase):
                           for event, body in records if not body["completed"]],
                          [("candidate", "timed.1.user", "observed", 2_000_003),
                           ("candidate", "timed.2.branches", "observed", 2_000_003)])
+
+    def test_replays_keep_seed_intact_and_never_reuse_it_as_a_reference(self):
+        data = paired()
+        seed = swap_samples.records(data, COUNT)
+        for leg, tick in (("B", 3_000_007), ("C", 4_000_009)):
+            profile = swap_samples.profile(COUNT, leg=leg)
+            case, = profile
+            self.assertEqual((case["driver"], case["legs"]), ("db_swap", [leg]))
+            steps = [step for _, _, step in ledger.plan_steps(profile)]
+            self.assertEqual(len(steps), 12)
+            run = measure(leg, tick, failed=leg == "C")
+            run["witness"] = copy_witness(leg)
+            data["runs"][leg] = run
+            swap_samples.bind(data, leg)
+            rows = swap_samples.records(data, COUNT, leg=leg)
+            ledger.validate_payloads(profile, rows)
+            self.assertEqual(len(rows), 24)
+            for step, raw, reference, candidate in zip(steps, run["performance"]["raw"]["requests"],
+                                                      rows[:12], rows[12:], strict=True):
+                event = dict(run_id=data["origin_label"], case_id=case["case_id"], leg=leg, attempt=1, step=step)
+                self.assertEqual(reference, (dict(event, side="reference", state="missing"),
+                                             {"reason": "no_independent_replay_reference"}))
+                self.assertEqual(candidate, (dict(event, side="candidate", state="observed"),
+                                             dict(operation=raw["operation"], start_ns=raw["start_ns"],
+                                                  duration_ns=tick, warmup=raw["stage"] == "warmup",
+                                                  completed=raw["semantic_ok"])))
+        self.assertEqual(swap_samples.records(data, COUNT, leg="A"), seed)
+
+    def test_unmeasured_replay_has_distinct_missing_reasons(self):
+        for leg in ("B", "C"):
+            data = paired()
+            data["runs"][leg] = dict(target=leg, phase="replay", started=False, cases={}, metrics={},
+                                     witness=copy_witness(leg))
+            swap_samples.bind(data, leg)
+            rows = swap_samples.records(data, COUNT, leg=leg)
+            self.assertEqual([(e["side"], e["state"], body["reason"]) for e, body in rows],
+                             [("reference", "missing", "no_independent_replay_reference")] * 12
+                             + [("candidate", "missing", "no_performance")] * 12)
+
+    def test_replay_needs_a_prior_plan_and_its_own_binding(self):
+        original = swap_samples.profile
+
+        def changed_profile(count, leg="A"):
+            profile = original(count, leg=leg)
+            if leg != "A":
+                profile[0]["client"] = "different-client"
+            return profile
+
+        for leg in ("B", "C"):
+            run = dict(measure(leg, 2_000_001), witness=copy_witness(leg))
+            late = fixture()
+            late["runs"][leg] = run
+            with self.assertRaises(ValueError):
+                swap_samples.bind(late, leg)
+            with self.assertRaises(ValueError):
+                swap_samples.begin(late, COUNT)
+            data = paired()
+            data["runs"][leg] = run
+            with self.assertRaises(ValueError):
+                swap_samples.records(data, COUNT, leg=leg)
+            swap_samples.bind(data, leg)
+            with self.assertRaises(ValueError):
+                swap_samples.bind(data, leg)
+            with self.assertRaises(ValueError):
+                swap_samples.records(data, 4, leg=leg)
+            with patch.object(swap_samples, "profile", side_effect=changed_profile), self.assertRaises(ValueError):
+                swap_samples.records(data, COUNT, leg=leg)
+
+    def test_replay_rejects_replaced_trial_witness_or_attempt(self):
+        data = paired()
+        for leg in ("B", "C"):
+            data["runs"][leg] = dict(measure(leg, 1_000_009), witness=copy_witness(leg))
+            swap_samples.bind(data, leg)
+        for leg, other in (("B", "C"), ("C", "B")):
+            run = data["runs"][leg]
+            for replacement in (data["runs"][other], data["runs"]["ce"],
+                                dict(measure(leg, 1_000_011), witness=copy_witness(leg)),
+                                dict(run, witness=dict(run["witness"], issues=4))):
+                changed = dict(data, runs=data["runs"] | {leg: replacement})
+                with self.assertRaises(ValueError):
+                    swap_samples.records(changed, COUNT, leg=leg)
+            with self.assertRaises(ValueError):
+                swap_samples.records(dict(data, origin_label="e" * 24), COUNT, leg=leg)
 
     def test_missing_series_keeps_both_sides_of_every_step(self):
         records = swap_samples.records(paired(missing=True), COUNT)

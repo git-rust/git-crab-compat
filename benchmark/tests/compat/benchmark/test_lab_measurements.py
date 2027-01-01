@@ -31,7 +31,7 @@ class Measurements(isolation.Prepared):
         self.launch = self.pin()
         self.args.extend(["--expect-launch", self.launch])
 
-    def capture(self, *, legacy=False, missing=False, failed=False):
+    def capture(self, *, legacy=False, missing=False, failed=False, replay=False, wrong_witness=False):
         def collect(*args):
             result = self.child(*args)
             self.path = self.out / "db_swap/results.json"
@@ -43,13 +43,20 @@ class Measurements(isolation.Prepared):
                                  for k, v in runs.items()}
             swap_samples.begin(self.data, 100)
             rust = runs["rust"]
+            if replay:
+                for target, delay in (("B", 2), ("C", 3)):
+                    runs[target]["performance"] = fixture.test_samples.Series().trial(
+                        n=100, target=target, costs={-4: delay})
+                if wrong_witness:
+                    runs["C"]["witness"] = runs["B"]["witness"]
             if missing:
-                del rust["performance"], rust["metrics"], rust["latency_ms"]
-                rust["cases"]["perf.success"] = dict(kind="skip", ok=False, reason="private-canary")
+                skipped = runs["B"] if replay else rust
+                del skipped["performance"], skipped["metrics"], skipped["latency_ms"]
+                skipped["cases"]["perf.success"] = dict(kind="skip", ok=False, reason="private-canary")
             elif failed:
                 rust["performance"] = fixture.test_samples.Series().trial(n=100, target="rust", faults={0: (200, [])})
                 rust["cases"]["perf.success"]["ok"] = False
-            for target in ("ce", "rust"):
+            for target in ("ce", "rust", "B", "C") if replay else ("ce", "rust"):
                 self.data["runs"][target] = runs[target]
                 swap_samples.bind(self.data, target)
             self.data["runs"] = runs
@@ -58,7 +65,7 @@ class Measurements(isolation.Prepared):
 
         with patch.object(driver, "supervise", side_effect=collect):
             code, status = self.cli()
-        self.assertEqual(code, int(missing or failed))
+        self.assertEqual(code, int(missing or failed or wrong_witness))
         self.assertEqual(status["container"], "stopped")
         self.pins = dict(expect_launch=self.launch, candidate=fixture.REV, binary_sha256=fixture.CID,
                          build_receipt="9"*64, samples=100, scope=self.scope,
@@ -84,16 +91,20 @@ class Measurements(isolation.Prepared):
             self.assertEqual(result, dict(kind="lab_measurements", error="inconclusive_evidence"))
         return result
 
-    def round_trip(self, code):
-        result = self.invoke(code)
+    def round_trip(self, code, *, leg=None, source_exit=None):
+        destination = self.root / leg if leg else self.destination
+        options = dict(leg=leg, out=destination) if leg else {}
+        result = self.invoke(code, **options)
         receipt = result["receipt"]
-        expected = dict(ledger.summary(self.destination, receipt), kind="lab_measurements",
+        expected = dict(ledger.summary(destination, receipt), kind="lab_measurements",
                         behavioral_passes=0, capacity_verified=False, release=False,
-                        source_exit=code, capture_sha256=self.sha)
+                        source_exit=source_exit if source_exit is not None else code, capture_sha256=self.sha)
+        if leg:
+            expected["leg"] = leg
         self.assertEqual(ledger.encode(result), ledger.encode(expected))
-        self.assertEqual(ledger.encode(self.invoke(code, receipt=receipt)), ledger.encode(expected))
+        self.assertEqual(ledger.encode(self.invoke(code, receipt=receipt, **options)), ledger.encode(expected))
         self.assertEqual(isolation.receipt(self.out), self.sha)
-        return ledger.verify(self.destination, receipt)
+        return ledger.verify(destination, receipt)
 
     def test_issue_and_verify_bind_the_current_capture_scope_and_build(self):
         self.capture()
@@ -126,6 +137,64 @@ class Measurements(isolation.Prepared):
                    and event["state"] == "missing" and body == {"reason": "no_performance"}]
         self.assertEqual(len(missing), 104)
         self.assertCountEqual(missing, [e["step"] for e, _ in records if e["state"] == "observed"])
+
+    def test_explicit_leg_a_preserves_the_original_receipt_and_output(self):
+        self.capture()
+        implicit = self.invoke(0)
+        explicit = self.invoke(0, leg="A", out=self.root / "explicit-A")
+        self.assertEqual(ledger.encode(explicit), ledger.encode(implicit))
+        self.assertEqual(self.invoke(0, leg="A", receipt=implicit["receipt"]), implicit)
+
+    def test_each_replay_binds_only_its_receiver_and_requires_an_independent_reference(self):
+        self.capture(replay=True)
+        self.round_trip(0)
+        runs = self.data["runs"]
+        for leg, origin in (("B", "ce"), ("C", "rust")):
+            with self.subTest(leg=leg):
+                run, _, profile, records = self.round_trip(1, leg=leg, source_exit=0)
+                self.assertEqual(profile[0]["legs"], [leg])
+                config = dict(leg=leg, launch_sha256=self.launch, capture_sha256=self.sha,
+                              scope_sha256=self.pins["scope_sha256"])
+                self.assertEqual(run["config_sha256"], ledger.digest(ledger.encode(config)))
+                self.assertEqual(run["fixture_seed"], ledger.digest(ledger.encode(self.data["expected"]["replay"])))
+                inputs = {origin: runs[origin]["cases"], leg: runs[leg]["cases"], "witness": runs[leg]["witness"]}
+                self.assertEqual(run["fixture_sha256"], ledger.digest(ledger.encode(inputs)))
+                self.assertEqual(len(records), 208)
+                self.assertEqual({e["leg"] for e, _ in records}, {leg})
+                missing = [e["step"] for e, body in records if e["side"] == "reference" and e["state"] == "missing"
+                           and body == {"reason": "no_independent_replay_reference"}]
+                candidate = {e["step"]: body for e, body in records if e["side"] == "candidate"
+                             and e["state"] == "observed" and body["completed"] is True}
+                self.assertEqual(len(missing), 104)
+                self.assertCountEqual(missing, candidate)
+                for row in runs[leg]["performance"]["raw"]["requests"]:
+                    step = f'{row["stage"]}.{row["attempt"]}.{row["operation"]}'
+                    self.assertEqual(candidate[step]["start_ns"], row["start_ns"])
+                    self.assertEqual(candidate[step]["duration_ns"], row["end_ns"] - row["start_ns"])
+        receipt = driver.digest(self.root / "B/receipt.json")
+        self.invoke(2, leg="C", out=self.root / "B", receipt=receipt)
+        self.invoke(2, leg="C", out=self.root / "C", receipt=receipt)
+        runs["B"]["performance"] = fixture.test_samples.Series().trial(n=100, target="B")
+        self.path.write_bytes(ledger.encode(self.data))
+        self.sha = isolation.receipt(self.out)
+        self.invoke(2, leg="B", out=self.root / "altered")
+        self.assertFalse((self.root / "altered").exists())
+
+    def test_unmeasured_receiver_does_not_hide_a_negative_source(self):
+        self.capture(replay=True, missing=True)
+        records = self.round_trip(1, leg="B", source_exit=1)[3]
+        self.assertEqual(len(records), 208)
+        self.assertEqual({event["state"] for event, _ in records}, {"missing"})
+        reasons = {"candidate": "no_performance", "reference": "no_independent_replay_reference"}
+        for event, body in records:
+            self.assertEqual(body, {"reason": reasons[event["side"]]})
+        other = self.round_trip(1, leg="C", source_exit=1)[3]
+        self.assertEqual(sum(event["state"] == "observed" for event, _ in other), 104)
+
+    def test_receiver_needs_a_valid_copy_witness(self):
+        self.capture(replay=True, wrong_witness=True)
+        self.invoke(2, leg="C")
+        self.assertFalse(self.destination.exists())
 
     def test_failed_semantic_check_remains_observed_but_incomplete(self):
         self.capture(failed=True)

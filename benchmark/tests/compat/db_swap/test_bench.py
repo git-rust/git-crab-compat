@@ -336,13 +336,13 @@ class SeedMeasurements(unittest.TestCase):
         self.enterContext(patch.object(bench.runtime_probe, "omnibus", return_value={}))
         self.enterContext(patch.object(bench.runtime_probe, "workers", return_value={}))
         self.isolate = self.enterContext(patch.object(bench.runtime_probe, "separate"))
-        self.enterContext(patch.object(client, "token_set", return_value={"owner": "synthetic"}))
+        self.tokens = self.enterContext(patch.object(client, "token_set", return_value={"owner": "synthetic"}))
         self.enterContext(patch.object(bench, "puma"))
         self.ce = self.enterContext(patch.object(bench, "exercise", side_effect=self.measure))
         self.rust = self.enterContext(patch.object(bench, "rust_run", side_effect=self.measure))
-        self.enterContext(patch.object(exchange, "fence"))
-        self.enterContext(patch.object(bench, "run_b"))
-        self.enterContext(patch.object(bench, "run_c"))
+        self.fence = self.enterContext(patch.object(exchange, "fence"))
+        self.replay_b = self.enterContext(patch.object(bench, "run_b", side_effect=self.replay))
+        self.replay_c = self.enterContext(patch.object(bench, "run_c", side_effect=self.replay))
         self.events = []
         self.samples = self.enterContext(patch.object(bench, "swap_samples"))
         self.samples.begin.side_effect = self.begin
@@ -377,6 +377,12 @@ class SeedMeasurements(unittest.TestCase):
             session.measure(4, lambda: 10.0)
         return {"owner": "synthetic"}
 
+    def replay(self, ce, run, *args):
+        run["witness"] = copy_witness(run["target"])
+        if run["target"] == "C":
+            run["probes"] = {"read": ["transaction completed"], "write": ["transaction completed"]}
+        self.measure(run)
+
     def bind(self, data, name):
         self.events.append("bind-" + name)
         swap_samples.bind(data, name)
@@ -387,12 +393,18 @@ class SeedMeasurements(unittest.TestCase):
     def test_journal_binds_each_seed_before_its_checkpoint(self):
         self.assertEqual(bench.main(), 1)
         self.assertEqual(self.events, [("begin", "a" * 24, 4), "ce", "bind-ce", "save",
-                                       "rust", "bind-rust", "save", "save", "save"])
+                                       "rust", "bind-rust", "save", "B", "bind-B", "save", "C", "bind-C", "save"])
         data = self.results()
         records = swap_samples.records(data, 4)
         self.assertEqual(len(records), 16)
         self.assertTrue(all(event["state"] == "observed" for event, _ in records))
         self.assertEqual([body["completed"] for _, body in records], [True] * 8 + [False] * 8)
+        for leg in ("B", "C"):
+            profile, = swap_samples.profile(4, leg=leg)
+            self.assertEqual(profile["legs"], [leg])
+            replay = swap_samples.records(data, 4, leg=leg)
+            self.assertEqual([(event["leg"], event["side"], event["state"]) for event, _ in replay],
+                             [(leg, "reference", "missing")] * 8 + [(leg, "candidate", "observed")] * 8)
         for name in ("diff.json", "compat_report.md"):
             report = (self.out / name).read_text()
             self.assertNotIn(data["f02"]["run_id"], report)
@@ -408,12 +420,45 @@ class SeedMeasurements(unittest.TestCase):
         records = swap_samples.records(data, 4)
         self.assertEqual(len(records), 16)
         self.assertTrue(all(event["state"] == "missing" for event, _ in records))
+        self.replay_c.assert_not_called()
+        self.assertNotIn("bind-C", self.events)
+        self.assertNotIn("C", data["f02"]["bindings"])
+
+    def test_failed_b_still_binds_missing_measurements_and_runs_c(self):
+        def startup_failure(ce, run, *args):
+            run.update(started=False, witness=copy_witness("B"))
+            raise TimeoutError("fixture")
+
+        self.replay_b.side_effect = startup_failure
+        self.assertEqual(bench.main(), 1)
+        data = self.results()
+        self.assertTrue(data["runs"]["B"]["errors"])
+        self.assertEqual(self.events[-5:], ["bind-B", "save", "C", "bind-C", "save"])
+        for leg, state in (("B", "missing"), ("C", "observed")):
+            records = swap_samples.records(data, 4, leg=leg)
+            self.assertEqual([e["state"] for e, _ in records if e["side"] == "candidate"], [state] * 8)
+
+    def test_failed_fence_does_not_bind_unattempted_replays(self):
+        self.fence.side_effect = ValueError("fixture")
+        self.assertEqual(bench.main(), 1)
+        self.replay_b.assert_not_called()
+        self.replay_c.assert_not_called()
+        self.assertEqual(self.samples.bind.call_count, 2)
+        self.assertEqual(set(self.results()["f02"]["bindings"]), {"ce", "rust"})
+
+    def test_missing_ce_credentials_skip_only_b(self):
+        self.tokens.side_effect = ValueError("fixture")
+        self.assertEqual(bench.main(), 1)
+        self.replay_b.assert_not_called()
+        self.replay_c.assert_called_once()
+        self.assertNotIn("bind-B", self.events)
+        self.assertEqual(set(self.results()["f02"]["bindings"]), {"ce", "rust", "C"})
 
     def test_binding_failure_preserves_primary_evidence(self):
         self.samples.bind.side_effect = ValueError("private-measurement")
         self.assertEqual(bench.main(), 1)
         data = self.results()
-        for name in ("ce", "rust"):
+        for name in ("ce", "rust", "B", "C"):
             self.assertEqual(len(data["runs"][name]["performance"]["raw"]["requests"]), 8)
             self.assertTrue(any("F02 measurement ValueError" in error for error in data["runs"][name]["errors"]))
         self.assertNotIn("private-measurement", (self.out / "diff.json").read_text())

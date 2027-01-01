@@ -156,7 +156,7 @@ def save(data, out):
     return compare.report(data, out)
 
 
-def bind_seed(data, target):
+def bind_measurements(data, target):
     if "f02" in data:
         try:
             swap_samples.bind(data, target)
@@ -213,7 +213,7 @@ def run(ce, out, admin, samples, data):
             exercise(runs["ce"], ce.url, ce_keys, ce.ssh, ce_work, samples, puma(ce))
         except Exception as exc:
             error(runs["ce"], "CE seed", exc)
-        bind_seed(data, "ce")
+        bind_measurements(data, "ce")
         save(data, out)
         try:
             print("A / GitCrab", flush=True)
@@ -223,7 +223,7 @@ def run(ce, out, admin, samples, data):
                                  expiry=expiry, native_cluster=native_cluster)
         except Exception as exc:
             error(runs["rust"], "GitCrab seed", exc)
-        bind_seed(data, "rust")
+        bind_measurements(data, "rust")
         save(data, out)
         try:
             runtime_probe.separate(env, runs["ce"], ce, expected=native_cluster)
@@ -233,23 +233,25 @@ def run(ce, out, admin, samples, data):
             for label in ("B", "C"):
                 error(runs[label], "CE fence", exc)
             return save(data, out)
-        try:
-            print("B / GitCrab on CE data", flush=True)
-            if ce_keys:
+        print("B / GitCrab on CE data", flush=True)
+        if ce_keys:
+            try:
                 run_b(ce, runs["B"], clone, ce_work, ce_keys, samples, env)
-            else:
-                runs["B"]["errors"].append("No CE credentials")
-        except Exception as exc:
-            error(runs["B"], "B", exc)
+            except Exception as exc:
+                error(runs["B"], "B", exc)
+            bind_measurements(data, "B")
+        else:
+            runs["B"]["errors"].append("No CE credentials")
         save(data, out)
-        try:
-            print("C / CE on GitCrab data", flush=True)
-            if rust_keys:
+        print("C / CE on GitCrab data", flush=True)
+        if rust_keys:
+            try:
                 run_c(ce, runs["C"], native, dsn, env, rust_work, rust_keys, samples)
-            else:
-                runs["C"]["errors"].append("No GitCrab credentials")
-        except Exception as exc:
-            error(runs["C"], "C", exc)
+            except Exception as exc:
+                error(runs["C"], "C", exc)
+            bind_measurements(data, "C")
+        else:
+            runs["C"]["errors"].append("No GitCrab credentials")
         print("D / report", flush=True)
         return save(data, out)
 

@@ -62,16 +62,31 @@ def project(args, raw, scope, profile):
     status, _, _ = lab_isolation.completed(args, raw, owner, facts, set(), set())
     ledger.require(ledger.encode(ledger.decode(raw["status.json"])) == ledger.encode(status), "wrong status")
     data = ledger.decode(raw["db_swap/results.json"])
+    leg = args.leg
+    records = swap_samples.records(data, args.samples, leg)
     config = dict(launch_sha256=args.expect_launch, capture_sha256=args.capture[1], scope_sha256=args.scope_sha256)
+    if leg == "A":
+        plan = data["expected"]["seed"]
+        fixture = {side: data["runs"][side]["cases"] for side in ("ce", "rust")}
+    else:
+        config["leg"] = leg
+        plan = data["expected"]["replay"]
+        origin = "ce" if leg == "B" else "rust"
+        replay = data["runs"][leg]
+        witness = replay.get("witness")
+        if "performance" in replay:
+            ledger.require(driver.compare.copy_error(leg, witness) is None, "unconfirmed replay copy")
+        fixture = {origin: data["runs"][origin]["cases"], leg: replay.get("cases", {}), "witness": witness}
     run = dict(version=1, run_id=data["origin_label"], driver_sha=facts["validator"],
                ce_sha=data["ce"], gitcrab_sha=data["gitcrab"], source_dirty=data["source_dirty"],
                binary_sha256=data["binary_sha256"], image_sha256=data["image"].partition("@sha256:")[2],
-               runtime="python-" + facts["clients"]["python"], clock=samples.metadata("ce", args.samples)["clock"],
+               runtime="python-" + facts["clients"]["python"],
+               clock=samples.metadata("ce" if leg == "A" else leg, args.samples)["clock"],
                machine_sha256=digest(facts), config_sha256=digest(config), plan_sha256=scope["plan_sha256"],
-               scope_sha256=digest(scope), profile_sha256=digest(profile), fixture_seed=digest(data["expected"]["seed"]),
-               fixture_sha256=digest({side: data["runs"][side]["cases"] for side in ("ce", "rust")}))
+               scope_sha256=digest(scope), profile_sha256=digest(profile),
+               fixture_seed=digest(plan), fixture_sha256=digest(fixture))
     ledger.validate_run(run, scope, profile)
-    shard = ingest.shard(run, "db_swap", swap_samples.records(data, args.samples))
+    shard = ingest.shard(run, "db_swap", records)
     return run, list(ingest.collect(run, profile, [shard])), status["exit"]
 
 
@@ -79,7 +94,7 @@ def process(args):
     ledger.hexadecimal(args.candidate, 40)
     ledger.hexadecimal(args.binary_sha256)
     paths(args)
-    profile = swap_samples.profile(args.samples)
+    profile = swap_samples.profile(args.samples, args.leg)
     raw, scope, identities = inputs(args, profile)
     run, rows, source_exit = project(args, raw, scope, profile)
 
@@ -87,6 +102,8 @@ def process(args):
         actual = ledger.verify(directory, receipt)
         ledger.require(ledger.encode(actual) == ledger.encode((run, scope, profile, rows)), "unrelated measurements")
         summary = ledger.summary(directory, receipt)
+        if args.leg != "A":
+            summary["leg"] = args.leg
         ledger.require(inputs(args, profile)[2] == identities, "replaced evidence")
         return dict(summary, kind="lab_measurements", capture_sha256=args.capture[1], source_exit=source_exit,
                     behavioral_passes=0, capacity_verified=False, release=False)
@@ -99,13 +116,15 @@ def process(args):
             stage.rename(args.out)
     else:
         summary = checked(args.out, args.receipt)
-    complete = all(event["state"] == "observed" and body["completed"] for event, body in rows)
+    complete = bool(rows) and all(event["state"] == "observed" and body["completed"] for event, body in rows)
     return summary, source_exit or int(not complete)
 
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("mode", choices=("issue", "verify"))
+    cli.add_argument("--leg", choices=("A", "B", "C"), default="A",
+                     help="seed pair (A, default) or one replay without an independent reference (B or C)")
     cli.add_argument("--capture", nargs=2, metavar=("DIR", "SHA256"), required=True)
     for name in ("expect-launch", "candidate", "binary-sha256", "build-receipt", "scope-sha256"):
         cli.add_argument("--" + name, required=True)

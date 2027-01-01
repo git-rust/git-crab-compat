@@ -88,7 +88,7 @@ toolchain and preloaded Cargo cache. Set `CARGO_HOME` and `RUSTUP_HOME`
 explicitly when the worker uses those directories. Keep the build output
 and log private. Store the returned receipt digest independently before
 provisioning either origin.
-For an [F02 measurement ledger](#record-origin-measurements-in-f02), pin the F01 scope before launch.
+For an [F02 measurement ledger](#record-measurements-by-leg-in-f02), pin the F01 scope before launch.
 
 ```bash
 git -C server submodule update --init -- tools/ce
@@ -388,7 +388,7 @@ a fresh run. The directory is evidence only, never a resumable checkpoint.
 [Compare two completed runs and an interruption](lab_isolation.md) using
 the saved reports and independent receipts. The offline tests simulate Docker.
 
-## Record origin measurements in F02
+## Record measurements by leg in F02
 
 Before a new run, [compile the F01 scope](inventory.md#build-and-compare)
 for the same candidate and driver. Set `SCOPE` to the unapproved inventory
@@ -402,13 +402,19 @@ Continue the Bash script in place of `exit "$driver_exit"`. After the
 scoped stop, save the [completed F03 capture digest](lab_isolation.md#keep-independent-receipts)
 as `CAPTURE_SHA256` outside `$dest` before the next run. Keep the scope,
 capture and [ledger](ledger.md) in separate private directories outside
-the checkouts. Use canonical paths. Retain `receipt.sha256` independently
-of the ledger even when `issue` exits 1.
+the checkouts. Use canonical paths.
+
+Both `issue` and `verify` accept `--leg A|B|C` and default to A. Set `LEG`
+for one invocation. For all three legs, run this block in separate shells
+with the same F03 capture, pins and `driver_exit`. Keep each ledger and its
+own `receipt.sha256` file, including on exit 1.
 
 ```bash
+set -euo pipefail
+umask 077
 tool=tests/compat/benchmark/lab_measurements.py
 evidence=$(mktemp -d /tmp/ce-ledger-XXXXXXXX)
-pins=(--capture "$dest" "$CAPTURE_SHA256" --expect-launch "$launch"
+pins=(--leg "${LEG:-A}" --capture "$dest" "$CAPTURE_SHA256" --expect-launch "$launch"
       --candidate "$candidate" --binary-sha256 "$binary_sha" --build-receipt "$receipt"
       --samples 100 --scope "$SCOPE" --scope-sha256 "$SCOPE_SHA256" --out "$evidence/ledger")
 issue_exit=0
@@ -425,14 +431,20 @@ python3 -B "$tool" verify "${pins[@]}" --receipt "$ledger_sha" || verify_exit=$?
 exit "$(( driver_exit || issue_exit ))"
 ```
 
-Only attempt 1 of leg A contributes warm-up and timed reads from CE
-(reference) and GitCrab (candidate). B and C remain separate replays.
-`fixture_seed` hashes the seed plan and `fixture_sha256` hashes both
-origins' observed seed cases.
+Each ledger records warm-up and timed reads for attempt 1. A pairs CE
+(reference) with GitCrab (candidate). Its `fixture_seed` hashes the seed
+plan and `fixture_sha256` hashes both origins' observed seed cases.
 
-Exit 1 preserves a negative F03 result or flags missing or unsuccessful
-reads. Exit 2 means inconclusive evidence. Even exit 0 gives zero behavioral
-passes and makes no performance or release claim.
+In B, GitCrab receives CE data. In C, CE receives GitCrab data. The receiver
+is always the replay candidate. Its fixture digest covers the origin cases,
+replay cases and copy witness. An absent series yields `missing` with
+`no_performance`.
+Each replay reference is `missing` with `no_independent_replay_reference`.
+Never compare B against C. Both replays exit 1 even when `source_exit=0`.
+
+Exit 1 also preserves a negative F03 result or flags missing or failed reads.
+Invalid evidence exits 2. Even exit 0 gives zero behavioral passes and
+makes no performance or release claim.
 
 ## Coverage limits
 
