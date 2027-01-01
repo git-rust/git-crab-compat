@@ -7,7 +7,10 @@ from unittest.mock import patch
 import contributor as c
 import journey_compare as compare
 import ledger
+import rename_data
+import test_effects
 import test_journey_scope
+import test_rename
 
 
 def pair():
@@ -84,6 +87,49 @@ class JourneyComparison(unittest.TestCase):
             extended[key].reverse()
             with self.subTest(key=key), self.assertRaisesRegex(c.Handoff, "changed_"+key):
                 compare.validate_shared(base, extended)
+
+        # Bind the rename graph to the project and issue in the independent W10 fixture.
+        first = test_effects.receipt(1)
+        stages = []
+        for phase, path in (("before", rename_data.OLD), ("moved", rename_data.MOVED),
+                            ("initial.verify", rename_data.FINAL), ("restart.verify", rename_data.FINAL)):
+            graph = test_rename.graph()
+            graph["project"].update(id=7, path_with_namespace=path)
+            graph["fork"]["forked_from_project"].update(id=7, path_with_namespace=path)
+            graph["pipeline"]["project_id"] = 7
+            for name in ("issue", "search"):
+                graph[name].update(id=38, project_id=7)
+            stages.append((phase, graph, [test_effects.log(11, "200")]))
+        compare.rename_replay(stages, first)
+        with self.assertRaisesRegex(ValueError, "incomplete rename replay"):
+            compare.rename_replay(stages[:-1], first)
+        unrelated = deepcopy(stages)
+        for _, graph, _ in unrelated:
+            graph["issue"]["id"] = graph["search"]["id"] = 39
+        with self.assertRaisesRegex(c.Handoff, "event_to_issue"):
+            compare.rename_replay(unrelated, first)
+
+        for fault, owner in (("stale", "W02"), ("lost", "W04"), ("replaced", "W04"),
+                             ("duplicate", "W10"), ("reissued", "W10")):
+            replay = deepcopy(stages)
+            _, graph, journal = replay[-1]
+            if fault == "stale":
+                graph["project"]["path_with_namespace"] = rename_data.MOVED
+                graph["fork"]["forked_from_project"]["path_with_namespace"] = rename_data.MOVED
+            elif fault == "lost":
+                del graph["issue"]
+            elif fault == "replaced":
+                graph["issue"]["id"] = graph["search"]["id"] = 39
+                self.assertEqual(rename_data.edges(graph), [])
+            elif fault == "duplicate":
+                journal.insert(0, test_effects.log(12, "200"))
+            else:
+                journal[0]["id"] = 12
+            with self.subTest(fault=fault):
+                with self.assertRaises(c.Handoff) as failure:
+                    compare.rename_replay(replay, first)
+                self.assertEqual(failure.exception.owner, owner)
+                self.assertIn("restart.verify", failure.exception.step)
 
     def test_observers_receive_same_object_in_order(self):
         result = []
