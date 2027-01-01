@@ -17,15 +17,18 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 {383..386} {388..394} {396..398} 400; do
+for version in 312 313 314 321 {383..386} {388..394} {396..398} 401; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
 done
 # The driver and the restored ledger can lose the same file. Check the
 # known migration sequence separately from the supported replay boundary.
-printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '{print $NF+0}' >complete
-[[ $(wc -l <complete) == 347 ]]
+printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '{print $NF+0}' >versions
+latest=$(tail -n1 versions)
+[[ $latest == 399 || $latest == 400 ]]
+sed '${ /^400$/d; }' versions >complete
+[[ $(wc -l <complete) -eq 347 ]]
 check_sqlx_prefix 399 <complete
 for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/' '/^387$/d' \
     '/^388$/d' '/^392$/d' 's/^394$/393/' '/^394$/d' '/^395$/d' '/^396$/d' '/^397$/d' '/^398$/d' '/^399$/d'; do
@@ -35,6 +38,15 @@ for change in '/^321$/d' '/^363$/d' 's/^328$/329/' 's/^374$/375/' 's/^386$/385/'
         exit 1
     fi
 done
+if [[ $latest == 400 ]]; then
+    [[ $(wc -l <versions) -eq 348 ]]
+    check_sqlx_prefix 400 <versions
+    awk '$1==399 {next} {print} $1==400 {print 399}' versions >reordered
+    if check_sqlx_prefix 400 <reordered 2>error; then exit 1; fi
+    grep -Fxq 'Expected SQLx migration 399, found 400.' error
+    if check_sqlx_prefix 400 <complete 2>error; then exit 1; fi
+    if check_sqlx_prefix 399 <versions 2>error; then exit 1; fi
+fi
 # Keep every migration and both subsequences in order but move 315 before 311.
 awk '$1==311 {next} {print} $1==315 {print 311}' complete >reordered
 if check_sqlx_prefix "$(tail -n1 complete)" <reordered 2>error; then
@@ -118,7 +130,8 @@ check_pinned_history 395 343 migrations/0395_ci_job_retry_remaining.sql
 git -C server add migrations
 if check_candidate_schema "$(git -C server write-tree)" --require-local 2>error; then exit 1; fi
 grep -Fxq 'Unexpected SQLx 395 migration tree' error
-cp "$driver"/../../migrations/*.sql migrations/
+git -C server restore --source="$prior" --staged --worktree -- migrations
+cp "$driver"/../../migrations/039[6789]_*.sql migrations/
 git -C server add migrations
 current=$(git -C server write-tree)
 check_candidate_schema "$current" --require-local
@@ -128,10 +141,29 @@ altered=$(git -C server write-tree)
 if check_candidate_schema "$altered" --require-local 2>error; then exit 1; fi
 grep -Fxq 'Unexpected SQLx 399 migration tree' error
 git -C server restore --source="$current" --staged --worktree -- migrations
-touch migrations/0400_future.sql
+supported=("$older" "$pinned" "$prior" "$current")
+latest_tree=$current
+if [[ $latest == 400 ]]; then
+    cp "$driver"/../../migrations/0400_group_default_branch.sql migrations/
+    git -C server add migrations
+    latest_tree=$(git -C server write-tree)
+    supported+=("$latest_tree")
+    check_candidate_schema "$latest_tree" --require-local
+    check_pinned_history 400 348 migrations/0400_group_default_branch.sql
+else
+    touch migrations/0400_future.sql
+fi
+git -C server add migrations
+altered400=$(git -C server write-tree)
+if check_candidate_schema "$altered400" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Unexpected SQLx 400 migration tree' error
+git -C server restore --source="$latest_tree" --staged --worktree -- migrations
+touch migrations/0401_future.sql
 git -C server add migrations
 future=$(git -C server write-tree)
-git -C server restore --source="$current" --staged --worktree -- migrations
+if check_candidate_schema "$future" --require-local 2>error; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 401' error
+git -C server restore --source="$latest_tree" --staged --worktree -- migrations
 git init -q --object-format=sha1 ..
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --allow-empty -qm driver
 saved=$E8_LAB/a/results/input.json
@@ -157,7 +189,7 @@ record_server() {
 for mode in '' --from-checkpoint; do
     args=()
     if [[ -n $mode ]]; then args+=("$mode"); fi
-    for revision in "$older" "$pinned" "$prior" "$current"; do
+    for revision in "${supported[@]}"; do
         record_server "$revision" "$digest"
         status=0
         E8_FORGE_SHA=$revision bash "$driver/paired.sh" "${args[@]}" || status=$?
@@ -179,16 +211,20 @@ for mode in '' --from-checkpoint; do
     [[ $status == 1 ]]
     grep -Fxq 'Unexpected SQLx 399 migration tree' error
     status=0
+    E8_FORGE_SHA=$altered400 bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+    [[ $status == 1 ]]
+    grep -Fxq 'Unexpected SQLx 400 migration tree' error
+    status=0
     E8_FORGE_SHA=$future bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
     [[ $status == 1 ]]
-    grep -Fxq 'Unsupported SQLx migration 400' error
+    grep -Fxq 'Unsupported SQLx migration 401' error
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
 [[ $status == 42 ]]
 grep -q 'Schema check deferred' error
 
-for revision in "$older" "$pinned" "$prior" "$current"; do
+for revision in "${supported[@]}"; do
     E8_FORGE_SHA=$revision bash "$driver/paired.sh" --check-candidate
 done
 export E8_FORGE_SHA=$older
@@ -244,8 +280,10 @@ E8_FORGE_SHA=$sparse reject_candidate
 E8_FORGE_SHA=$newer reject_candidate
 E8_FORGE_SHA=$altered reject_candidate
 grep -Fxq 'Unexpected SQLx 399 migration tree' error
+E8_FORGE_SHA=$altered400 reject_candidate
+grep -Fxq 'Unexpected SQLx 400 migration tree' error
 E8_FORGE_SHA=$future reject_candidate
-grep -Fxq 'Unsupported SQLx migration 400' error
+grep -Fxq 'Unsupported SQLx migration 401' error
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
 grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
 

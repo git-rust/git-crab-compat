@@ -261,6 +261,15 @@ drift ce 'UPDATE project_ci_cd_settings SET group_runners_enabled=false WHERE pr
     'UPDATE project_ci_cd_settings SET group_runners_enabled=true'
 bash "$driver" verify
 echo 'Verified SQLx 395 UTC update times, project and namespace defaults and read-only identity replay.'
+src -c 'UPDATE _sqlx_migrations SET version=399'
+bash "$driver" verify
+expected_schema=399
+if [[ -f migrations/0400_group_default_branch.sql ]]; then
+    expected_schema=400
+    src -f migrations/0400_group_default_branch.sql -c 'UPDATE _sqlx_migrations SET version=400'
+    bash "$driver" verify
+fi
+drift src 'UPDATE projects SET group_runners_enabled=false WHERE api_id=101' 'UPDATE projects SET group_runners_enabled=true'
 
 # Reuse the isolated CE model as the frozen input to the opposite direction.
 # Build the account and member receipts as the two CLI importers leave them.
@@ -278,6 +287,7 @@ ce <<'SQL'
 ALTER TABLE projects ADD COLUMN creator_id bigint DEFAULT 41;
 ALTER TABLE users ADD COLUMN external boolean DEFAULT false, ADD COLUMN user_type int DEFAULT 0;
 ALTER TABLE members ADD COLUMN type text DEFAULT 'ProjectMember';
+CREATE TABLE namespace_settings(namespace_id bigint PRIMARY KEY, default_branch_name text);
 SQL
 if [[ -n ${FORGE_BIN:-} ]]; then
     src -c 'CREATE DATABASE roundtrip'
@@ -292,7 +302,11 @@ if [[ -n ${FORGE_BIN:-} ]]; then
             'access_level',m.access_level,'state',m.state,'expires_at',m.expires_at,'created_at',m.created_at AT TIME ZONE 'UTC',
             'forge_import_restricted',false) FROM members m ORDER BY id" > "$source/members"
     "$FORGE_BIN" import-accounts --source "$source/accounts" --source-instance "$E7_LABEL" > "$work/users.tsv"
-    [[ $(src -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') == 399 ]]
+    schema=$(src -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
+    [[ $schema == "$expected_schema" ]] || {
+        echo "Expected SQLx $expected_schema from the server checkout, got $schema in roundtrip" >&2
+        exit 1
+    }
     git init -q -b main "$root/git"
     git -C "$root/git" -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm seed
     git -C "$root/git" bundle create "$root/source.bundle" --all
@@ -353,6 +367,13 @@ refuse_forward() {
 }
 refuse_forward verify 'no input'
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
+if [[ $expected_schema == 400 ]]; then
+    capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
+    ce -c "INSERT INTO namespace_settings VALUES(55,'release')"
+    refuse_forward import 'unsupported CE group default branch'
+    [[ ! -e $work/identity.json ]]
+    ce -c 'UPDATE namespace_settings SET default_branch_name=NULL WHERE namespace_id=55'
+fi
 ce -c 'UPDATE users SET updated_at=NULL WHERE id=44'
 refuse_forward import 'missing update time'
 ce -c "UPDATE users SET updated_at='2026-10-31 23:00:00.123454' WHERE id=44"
@@ -401,6 +422,16 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
+if [[ $expected_schema == 400 ]]; then
+    mkdir "$root/legacy"
+    for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
+        jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"
+        work=$root/legacy refuse_forward verify 'snapshot without confirmed branch defaults'
+    done
+    src -c "UPDATE namespaces SET default_branch_name='release' WHERE id=55"
+    refuse_forward verify 'changed group default branch'
+    src -c 'UPDATE namespaces SET default_branch_name=NULL WHERE id=55'
+fi
 [[ $(forge_digest) == "$before" ]]
 src -c 'UPDATE members SET created_by_id=NULL WHERE created_by_id=2'
 refuse_forward import 'lost creator on replay'

@@ -2,20 +2,26 @@
 # Sourced after creating the same wiki and delivery proof used at 387.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
-[[ $PGDATABASE == current_state && $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
+[[ $PGDATABASE == "current_$fixture_version" && $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
+case $fixture_version in
+    399) fixture_count=347 ;;
+    400) fixture_count=348 ;;
+    *) exit 2 ;;
+esac
 source_sql <<'SQL'
 INSERT INTO ci_pipeline_counters(project_id,last_iid) SELECT project_id,iid FROM ci_pipelines;
 INSERT INTO ci_jobs(pipeline_id,name,stage,stage_index,script,after_script,tags,status,finished_at)
 SELECT id,'probe','test',0,ARRAY['echo fixture'],'{}','{}','success',now() FROM ci_pipelines;
 UPDATE accounts SET updated_at=created_at+interval '1 microsecond' WHERE username='reader';
 SQL
-[[ $(check_schema migrations 399 "$git_id" "$wiki_head") == 347 ]]
+[[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 source_inventory >"$root/current.counts"
-source_sql -d template1 -c 'CREATE DATABASE current_copy TEMPLATE template0'
-pg_dump --no-owner --no-acl -d current_state | source_sql -d current_copy >/dev/null
-export PGDATABASE=current_copy
+copy=current_copy_$fixture_version
+source_sql -d template1 -c "CREATE DATABASE $copy TEMPLATE template0"
+pg_dump --no-owner --no-acl -d "$PGDATABASE" | source_sql -d "$copy" >/dev/null
+export PGDATABASE=$copy
 source_inventory | cmp - "$root/current.counts"
-[[ $(check_schema migrations 399 "$git_id" "$wiki_head") == 347 ]]
+[[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 [[ $(source_sql -c "SELECT updated_at=created_at+interval '1 microsecond' FROM accounts WHERE username='reader'") == t ]]
 source_sql -f tools/e8/reverse-ci.sql |
     jq -e '.unsupported==false and .pipelines==1 and .jobs==1 and .history[0].builds[0].name=="probe"' >/dev/null
@@ -23,8 +29,8 @@ source_sql -f tools/e8/reverse-ci.sql |
 deny_current() {
     local expected=$1 change=$2 restore=$3
     source_sql -c "$change"
-    if check_schema migrations 399 "$git_id" "$wiki_head" 2>"$root/error"; then
-        echo "Accepted 399 with $change" >&2
+    if check_schema migrations "$fixture_version" "$git_id" "$wiki_head" 2>"$root/error"; then
+        echo "Accepted $fixture_version with $change" >&2
         exit 1
     fi
     grep -Fq "$expected" "$root/error" || { cat "$root/error" >&2; exit 1; }
@@ -95,9 +101,27 @@ deny_current 'history does not match' 'UPDATE _sqlx_migrations SET success=false
     'UPDATE _sqlx_migrations SET success=true WHERE version=388'
 deny_current 'history does not match' 'UPDATE _sqlx_migrations SET version=393 WHERE version=394' \
     'UPDATE _sqlx_migrations SET version=394 WHERE version=393'
-[[ $(check_schema migrations 399 "$git_id" "$wiki_head") == 347 ]]
+if [[ $fixture_version == 400 ]]; then
+    for branch in trunk ''; do
+        deny_current 'Cannot replay namespaces.default_branch_name on CE' \
+            "INSERT INTO namespaces(kind,path,name,default_branch_name) VALUES('group','fixture','Fixture','$branch')" \
+            "DELETE FROM namespaces WHERE full_path='fixture'"
+    done
+    invalid='Invalid SQLx 400 namespaces.default_branch_name column'
+    hide='ALTER TABLE namespaces RENAME COLUMN default_branch_name TO absent'
+    restore='ALTER TABLE namespaces RENAME COLUMN absent TO default_branch_name'
+    deny_current "$invalid" "$hide" "$restore"
+    length_check='CHECK (char_length(default_branch_name) <= 255)'
+    for definition in 'text' 'text CHECK (char_length(default_branch_name) <= 256)' \
+            "varchar $length_check" "text DEFAULT 'main' $length_check" \
+            "text NOT NULL DEFAULT 'main' $length_check; ALTER TABLE namespaces ALTER COLUMN default_branch_name DROP DEFAULT"; do
+        deny_current "$invalid" "$hide; ALTER TABLE namespaces ADD COLUMN default_branch_name $definition" \
+            "ALTER TABLE namespaces DROP COLUMN default_branch_name; $restore"
+    done
+fi
+[[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 source_sql -c "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
-    VALUES(400,'future',true,sha384('future'::bytea),0)"
-if check_schema migrations 400 "$git_id" "$wiki_head" 2>"$root/error"; then exit 1; fi
-grep -Fxq 'Unsupported SQLx migration 400' "$root/error"
-echo 'Verified the restored 399 fixture and rejected unsupported state, missing schema and invalid histories.'
+    VALUES(401,'future',true,sha384('future'::bytea),0)"
+if check_schema migrations 401 "$git_id" "$wiki_head" 2>"$root/error"; then exit 1; fi
+grep -Fxq 'Unsupported SQLx migration 401' "$root/error"
+echo "Verified the restored $fixture_version fixture and rejected unsupported state, missing schema and invalid histories."
