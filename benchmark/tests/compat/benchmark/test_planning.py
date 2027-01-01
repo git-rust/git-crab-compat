@@ -58,6 +58,16 @@ class ContractTests(unittest.TestCase):
         self.items[1]["created_at"] = "2026-01-02T03:04:01Z"
         self.assertIn("timestamp", self.check(self.items))
 
+        for time in ("03:04:04Z", "08:34:04.123+05:30", "00:04:04-03:00"):
+            with self.subTest(time=time):
+                self.items[1]["created_at"] = "2026-01-02T" + time
+                self.assertEqual(self.check(self.items), [])
+
+        for offset in ("+00:00:01", "-01:30:01", "+0100", "+00:60"):
+            with self.subTest(offset=offset):
+                self.items[1]["created_at"] = "2026-01-02T05:04:04" + offset
+                self.assertEqual(self.check(self.items), ["timestamp"])
+
     def test_order_and_type(self):
         self.assertIn("order", self.check(self.items[::-1]))
         self.items[0]["milestone"]["id"] = 20.0
