@@ -65,6 +65,38 @@ class TestContracts(unittest.TestCase):
         self.assertTrue(c.lint_graph(rows, True))
         self.assertFalse(c.lint_graph(rows, False))
 
+        # git-rust/git-crab@19d3158e10b654b193d9730620d992fafbebbfe1
+        # tests/compat/ci_child_needs.py:52-60,85-125. The launch bridge includes
+        # child.yml locally. Static lint exposes only the same-pipeline need.
+        expected = {
+            "gate": dict(stage="hold", when="manual", needs=None),
+            "local-source": dict(stage="test", when="on_success", needs=[]),
+            "verify": dict(
+                stage="test", when="on_success",
+                needs=[dict(name="local-source", artifacts=True, optional=False)],
+            ),
+            "optional": dict(stage="test", when="on_success", needs=None),
+        }
+        child = [
+            dict(name=name, stage=stage, when=when, needs=needs, script=[":"], allow_failure=False)
+            for name, stage, when, needs in (
+                ("gate", "hold", "manual", None),
+                ("local-source", "test", "on_success", []),
+                ("optional", "test", "on_success", None),
+                ("verify", "test", "on_success", [dict(name="local-source", artifacts=True, optional=False)]),
+            )
+        ]
+        with self.subTest(include="child.yml"):
+            self.assertTrue(c.lint_graph(child, False, expected=expected))
+        for change in (
+            dict(needs=[]),
+            dict(needs=[dict(name="produce", artifacts=True, optional=False)]),
+            dict(name="launch"),
+        ):
+            with self.subTest(verify=change):
+                bad = child[:-1] + [dict(child[-1], **change)]
+                self.assertFalse(c.lint_graph(bad, False, expected=expected))
+
     def test_jobs_need_unclaimed_distinct_ids(self):
         rows = [
             dict(

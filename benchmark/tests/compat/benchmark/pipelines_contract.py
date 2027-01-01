@@ -64,7 +64,12 @@ MERGED = dict(
     package=dict(stage="package", needs=["check"], script=":"),
     stages=["verify", "package"],
 )
-JOBS = {"check": "verify", "package": "package"}
+JOBS = {
+    "check": dict(stage="verify", when="on_success", needs=None),
+    "package": dict(
+        stage="package", when="on_success", needs=[dict(name="check", artifacts=True, optional=False)]
+    ),
+}
 
 
 def positive(value):
@@ -107,28 +112,26 @@ def merged(text):
         return False
 
 
-def graph(rows):
-    if not isinstance(rows, list) or len(rows) != 2:
+def graph(rows, expected=JOBS):
+    if not expected or not isinstance(rows, list) or len(rows) != len(expected):
         return False
     return all(
-        sum(matches(row, dict(name=name, stage=stage, allow_failure=False)) for row in rows) == 1
-        for name, stage in JOBS.items()
+        sum(matches(row, dict(name=name, stage=job["stage"], allow_failure=False)) for row in rows) == 1
+        for name, job in expected.items()
     )
 
 
-def lint_graph(rows, dry):
-    if not graph(rows):
+def lint_graph(rows, dry, *, expected=JOBS):
+    if not graph(rows, expected):
         return False
     for row in rows:
-        if not matches(row, dict(script=[":"], when="on_success")):
+        job = expected[row["name"]]
+        if not matches(row, dict(script=[":"], when=job["when"])):
             return False
-        need = (
-            None if row["name"] == "check" else [dict(name="check", artifacts=True, optional=False)]
-        )
         if dry:
             if row.keys() & {"needs", "only", "except"}:
                 return False
-        elif not matches(row, dict(needs=need)):
+        elif not matches(row, dict(needs=job["needs"])):
             return False
     return True
 
