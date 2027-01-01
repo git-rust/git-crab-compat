@@ -1,10 +1,10 @@
 """CE selectors and typed observations. Callers retain raw identities only in memory."""
 
-from datetime import datetime
 import re
 from urllib.parse import urlencode
 
 import ledger
+import oracle
 
 SHARED = "spec/support/shared_examples/requests/api/"
 SPEC = "spec/requests/api/"
@@ -119,12 +119,15 @@ def history(rows, kind, ids, want, issue, actor):
         if not matches(item.get("user"), dict(id=actor)):
             failures.add("actor")
         try:
-            stamp = datetime.fromisoformat(item["created_at"])
-            if stamp.tzinfo is None or previous and stamp < previous:
+            created_at = item.get("created_at")
+            stamp, _ = oracle.timestamp(created_at, "/created_at")
+            # fromisoformat normalizes offset minutes such as +00:60 to +01:00.
+            invalid_minutes = not created_at.endswith("Z") and int(created_at[-2:]) >= 60
+            if invalid_minutes or (previous is not None and stamp < previous):
                 failures.add("timestamp")
             else:
                 previous = stamp
-        except (ValueError, TypeError, KeyError):
+        except oracle.Failure:
             failures.add("timestamp")
         if kind == "state":
             state = item.get("state")
