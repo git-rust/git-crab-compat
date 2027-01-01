@@ -564,6 +564,7 @@ _CI_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
     "permissions.group_access.notification_level", "permissions.project_access.notification_level",
 )}
 _CI_GROUP_CASES = {"groups.create", "groups.read"}
+_CI_MR_CASES = {"mr.create", "mr.read", "mr.close", "mr.reopen", "mr.repeat"}
 _CI_DETAIL_CASES = _CI_GROUP_CASES | {"projects.create", "projects.read", "projects.allowed", "projects.repeat",
                                       "groups.members"}
 _CI_SHARED_FIELDS = (
@@ -613,9 +614,17 @@ def _ci_codes(label, run):
     return sorted(codes)
 
 
+def _ci_mr_field(name, node):
+    value = node.get("value", MISSING) if isinstance(node, dict) else MISSING
+    if (value is not MISSING and type(value) not in JSON_TYPES) or node != _typed(value):
+        raise ValueError("invalid MR difference type")
+    return node["type"] if name in _MR_TYPES else _mr_statuses({name: value})[name]
+
+
 def _ci_fields(differences, failed):
     eligible = REST_CASES.intersection(failed)
     fields = {}
+    mr_initial = {}
     for delta in differences:
         case, path, kind = delta["case"], delta["path"], delta["kind"]
         if delta["phase"] != "seed" or case not in eligible or kind not in ("type", "value", "missing"):
@@ -634,13 +643,20 @@ def _ci_fields(differences, failed):
                          if path == prefix or path.startswith(prefix + "/")), "unknown")
         if not name:
             continue
+        if case in _CI_MR_CASES and (name in _MR_TYPES or name in _MR_STATUSES):
+            initial = mr_initial.setdefault(case, {})
+            if name in initial or delta.get("left") == delta.get("right"):
+                raise ValueError("ambiguous MR difference")
+            initial[name] = {"ce": _ci_mr_field(name, delta.get("left")),
+                             "rust": _ci_mr_field(name, delta.get("right"))}
         if kind == "missing":
             left = delta["left"]["type"] == "missing"
             if left == (delta["right"]["type"] == "missing"):
                 raise ValueError("ambiguous missing field")
             kind = "missing_ce" if left else "missing_rust"
         fields.setdefault(case, {}).setdefault(kind, set()).add(name)
-    return {case: {kind: sorted(names) for kind, names in changes.items()} for case, changes in fields.items()}
+    labels = {case: {kind: sorted(names) for kind, names in changes.items()} for case, changes in fields.items()}
+    return labels, mr_initial
 
 
 def ci_summary(report):
@@ -687,8 +703,13 @@ def ci_summary(report):
             pairs[phase]["failed_cases"] = [
                 name for name in known if name in cases and field(cases[name], "result", str) == "failed"
             ]
-            if fields := _ci_fields(field(report, "differences", list), pairs[phase]["failed_cases"]):
+            fields, mr_initial = _ci_fields(field(report, "differences", list), pairs[phase]["failed_cases"])
+            if fields:
                 pairs[phase]["fields"] = fields
+            if mr_initial:
+                if (pair.get("left"), pair.get("right")) != PAIRS["seed"]:
+                    raise ValueError("invalid MR comparison order")
+                pairs[phase]["mr_initial"] = mr_initial
             no_deltas = [name for name in pairs[phase]["failed_cases"]
                          if name in _CI_DETAIL_CASES and field(cases[name], "differences", int) == 0]
             if no_deltas:

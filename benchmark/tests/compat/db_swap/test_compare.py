@@ -139,6 +139,41 @@ class Comparison(unittest.TestCase):
         self.assertNotIn("fields", summary["pairs"]["replay"])
         self.assertNotIn(marker, json.dumps(summary))
 
+        replies("mr.read", {"detailed_merge_status": "preparing", "changes_count": None, "diff_refs": None},
+                {"detailed_merge_status": "mergeable", "changes_count": marker, "diff_refs": {marker: marker}})
+        replies("mr.close", {"merge_status": "unchecked", "detailed_merge_status": "not_open"},
+                {"merge_status": "checking", "detailed_merge_status": "not_open"})
+        replies("mr.reopen", {"prepared_at": marker, "diff_refs": [{marker: "checking"}]},
+                {"diff_refs": [{marker: "unchecked"}]})
+        replies("mr.repeat", {"changes_count": True}, {"changes_count": 1})
+        replies("mr.anonymous", {"merge_status": "checking"}, {})
+        replies("mr.read", {"merge_status": "checking"}, {}, ("B", "C"))
+        result = self.evaluate()
+        summary = ci_summary(result)
+        self.assertEqual(summary["pairs"]["seed"]["mr_initial"], {
+            "mr.create": {"merge_status": {"ce": "unknown", "rust": "unknown"}},
+            "mr.read": {"detailed_merge_status": {"ce": "preparing", "rust": "mergeable"},
+                        "changes_count": {"ce": "null", "rust": "string"},
+                        "diff_refs": {"ce": "null", "rust": "object"}},
+            "mr.close": {"merge_status": {"ce": "unchecked", "rust": "checking"}},
+            "mr.reopen": {"prepared_at": {"ce": "string", "rust": "missing"}},
+            "mr.repeat": {"changes_count": {"ce": "boolean", "rust": "integer"}},
+        })
+        self.assertNotIn(marker, json.dumps(summary))
+        self.assertNotIn("mr_initial", summary["pairs"]["replay"])
+        swapped = deepcopy(result)
+        swapped["pairs"]["seed"].update(left="rust", right="ce")
+        with self.assertRaises(ValueError):
+            ci_summary(swapped)
+        result["pairs"]["seed"]["cases"]["mr.close"]["result"] = "passed"
+        self.assertNotIn("mr.close", ci_summary(result)["pairs"]["seed"]["mr_initial"])
+        repeat = next(row for row in result["differences"] if row["case"] == "mr.repeat")
+        for invalid in ("integer", marker):
+            repeat["left"]["type"] = invalid
+            with self.assertRaises(ValueError) as error:
+                ci_summary(result)
+            self.assertNotIn(marker, str(error.exception))
+
     def test_ci_summary_groups_unlisted_project_and_membership_fields(self):
         marker = "synthetic-private-marker"
         ce, rust = self.runs["ce"]["cases"], self.runs["rust"]["cases"]
