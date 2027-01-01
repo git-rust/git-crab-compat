@@ -206,6 +206,35 @@ python3 -B driver.py run compat.benchmark.test_shard_owned_retention --timeout 1
   deletion at expiry or protected execution. In `issue` and `verify`,
   both `store_verified` and `release` stay false.
 
+### Stage a verified report for upload
+
+Only `verify` accepts `--stage-report PATH`. Set `PRIVATE` to the canonical
+path of a directory you own outside the checkout, retained bundle and
+delivery trees. Create a private parent per attempt and give the verifier
+exclusive write access to it until handoff.
+
+This Actions example uploads nothing. Give the external uploader only a
+nonempty `report_dir` output, which points to the flat sanitized files.
+
+```bash
+parent=$(mktemp -d "${PRIVATE:?}/stage.XXXXXXXX") || exit 2
+stage="$parent/report"
+code=0
+result=$(python3 -B "$tool" verify "${common[@]}" --index-sha256 "$INDEX_SHA256" \
+  --stage-report "$stage") || code=$?
+if (( code <= 1 )) && jq -e '.current == true and .report_staged == true' \
+    <<<"$result" >/dev/null; then
+  printf 'report_dir=%s\n' "$stage" >>"$GITHUB_OUTPUT"
+fi
+exit "$code"
+```
+
+Staging preserves the attempt and verdict, including exit 1 for a current
+blocked or differing report. Missing deliveries, expiry, an occupied path
+or any error prevent handoff. Save the original `index_sha256` and the
+[upload action's outputs](#bind-the-upload-step-to-the-sharded-report)
+separately from the report. Staging proves neither storage nor release.
+
 ### Check a retained shard report after upload
 
 Keep the original schedule, delivery directory, policy window and trusted
@@ -234,7 +263,8 @@ checking the store snapshot against the same manifest. A missing delivery
 leaves `store_verified=false`. A verified archive of a blocked or differing
 run retains that decision and exits 1. `expires_at` reports the policy limit.
 `store_expires_at` reports the actual artifact limit. Keep a fresh store
-snapshot for each check. No mode contacts GitHub or grants release approval.
+snapshot for each check. By default this check runs offline. No mode grants
+release approval.
 
 ## Check a GitHub Actions artifact
 
@@ -342,8 +372,8 @@ again. These four GETs target only `github.com/git-rust/git-crab`. Each
 has a 15 second timeout. A rerun, changed interval, missing artifact,
 expired window, failed read or different digest prevents confirmation.
 With the optional step receipt below, the live step must also match.
-No logs or artifact contents are fetched. The verifier retains no API
-responses and never retries a failed check.
+With `--refresh-actions` alone, the verifier fetches only metadata. It
+retains no API responses and never retries a failed check.
 
 Keep shard writers and cleanup stopped throughout verification. After the
 last GET and before the final clock check, the verifier checks the delivery
@@ -357,11 +387,9 @@ window is valid. Changed or extra deliveries and expiry yield exit 2.
 Redelivering identical bytes never extends the window.
 
 Require `actions_refreshed=true` and check `checked_at` (Unix seconds) in
-addition to the offline evidence. The result describes metadata observed
-during that check. GitHub does not provide an atomic snapshot, and a
-later rerun or deletion needs a fresh check. This does not re-download
-the ZIP, establish the upload step without its receipt, change a failed
-benchmark decision or authorize a release.
+addition to the offline evidence. GitHub does not provide an atomic
+snapshot. A later rerun or deletion needs a fresh check. Metadata alone
+cannot establish the upload step without its receipt.
 
 ### Bind the upload step to the sharded report
 
@@ -411,3 +439,21 @@ The output excludes step names. Omitting both arguments leaves the previous
 job check available without step confirmation. These records rely on the
 controller's custody of the original action outputs. They cannot authenticate
 the workflow implementation or prove that the store still hosts the file.
+
+### Verify the published ZIP
+
+For a live byte comparison, add
+`"${attempt[@]}" "${step[@]}" --refresh-actions --verify-download` to the
+sharded `verify-store` command. Keep the local ZIP and all five uploader
+arguments, the upload step receipt and its independent SHA-256 pin.
+GitHub CLI must support `gh api --allow-escape-sequences` for binary output.
+
+After reading the artifact metadata and before the final run check, `gh`
+makes one extra GET to `github.com` for the pinned artifact ID in
+`git-rust/git-crab`. The download must finish within 15 seconds and match
+the local ZIP's exact size and SHA-256. The verifier neither extracts nor
+saves the download. Missing, truncated or changed bytes fail verification.
+
+Only complete, verified evidence yields `download_verified=true`. The check
+requires no new VM rental, leaves the benchmark verdict unchanged and
+cannot guarantee continued availability.

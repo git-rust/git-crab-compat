@@ -6,6 +6,7 @@ from pathlib import Path
 import io
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -58,8 +59,8 @@ class ShardRetention(unittest.TestCase):
         if "metadata" in args:
             argv[0] = "verify-store"
         for key, value in args.items():
-            if key == "refresh_actions" and value is True:
-                argv.append("--refresh-actions")
+            if key in ("refresh_actions", "verify_download") and value is True:
+                argv.append("--" + key.replace("_", "-"))
             else:
                 argv.extend(["--" + key.replace("_", "-"), str(value)])
         timing = dict(side_effect=now) if isinstance(now, list) else dict(return_value=now)
@@ -205,7 +206,8 @@ class ShardRetention(unittest.TestCase):
             result = self.execute(args, expected, receipt=index, now=now)
         self.assertEqual(get.call_count, 4)
         self.assertFalse(result["current"])
-        for key in ("collector_verified", "actions_refreshed", "compatible", "checked_at", "index_sha256"):
+        for key in ("collector_verified", "actions_refreshed", "download_verified",
+                    "compatible", "checked_at", "index_sha256"):
             self.assertNotIn(key, result)
         return result
 
@@ -318,8 +320,12 @@ class ShardRetention(unittest.TestCase):
 
     def test_latest_attempt_is_checked_on_both_sides_of_the_job_and_artifact(self):
         args, index, reads = self.fresh()
-        with patch.object(tool, "actions_record", side_effect=reads) as get:
+        with (
+            patch.object(tool, "actions_record", side_effect=reads) as get,
+            patch.object(tool, "verify_download") as download,
+        ):
             result = self.execute(args, receipt=index, stored=True, now=1500)
+        download.assert_not_called()
         self.assertEqual(
             [call.args for call in get.call_args_list],
             [("runs", 7), ("jobs", 56), ("artifacts", 29), ("runs", 7)],
@@ -327,6 +333,108 @@ class ShardRetention(unittest.TestCase):
         self.assertTrue(result["actions_refreshed"])
         self.assertTrue(result["upload_step_verified"])
         self.assertEqual(result["checked_at"], 1500)
+        self.assertNotIn("download_verified", result)
+
+    def test_download_is_between_current_artifact_and_final_run_without_promoting_outcomes(self):
+        for outcome, code in (("match", 0), ("difference", 1), ("blocked", 1)):
+            args, index, reads = self.fresh(outcome)
+            with (
+                patch.object(tool, "actions_record", side_effect=reads) as get,
+                patch.object(tool, "verify_download") as download,
+            ):
+                download.side_effect = lambda *_: self.assertEqual(get.call_count, 3)
+                result = self.execute(dict(args, verify_download=True), code, receipt=index, now=1500, stored=True)
+            download.assert_called_once_with(29, args["archive"].stat().st_size, args["archive_sha256"])
+            self.assertEqual([call.args for call in get.call_args_list],
+                             [("runs", 7), ("jobs", 56), ("artifacts", 29), ("runs", 7)])
+            self.assertIs(result["actions_refreshed"], True)
+            self.assertIs(result["upload_step_verified"], True)
+            self.assertIs(result["download_verified"], True)
+            self.assertIs(result["compatible"], outcome == "match")
+
+    def test_download_requires_store_refresh_attempt_and_upload_step_before_network(self):
+        args, index, _ = self.fresh()
+        with patch.object(tool, "actions_record") as get, patch.object(tool, "verify_download") as download:
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                self.execute(dict(self.prepare(), verify_download=True))
+            self.assertEqual(failure.exception.code, 2)
+            for omitted in (("refresh_actions",), ("job_id",), ("upload_receipt", "upload_receipt_sha256")):
+                options = {k: v for k, v in args.items() if k not in omitted}
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+                    self.execute(dict(options, verify_download=True), receipt=index, now=1500)
+                self.assertEqual(failure.exception.code, 2)
+            self.execute(dict(args, verify_download=True), 2, receipt="a" * 64, now=1500)
+            get.assert_not_called()
+            download.assert_not_called()
+
+    def test_download_needs_current_metadata_and_is_revoked_by_late_changes(self):
+        args, index, reads = self.fresh(watched=True)
+        args["verify_download"] = True
+        with patch.object(tool, "verify_download") as download:
+            for pos, change in ((0, {"run_attempt": 3}), (1, {"steps": []}), (2, {"expired": True}),
+                                (1, {"started_at": "1970-01-01T00:16:31Z"}),
+                                (2, {"size_in_bytes": 1}), (2, {"digest": "sha256:" + "0" * 64})):
+                stale = deepcopy(reads)
+                stale[pos] = dict(stale[pos], **change)
+                with patch.object(tool, "actions_record", side_effect=stale):
+                    self.execute(args, 2, receipt=index, now=1500)
+            download.assert_not_called()
+            for latest, now in ((dict(reads[-1], run_attempt=3), 1500), (reads[-1], [1500, 1500, 1500, 2000])):
+                with patch.object(tool, "actions_record", side_effect=[*reads[:3], latest]):
+                    result = self.execute(args, 2, receipt=index, now=now)
+                self.assertNotIn("download_verified", result)
+            path = next(args["incoming"].iterdir())
+            self.change_during_refresh(args, index, reads, lambda: path.write_bytes(b"canary"))
+            self.assertEqual(download.call_count, 3)
+
+    def test_download_requires_identical_complete_bytes_and_a_successful_get(self):
+        args, index, reads = self.fresh()
+        raw = args["archive"].read_bytes()
+        for data, status in ((raw, 0), (b"", 0), (raw[:-1], 0), (raw + b"canary", 0),
+                             (b"canary" + raw[6:], 0), (raw, 1)):
+            ok = data == raw and status == 0
+            with (
+                patch.object(tool, "actions_record", side_effect=reads),
+                patch.object(tool.subprocess, "Popen") as start,
+                tempfile.TemporaryFile() as stream,
+                redirect_stderr(io.StringIO()) as errors,
+            ):
+                stream.write(data)
+                stream.seek(0)
+                proc = start.return_value.__enter__.return_value
+                proc.stdout = stream
+                proc.wait.return_value = proc.poll.return_value = proc.returncode = status
+                result = self.execute(dict(args, verify_download=True), 0 if ok else 2, receipt=index, now=1500, stored=ok)
+                self.assertIs(result.get("download_verified"), True if ok else None)
+                self.assertEqual(errors.getvalue(), "")
+                start.assert_called_once()
+                self.assertEqual(start.call_args.args[0], [
+                    "gh", "api", "--hostname", "github.com", "--method", "GET",
+                    "repos/git-rust/git-crab/actions/artifacts/29/zip", "--allow-escape-sequences",
+                ])
+                self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(start.call_args.kwargs["stdout"], subprocess.PIPE)
+                self.assertEqual(start.call_args.kwargs["stderr"], subprocess.DEVNULL)
+                self.assertEqual(start.call_args.kwargs["env"]["GH_PROMPT_DISABLED"], "1")
+                self.assertLessEqual(stream.tell(), len(raw) + 1)
+
+    def test_download_errors_and_timeouts_are_private(self):
+        args, index, reads = self.fresh()
+        for error in (FileNotFoundError("canary"), None):
+            with (
+                patch.object(tool, "actions_record", side_effect=reads),
+                patch.object(tool.subprocess, "Popen", side_effect=error) as start,
+                patch.object(tool.select, "select", return_value=([], [], [])) as wait,
+                redirect_stderr(io.StringIO()) as errors,
+            ):
+                proc = start.return_value.__enter__.return_value
+                proc.poll.return_value = None
+                result = self.execute(dict(args, verify_download=True), 2, receipt=index, now=1500)
+                self.assertNotIn("download_verified", result)
+                self.assertEqual(errors.getvalue(), "")
+                if error is None:
+                    self.assertLessEqual(wait.call_args.args[-1], 15)
+                    proc.kill.assert_called_once()
 
     def test_local_bytes_cannot_hide_a_superseded_run_or_expired_artifact(self):
         args, index, reads = self.fresh()
@@ -533,6 +641,105 @@ class ShardRetention(unittest.TestCase):
         self.assertEqual(self.execute(args, receipt=result["index_sha256"], now=1999), result)
         self.execute(args, 2)
         self.assertEqual((root / "index.json").read_bytes(), index)
+
+    def test_stage_report_preserves_the_verdict_and_copies_only_public_bytes(self):
+        for outcome, code in (("match", 0), ("difference", 1), ("blocked", 1)):
+            with self.subTest(outcome=outcome):
+                args = self.prepare(["match", outcome])
+                issued = self.execute(args, code)
+                report = args["out"] / "report"
+                files = {path.name: path.read_bytes() for path in report.iterdir()}
+                stage = args["scope"].resolve() / "canary-stage"
+                with redirect_stderr(io.StringIO()) as errors:
+                    result = self.execute(dict(args, stage_report=stage), code, receipt=issued["index_sha256"])
+                self.assertEqual(errors.getvalue(), "")
+                self.assertEqual(result, dict(issued, report_staged=True))
+                self.assertIs(result["current"], True)
+                self.assertIs(result["compatible"], code == 0)
+                self.assertEqual({path.name for path in stage.iterdir()}, files.keys())
+                for name, data in files.items():
+                    self.assertFalse((stage / name).samefile(report / name))
+                    self.assertEqual((stage / name).read_bytes(), data)
+                    self.assertNotIn(b"canary", data)
+
+    def test_stage_report_requires_verify_mode(self):
+        args = self.prepare()
+        stage = args["scope"].resolve() / "canary-stage"
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            self.execute(dict(args, stage_report=stage))
+        self.assertEqual(failure.exception.code, 2)
+        index = self.execute(args)["index_sha256"]
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            self.execute(dict(self.store(args), stage_report=stage), receipt=index)
+        self.assertEqual(failure.exception.code, 2)
+        self.assertFalse(stage.exists())
+
+    def test_stage_report_keeps_missing_shard_diagnostics_without_files(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        next(args["incoming"].iterdir()).unlink()
+        stage = args["scope"].resolve() / "canary-stage"
+        missing = self.execute(args, 1, receipt=index)
+        self.assertTrue(missing["missing"])
+        self.assertEqual(self.execute(dict(args, stage_report=stage), 1, receipt=index), missing)
+        self.assertFalse(stage.exists())
+
+    def reject_stage(self, args, index, stage, now=1000):
+        with redirect_stderr(io.StringIO()) as errors:
+            result = self.execute(dict(args, stage_report=stage), 2, receipt=index, now=now)
+        self.assertEqual(errors.getvalue(), "")
+        self.assertFalse(result["current"])
+        self.assertNotIn("report_staged", result)
+
+    def test_stage_report_rejects_expired_unpinned_or_changed_files(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        stage = args["scope"].resolve() / "canary-stage"
+        self.reject_stage(args, index, stage, now=2000)
+        self.assertFalse(stage.exists())
+        self.reject_stage(args, "0" * 64, stage)
+        self.assertFalse(stage.exists())
+        (args["out"] / "report/summary.json").write_bytes(b"canary")
+        self.reject_stage(args, index, stage)
+        self.assertFalse(stage.exists())
+
+    def test_stage_report_discards_late_changes_or_expiry(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        stage = args["scope"].resolve() / "canary-stage"
+        self.reject_stage(args, index, stage, now=[1000, 1000, 1000, 1000, 2000])
+        self.assertFalse(stage.exists())
+        retain = tool.retain
+
+        def replace_after_verification(*a, **kw):
+            result = retain(*a, **kw)
+            path = args["out"] / "report/summary.json"
+            path.write_bytes(b"canary" + path.read_bytes()[6:])
+            return result
+
+        with patch.object(tool, "retain", side_effect=replace_after_verification):
+            self.reject_stage(args, index, stage)
+        self.assertFalse(stage.exists())
+
+    def test_stage_report_requires_a_fresh_separate_directory(self):
+        args = self.prepare()
+        index = self.execute(args)["index_sha256"]
+        root = args["scope"].resolve()
+        existing = root / "canary-existing"
+        existing.mkdir()
+        link = root / "canary-link"
+        target = root / "canary-target"
+        link.symlink_to(target)
+        parent = root / "canary-parent"
+        parent.symlink_to(existing)
+        nested = args["out"].resolve() / "canary-stage"
+        for stage in (existing, link, parent / "stage", nested):
+            with self.subTest(stage=stage.name):
+                self.reject_stage(args, index, stage)
+        self.assertEqual(list(existing.iterdir()), [])
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(target.exists())
+        self.assertFalse(nested.exists())
 
     def test_missing_jobs_have_private_aliases_and_prerequisite_diagnostics(self):
         args = self.prepare()
