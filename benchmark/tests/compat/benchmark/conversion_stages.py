@@ -24,7 +24,8 @@ def direct_rows(swap, source, binary):
     reports = swap_report.directions(*swap, source, binary)
     for leg, gate in (("B", "rust_started"), ("C", "rails_ready")):
         report = reports[leg]
-        result["direct_" + leg.lower()] = dict(started=report["stages"][gate],
+        started = report["stages"]["receiver_identity"] and report["stages"][gate]
+        result["direct_" + leg.lower()] = dict(started=started,
                                                first_failure=report["first_failed_requirement"],
                                                supported_subset=report["supported_evidence_complete"],
                                                selectors=report["counts"])

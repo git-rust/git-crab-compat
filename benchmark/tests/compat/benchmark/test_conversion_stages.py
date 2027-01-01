@@ -74,6 +74,31 @@ class StageResults(unittest.TestCase):
         self.assertEqual(rows["migration_only"]["ce_to_forge"], "refused")
         self.assertEqual(rows["converted_round_b"]["status"], "origins_observed")
 
+        runs = self.swap["runs"]
+        for target in ("rust", "C"):
+            runs[target]["target"] = target
+        self.assertEqual(self.review(), rows)
+        for leg, direction, converted in (("B", "ce_to_forge", "converted_forward"),
+                                          ("C", "forge_to_ce", "converted_reverse")):
+            direct = "direct_" + leg.lower()
+            receiver = runs.pop(leg)
+            for failure in ("copy", "receiver_identity"):
+                with self.subTest(leg=leg, missing=failure):
+                    if failure == "receiver_identity":
+                        runs[leg] = dict(receiver, target=converted)
+                    blocked = dict(started=False, first_failure=failure, supported_subset=False,
+                                   selectors={"blocked": 120})
+                    self.assertEqual(self.review(), rows | {direct: blocked})
+            runs[leg] = receiver
+
+            reads = self.exchange[direction]["proof"]["reads"]
+            del reads["wiki"]
+            with self.subTest(leg=leg, missing="inherited read"):
+                incomplete = dict(status="incomplete", missing_reads=["wiki"], missing_stores=[])
+                self.assertEqual(self.review(), rows | {converted: incomplete,
+                                                       "converted_round_b": {"status": "blocked"}})
+            reads["wiki"] = True
+
     def test_native_refusals_do_not_decide_conversion(self):
         before = self.review()
         for leg in ("B", "C"):
