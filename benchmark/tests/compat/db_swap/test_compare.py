@@ -139,6 +139,49 @@ class Comparison(unittest.TestCase):
         self.assertNotIn("fields", summary["pairs"]["replay"])
         self.assertNotIn(marker, json.dumps(summary))
 
+    def test_ci_summary_groups_unlisted_project_and_membership_fields(self):
+        marker = "synthetic-private-marker"
+        ce, rust = self.runs["ce"]["cases"], self.runs["rust"]["cases"]
+
+        def response(body, status=200, headers=None):
+            return dict(kind="rest", ok=True, status=status, headers=headers or {}, body=body)
+
+        ce["projects.create"] = response({"auto_devops_enabled": False, "_links": {marker: marker},
+                                          "permissions": {"group_access": {marker: marker, "notification_level": 1}}}, 201)
+        rust["projects.create"] = response({"_links": {}, "permissions": {"group_access": {}}})
+        ce["projects.read"] = response({"group_runners_enabled": True}, headers={marker: marker})
+        rust["projects.read"] = response({"group_runners_enabled": marker})
+        ce["projects.allowed"] = response({})
+        rust["projects.allowed"] = response({marker: marker, "password": marker})
+        ce["groups.members"] = response([{}, {"two_factor_enabled": False, marker: marker}])
+        rust["groups.members"] = response([{}, {"two_factor_enabled": True}])
+        ce[marker], rust[marker] = response({"auto_devops_enabled": False}), response({})
+        summary = ci_summary(self.evaluate())
+        self.assertFalse(summary["passed"])
+        self.assertNotIn(marker, json.dumps(summary))
+        seed = summary["pairs"]["seed"]
+        self.assertNotIn("no_deltas", seed)
+        self.assertEqual(seed.get("fields"), {
+            "projects.create": {"missing_rust": ["auto_devops_enabled", "links", "permissions",
+                                                 "permissions.group_access.notification_level"], "value": ["status"]},
+            "projects.read": {"type": ["group_runners_enabled"], "missing_rust": ["headers"]},
+            "projects.allowed": {"missing_ce": ["unknown"]},
+            "groups.members": {"missing_rust": ["unknown"], "value": ["two_factor_enabled"]},
+        })
+
+    def test_ci_summary_distinguishes_failed_checks_without_response_differences(self):
+        for label in ("ce", "rust", "B", "C"):
+            cases = self.runs[label]["cases"]
+            cases["projects.repeat"] = dict(cases["projects.create"], ok=label != "rust")
+            cases["issues.create"] = dict(cases["projects.repeat"])
+        self.runs["B"]["cases"]["projects.repeat"]["status"] = 200
+        summary = ci_summary(self.evaluate())
+        self.assertFalse(summary["passed"])
+        self.assertEqual(summary["pairs"]["seed"].get("no_deltas"), ["projects.repeat"])
+        self.assertNotIn("fields", summary["pairs"]["seed"])
+        self.assertNotIn("no_deltas", summary["pairs"]["replay"])
+        self.assertNotIn("fields", summary["pairs"]["replay"])
+
     def test_normalization_keeps_stable_data_and_structure(self):
         def body(port, number, commit):
             base = f"http://127.0.0.1:{port}"

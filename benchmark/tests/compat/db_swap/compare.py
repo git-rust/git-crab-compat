@@ -499,6 +499,15 @@ _CI_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
     "_links", "permissions", "jobs_enabled", "shared_runners_enabled", "repository_object_format",
     "permissions.group_access.notification_level", "permissions.project_access.notification_level",
 )}
+_CI_DETAIL_CASES = {"projects.create", "projects.read", "projects.allowed", "projects.repeat", "groups.members"}
+_CI_PROJECT_FIELDS = {"/body/" + name: name for name in (
+    "auto_devops_enabled", "auto_devops_deploy_strategy", "auto_cancel_pending_pipelines", "build_git_strategy",
+    "ci_default_git_depth", "group_runners_enabled", "container_registry_enabled", "packages_enabled",
+    "allow_merge_on_skipped_pipeline", "only_allow_merge_if_pipeline_succeeds", "remove_source_branch_after_merge",
+)}
+_CI_CATEGORIES = {
+    "/body/_links": "links", "/body/permissions": "permissions", "/headers": "headers", "/status": "status",
+}
 
 
 def _ci_codes(label, run):
@@ -519,9 +528,16 @@ def _ci_fields(differences, failed):
             continue
         if case in ("groups.members", "projects.members"):
             match = re.fullmatch(r"/body/[0-9]+/(access_level|avatar_url|created_at|locked|web_url)", path)
+            if not match and case == "groups.members":
+                match = re.fullmatch(r"/body/[0-9]+/(public_email|two_factor_enabled)", path)
             name = match[1] if match else None
         else:
             name = _CI_FIELDS.get(path)
+            if not name and case in _CI_DETAIL_CASES:
+                name = _CI_PROJECT_FIELDS.get(path)
+        if not name and case in _CI_DETAIL_CASES:
+            name = next((category for prefix, category in _CI_CATEGORIES.items()
+                         if path == prefix or path.startswith(prefix + "/")), "unknown")
         if not name:
             continue
         if kind == "missing":
@@ -577,4 +593,8 @@ def ci_summary(report):
             ]
             if fields := _ci_fields(field(report, "differences", list), pairs[phase]["failed_cases"]):
                 pairs[phase]["fields"] = fields
+            no_deltas = [name for name in pairs[phase]["failed_cases"]
+                         if name in _CI_DETAIL_CASES and field(cases[name], "differences", int) == 0]
+            if no_deltas:
+                pairs[phase]["no_deltas"] = no_deltas
     return dict(passed=field(report, "passed", bool), runs=runs, pairs=pairs)
