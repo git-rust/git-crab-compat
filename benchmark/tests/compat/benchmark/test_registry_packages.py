@@ -55,9 +55,10 @@ class Packages(unittest.TestCase):
         self.store = registry.Registry()
         self.plan = registry.plan()
 
-    def timeline(self):
+    def timeline(self, request=None):
         records = []
-        request = Mock(side_effect=[fixture(row) for row in self.plan])
+        if request is None:
+            request = Mock(side_effect=[fixture(row) for row in self.plan])
         for stage in ("initial", "restarted", "deleted"):
             registry.execute(stage, self.store, request, records)
         self.assertEqual(request.call_count, len(self.plan))
@@ -116,6 +117,28 @@ class Packages(unittest.TestCase):
         for header, reason in (("x-checksum-sha256", "checksum"), ("content-type", "media_type"),
                                ("content-length", "length")):
             self.assertEqual(self.store.examine(row, status, headers | {header: "wrong"}, raw), [reason])
+
+        index = next(i for i, r in enumerate(self.plan)
+                     if r["operation"] == "download" and r["version"] == registry.V2 and r["stage"] == "restarted")
+        path = f"/generic/{registry.NAME}/{registry.V2}/{registry.FILENAME}"
+        second = registry.PAYLOADS["second"]
+        for case, body, valid in (("valid", second, True), ("old version", registry.PAYLOADS["first"], False),
+                                  ("same size", second[::-1], False)):
+            with self.subTest(case=case):
+                self.store = registry.Registry()
+                responses = [fixture(r) for r in self.plan]
+                status, headers, _ = responses[index]
+                responses[index] = status, headers, body
+                request = Mock(side_effect=responses)
+                records = self.timeline(request)
+                self.assertEqual(request.call_args_list[index].args, ("reporter", "GET", path, None))
+                self.assertEqual(self.store.packages, VERSIONS)
+                self.assertEqual(self.store.files, IDS)
+                self.assertIs(records[index]["checksum_equal"], True)
+                self.assertIs(records[index]["content_equal"], valid)
+                differences = [(i, r["differences"]) for i, r in enumerate(records) if r["differences"]]
+                self.assertEqual(differences, [] if valid else [(index, ["bytes"])])
+                self.assertEqual(registry.complete(records), "local_match" if valid else "difference")
 
     def test_metadata_requires_distinct_and_stable_ids(self):
         problems = []

@@ -37,6 +37,17 @@ class Settings(unittest.TestCase):
 
     def test_repeat_writes_are_audited_once(self):
         pages = [self.initial, *([self.updated]*4), 400, self.updated]
+        with patch.object(admin, "changes", return_value=[self.fields]):
+            with patch.object(admin, "call", side_effect=pages):
+                self.assertEqual(admin.policy(None, None), dict(accepted=2, invalid=400, audited=1))
+            for index, reason in ((1, "settings_write"), (2, "settings_readback"),
+                                  (3, "settings_write"), (4, "settings_readback"), (6, "invalid_write_committed")):
+                for field, value in ((admin.LIMIT, False), ("can_create_group", 0)):
+                    malformed = pages.copy()
+                    malformed[index] = {**self.updated, field: value}
+                    with self.subTest(index=index, field=field), patch.object(admin, "call", side_effect=malformed), \
+                            self.assertRaisesRegex(admin.Difference, reason):
+                        admin.policy(None, None)
         for events in ([], [self.fields, self.fields], [[admin.LIMIT]]):
             with patch.object(admin, "call", side_effect=pages), patch.object(
                     admin, "changes", return_value=events), self.assertRaisesRegex(admin.Difference, "settings_audit"):

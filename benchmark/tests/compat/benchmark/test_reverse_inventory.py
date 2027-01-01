@@ -71,13 +71,33 @@ class ReverseInventory(unittest.TestCase):
         self.assertEqual(current[388]["source"], "migrations/0388_project_remove_source_branch.sql")
         self.assertNotEqual(current[388]["sha384"], reverse.review()[-1]["sha384"])
         self.assertNotIn(393, current)
-        for end in (387, 395, 399):
+        # CI can still supply the 399 server. Only the final migration is new.
+        branch = dict(source="migrations/0400_group_default_branch.sql", sha384=sha384(
+            b"ALTER TABLE namespaces ADD COLUMN default_branch_name text\n"
+            b"    CHECK (char_length(default_branch_name) <= 255);\n").hexdigest())
+        self.assertIn(max(current), (399, 400))
+        if 400 in current:
+            self.assertEqual(current[400], branch)
+        else:
+            current[400] = branch
+        for end, count in ((387, 336), (395, 343), (399, 347), (400, 348)):
             prefix = {k: v for k, v in current.items() if k <= end}
-            self.assertTrue(conversion.history(prefix, archive_for(prefix)["sqlx_applied"])["valid"])
+            archive = archive_for(prefix)
+            rows = archive["sqlx_applied"]
+            self.assertEqual(len(rows), count)
+            self.assertTrue(conversion.history(prefix, rows)["valid"])
+            if end in (399, 400):
+                with self.assertRaisesRegex(ValueError, "unreviewed SQLx sequence"):
+                    reverse.inspect(prefix, archive, {}, keys(), True)
+                rows[-1][2] = rows[-2][2]
+                changed = conversion.history(prefix, rows)
+                self.assertFalse(changed["valid"])
+                self.assertEqual(changed["errors"], [
+                    dict(version=end, problem="checksum", scenario="SQLx bootstrap")])
             del prefix[384]
-            self.assertFalse(conversion.history(prefix, archive_for(prefix)["sqlx_applied"])["valid"])
-        with self.assertRaisesRegex(ValueError, "unreviewed SQLx sequence"):
-            reverse.inspect(current, archive_for(current), {}, keys(), True)
+            gap = conversion.history(prefix, archive_for(prefix)["sqlx_applied"])
+            self.assertFalse(gap["supported_prefix"])
+            self.assertFalse(gap["valid"])
 
     def test_supported_prefixes_and_first_unsupported(self):
         for version in (311, 315, 320):

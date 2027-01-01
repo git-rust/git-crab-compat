@@ -2,6 +2,8 @@
 
 import unittest
 from copy import deepcopy
+from pathlib import Path
+from unittest.mock import patch
 
 import ui
 
@@ -74,6 +76,26 @@ class TestUI(unittest.TestCase):
         self.assertIsNone(ui.entry(web["explore/project topic"]))
         self.assertIn("wiki/page", mapping["pages.projects.wikis.show"])
         self.assertEqual(len(ui.CLIENTS), 4)
+        self.assertEqual(len(web), 149)
+        for key, path, role, action, requests, observable in (
+            ("repository/graph", "/P/-/network/:ref", "reporter", "projects/network/show",
+             "GET /P/-/network/:ref?format=json", "Commit history and revision search"),
+            ("repository/contributors", "/P/-/graphs/:ref", "reporter", "projects/graphs/show",
+             "GET /P/-/graphs/:ref?format=json", "Last 6000 non-merge commits"),
+            ("merge requests/reports", "/P/-/merge_requests/:id/reports", "reporter",
+             "projects/merge_requests/reports", "GET widget.json and cached_widget.json",
+             "No pipeline and running states"),
+            ("pipelines/editor", "/P/-/ci/editor", "developer", "projects/ci/pipeline_editor/show",
+             "getBlobContent getTemplate CiLint commitCIFile", "Local .gitlab-ci.yml and bundled CI templates"),
+        ):
+            with self.subTest(state=key):
+                route = web[key]
+                self.assertEqual((route["path"], route["role"], route["requests"]), (path, role, requests))
+                self.assertIn(observable, route["gap"])
+                self.assertIn(key, mapping["pages." + action.replace("/", ".")])
+                observed = self.row | dict(role=role, page_id=action.replace("/", ":"))
+                self.assertEqual(ui.failures(observed, route, "mobile"), [])
+                self.assertIn("content", ui.failures(observed | dict(content=False), route, "mobile"))
 
     def test_unbound(self):
         base, web = ui.inventory.catalogs({})
@@ -83,6 +105,22 @@ class TestUI(unittest.TestCase):
         altered["wiki/page"]["entry"] = "wiki/absent"
         with self.assertRaises(ValueError):
             ui.bind(altered, base["page_entry"])
+
+        routes = ui.inventory.ROOT / ui.inventory.FIXTURES / "ce-web-routes.tsv"
+        read = Path.read_bytes
+        data = read(routes)
+        rows = data.splitlines(keepends=True)
+        editor, = (line for line in rows if line.startswith(b"pipelines\teditor\t"))
+        graph, = (line for line in rows if line.startswith(b"repository\tgraph\t"))
+        for replacement, error in (
+            (b"", "duplicate or missing web_state contracts"),
+            (graph, "duplicate web state repository/graph"),
+        ):
+            with self.subTest(error=error):
+                changed = data.replace(editor, replacement)
+                with patch.object(Path, "read_bytes", lambda p: changed if p == routes else read(p)):
+                    with self.assertRaisesRegex(ValueError, error):
+                        ui.inventory.catalogs({})
 
     def test_source_pins(self):
         base, web = ui.inventory.catalogs({})

@@ -55,7 +55,7 @@ def install(root, port):
 def receipt(raw, reply):
     mail = BytesParser(policy=default).parsebytes(raw)
     fields = ("To", "Subject", "Message-ID", "X-GitLab-NotificationReason", "Auto-Submitted")
-    ledger.require(not mail.defects and not mail.is_multipart() and
+    ledger.require(not mail.defects and not mail.is_multipart() and mail.get_content_maintype() == "text" and
                    all(len(mail.get_all(name, [])) == 1 for name in fields) and
                    mail["To"] == MEMBER and "Cc" not in mail and "Bcc" not in mail and
                    mail["Auto-Submitted"] == "auto-generated", "unexpected notification")

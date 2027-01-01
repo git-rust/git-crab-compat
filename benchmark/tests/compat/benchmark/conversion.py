@@ -18,12 +18,13 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "3a0d90e17dc9edb0a735c5fd0c6ddbcbeab7b1fc364fa52db26cfefeade700ed",
+    "reverse/schema.sh": "c1c765dbd77b7cb2423a135b15472d5de1ae8f1d23a25b41142997ecf517d6f3",
     "forward.sh": "32977e414fc2cf482d4cf85523a4faf8e51ac5f157bdcaa782d18f28610ae4b9",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
+PINNED = (387, 395, 399, 400)
 # Only constant predicates. Select the same columns as check_schema so an
 # absent column also blocks the probe on an otherwise empty relation.
 EMPTY = [
@@ -48,6 +49,7 @@ EMPTY = [
     (397, "review_work_items", "*", ""),
     (398, "project_group_links", "created_at", ""),
     (399, "wiki_activity", "*", ""),
+    (400, "namespaces", "*", "default_branch_name"),
 ]
 # Necessary but insufficient for reverse/shape.v1 and check_schema's wiki check.
 COUNTS = {"accounts": 4, "projects": 4, "wiki_commits": 1, "wiki_edits": 1}
@@ -121,7 +123,7 @@ def history(expected, rows):
     # A missing file and a missing row at the same position can agree with each
     # other. Validate their common supported prefix against E8 independently.
     latest = max(expected)
-    end = latest if latest in (387, 395, 399) else min(latest, 320)
+    end = latest if latest in PINNED else min(latest, 320)
     prefix = gate("prefix", end, (v for v in versions if v <= end)) if gate("version", end) else None
     return dict(rows=len(rows), last=versions[-1] if versions else None,
                 errors=errors, supported_prefix=prefix, valid=not errors and prefix is True)

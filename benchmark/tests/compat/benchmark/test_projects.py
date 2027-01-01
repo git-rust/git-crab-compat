@@ -99,6 +99,26 @@ class Contracts(unittest.TestCase):
         payload["headers"]["x-total"] = "2"
         self.assertIn("x-total", p.compare(payload, 200, [member]))
 
+        def page(number, rows, total):
+            response = reply(rows)
+            response["headers"].update({"x-page": str(number), "x-per-page": "1", "x-total": str(total)})
+            return response
+
+        direct = dict(id=7, username="labmaint", access_level=40)
+        inherited = dict(id=9, username="reporter", access_level=20)
+        effective = [direct, inherited]
+        self.assertIn("length", p.compare(page(1, [direct, direct], 2), 200, effective))
+        for scope, expected, second in (("members", [direct], []), ("members/all", effective, [inherited])):
+            with self.subTest(scope=scope):
+                self.assertEqual(p.compare(page(1, [direct], len(expected)), 200, expected), [])
+                self.assertEqual(p.compare(page(2, second, len(expected)), 200, expected, page=2), [])
+        for rows, reason in (([], "length"), ([direct], "member"), ([dict(inherited, access_level=40)], "member")):
+            with self.subTest(rows=rows):
+                self.assertIn(reason, p.compare(page(2, rows, 2), 200, effective, page=2))
+        self.assertIn("length", p.compare(page(2, [inherited], 1), 200, [direct], page=2))
+        self.assertIn("x-page", p.compare(page(1, [inherited], 2), 200, effective, page=2))
+        self.assertIn("x-total", p.compare(page(2, [inherited], 1), 200, effective, page=2))
+
     def test_wrong_parent_blocks_nested_create(self):
         seen = []
 

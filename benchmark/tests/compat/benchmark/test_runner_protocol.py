@@ -96,6 +96,12 @@ class TestRunner(unittest.TestCase):
             self.assertIn("bytes", lab.rows[0]["differences"])
             self.assertNotIn(b"receipt.txt", ledger.encode(lab.rows))
 
+        for headers in ({}, {"job-status": "running"}):
+            with self.subTest(headers=headers):
+                lab = p.Lab(lambda *_: (200, headers, b""), 7, "a" * 40)
+                self.assertFalse(lab.finish("finish.producer", 14, "PRIVATE", d.HEAD))
+                self.assertEqual(lab.row["differences"], ["terminal-ack"])
+
     def test_duplicate_jobs_cannot_pass(self):
         item = dict(id=14, name="producer", status="success", runner={"id": 5})
 
@@ -110,6 +116,24 @@ class TestRunner(unittest.TestCase):
         lab.verify("stage")
         mismatches = [row for row in lab.rows if "unique-jobs" in row["differences"]]
         self.assertEqual(len(mismatches), 2)
+
+        updates = []
+
+        def terminal(_role, method, path, data, _headers):
+            updates.append((method, path, data["state"]))
+            state = "canceled" if path == "/api/v4/jobs/14" else "success"
+            return 200, {"job-status": state}, b""
+
+        lab = p.Lab(terminal, 7, "a" * 40)
+        with self.subTest(attempt="canceled"):
+            self.assertFalse(lab.finish("finish.producer", 14, "PRIVATE", d.HEAD))
+            self.assertEqual(lab.row["differences"], ["terminal-state"])
+        self.assertTrue(lab.finish("retry.producer", 16, "RETRY", d.HEAD))
+        for job in (14, 16):
+            with self.subTest(duplicate=job), self.assertRaisesRegex(ValueError, "duplicate terminal"):
+                lab.finish(f"repeat.{job}", job, "PRIVATE", d.HEAD)
+        self.assertEqual(updates, [("PUT", "/api/v4/jobs/14", "success"), ("PUT", "/api/v4/jobs/16", "success")])
+        self.assertEqual(lab.terminal, {14: "canceled", 16: "success"})
 
     def test_full_archive_is_not_a_range(self):
         lab = p.Lab(lambda *_: (200, {}, d.archive()), 7, "a" * 40)

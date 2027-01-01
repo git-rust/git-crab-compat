@@ -21,9 +21,12 @@ class Validation(unittest.TestCase):
             layer = item.archive / name
             layer.write_bytes((name + side).encode())
             layer.chmod(0o400)
+        disabled = ("gitaly", "object_pools", "lfs", "uploads", "packages", "ci_artifacts", "ci_traces",
+                    "secure_files", "redis", "registry_metadata", "registry_blobs", "wiki", "snippets", "pages")
         record = dict(version=1, profile="synthetic-pg-bare-git", origin=side, marker=item.marker,
-                      stores=dict(snapshot.STORES), layers={name: snapshot.layer(item.archive / name)
-                                                            for name in snapshot.LAYERS})
+                      witness=dict(sql=dict(relation=[item.marker, "a"*40, 1, 11, 10])),
+                      stores=dict.fromkeys(disabled, "disabled") | dict(postgresql="captured", git_bare="captured"),
+                      layers={name: snapshot.layer(item.archive / name) for name in snapshot.LAYERS})
         self.sign(item, record)
         return item
 
@@ -49,18 +52,29 @@ class Validation(unittest.TestCase):
         row = self.item.verify(self.item.receipt)
         self.sign(self.item, dict(row, origin="candidate"))
         self.reject("origin")
+        foreign = other.verify(other.receipt)
+        self.assertNotEqual(row["witness"], foreign["witness"])
+        for case, witness in (("unrelated", foreign["witness"]), ("missing", {}), ("empty", {"sql": {"relation": []}})):
+            with self.subTest(case=case):
+                self.sign(self.item, dict(row, witness=witness))
+                self.reject("witness")
 
     def test_unknown_or_missing_stores(self):
         row = self.item.verify(self.item.receipt)
-        for state in (None, "unknown", "captured"):
-            with self.subTest(state=state):
-                stores = dict(row["stores"])
-                if state:
-                    stores["gitaly"] = state
-                else:
-                    del stores["gitaly"]
-                self.sign(self.item, dict(row, stores=stores))
-                self.reject("store")
+        for name, expected in row["stores"].items():
+            opposite = "disabled" if expected == "captured" else "captured"
+            for state in (None, "unknown", opposite):
+                with self.subTest(name=name, state=state):
+                    stores = dict(row["stores"])
+                    if state:
+                        stores[name] = state
+                    else:
+                        del stores[name]
+                    self.sign(self.item, dict(row, stores=stores))
+                    self.reject("store")
+        del row["stores"]
+        self.sign(self.item, row)
+        self.reject("store")
 
     def test_stale_manifest_digest(self):
         path = self.item.archive / "manifest.json"

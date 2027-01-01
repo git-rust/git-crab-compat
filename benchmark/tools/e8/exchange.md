@@ -87,9 +87,13 @@ export APPROVED_REVISION APPROVED_BINARY_SHA256
 Use the commit that built the selected server, including any `--access-log`
 override. The [reverse converter](reverse/README.md) accepts complete SQLx
 histories ending at 284–311 or 315–320. Beyond 320 the candidate check
-requires the exact migration tree for 387 or 395. The restored database
-must match all 336 or 343 checksums respectively. There is no migration 393.
-Versions 321–386, 388–394 and all versions above 395 fail the check.
+accepts only the exact migration trees for 387, 395, 399 and 400. The restored
+database must match all 336, 343, 347 or 348 checksums respectively.
+There is no migration 393.
+
+For SQLx 400, leave the CE fixture group's default branch unset. Every
+GitCrab `namespaces.default_branch_name` value must be `NULL` in both
+conversion directions. Even an empty string blocks conversion.
 
 From 302 onward, both migration state tables must exist and be empty.
 The converter guide lists the additional fixture checks for each version.

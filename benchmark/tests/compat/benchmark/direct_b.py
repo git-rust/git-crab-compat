@@ -252,6 +252,7 @@ def verdict(control, attempts, unchanged):
     empty = all(a["after"]["sqlx"]["rows"] == 0 for a in attempts)
     regression = "reproduced" if all(added) and empty else "inconclusive" if any(added) else "not_observed"
     changed = any(a["catalog_changed"] or a["counts_changed"] or a["repository_changed"]
+                  or a["before"]["sqlx"] != a["after"]["sqlx"]
                   or a["data_before"] != a["data_after"] for a in attempts)
     return ("refusal_with_changes" if changed else "refusal_unchanged"), regression, 1
 

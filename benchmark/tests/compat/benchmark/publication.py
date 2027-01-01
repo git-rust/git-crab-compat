@@ -26,6 +26,46 @@ def table(headers, rows):
     return stream.getvalue().encode()
 
 
+def protected_clones(raw, receipt):
+    """Export SSH clone exits from git_content_local --protected-refs separately from HTTP scores."""
+    import protected_refs
+
+    ledger.require(ledger.digest(raw) == receipt, "wrong protected refs receipt")
+    capture = ledger.decode(raw)
+    profile = protected_refs.profile()
+    ledger.require(capture["suite"] == "protected-refs" and capture["mode"] == "single_engine"
+                   and capture["paired"] is False and capture["ce_sha"] == ledger.CE
+                   and capture["profile"] == profile and capture["profile_sha256"] == ledger.digest(ledger.encode(profile)),
+                   "wrong protected refs profile")
+    pins = {key: capture[key] for key in ("source_sha_declared", "driver_sha", "binary_sha256")}
+    for name, value in pins.items():
+        ledger.hexadecimal(value, 64 if name == "binary_sha256" else 40)
+    # Keep the denominator tied to the plan even when a client stopped early.
+    cases = {row["case_id"]: row["role"] for row in profile if {"id": "clone", "kind": "readback"} in row["steps"]}
+    states = dict.fromkeys(cases, "missing")
+    rows = ledger.unique((row["case_id"], row) for row in capture["results"])
+    for key, row in rows.items():
+        ledger.require(key in cases and key == "w03." + row["stage"] and row["actor"] == cases[key],
+                       "unexpected protected refs case")
+        exits = [call["exit"] for call in row["calls"] if call["phase"] == "clone"]
+        if exits:
+            ledger.require(len(exits) == 1 and type(exits[0]) is int, "invalid clone result")
+            states[key] = "exit_zero" if exits[0] == 0 else "exit_nonzero"
+    public = {alias(key): state for key, state in states.items()}
+    totals = dict(required=len(cases))
+    outcomes = list(public.values())
+    for state in ("exit_zero", "exit_nonzero", "missing"):
+        totals[state] = outcomes.count(state)
+    summary = dict(version=1, family="w03_protected_clones", receipt=receipt, **pins,
+                   counts=totals, cases=public, behavioral_passes=0, release=False)
+    lines = ["# Protected branch SSH clone exits", "", "Single-engine observations only. No behavioral credit.",
+             "", "| Required | Exit zero | Exit nonzero | Missing |", "| ---: | ---: | ---: | ---: |",
+             "| {required} | {exit_zero} | {exit_nonzero} | {missing} |".format(**totals),
+             "", "| Case | Clone |", "| --- | --- |", *(f"| {key} | {state} |" for key, state in public.items()), ""]
+    return {"git.json": ledger.encode(summary), "git.csv": table(["case", "clone"], public.items()),
+            "git.md": "\n".join(lines).encode()}
+
+
 def provenance(run):
     # The ledger validates all revision/digest shapes. Runtime identifiers may contain private labels.
     keys = ("driver_sha", "image_sha256", "machine_sha256", "config_sha256", "fixture_sha256", "plan_sha256")

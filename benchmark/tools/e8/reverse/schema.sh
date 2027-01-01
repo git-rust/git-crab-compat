@@ -2,14 +2,14 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399|400) ;;
         *)
             if [[ $version =~ ^[0-9]+$ ]]; then
                 echo "Unsupported SQLx migration $version" >&2
             else
                 echo 'No valid SQLx migration version found.' >&2
             fi
-            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395 or 399.' >&2
+            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399 or 400.' >&2
             return 1 ;;
     esac
 }
@@ -37,6 +37,7 @@ check_candidate_schema() {
             387:ac2d6c7823aaf7635c90c0a35fd047b5ffbeafc2) ;;
             395:a3f1e6bbc79dba8e37b0745b9ad778d13217ea35) ;;
             399:2f00e67e3423e67d8c10a8269d0050c4f15f7163) ;;
+            400:03f7786c88ff1463ac928dc6d852d6fbcb25ecd8) ;;
             *) echo "Unexpected SQLx $version migration tree" >&2; return 1 ;;
         esac
     fi
@@ -93,6 +94,12 @@ check_schema() {
     local dir=$1 version=$2 count empty
     check_schema_version "$version" || return 1
     count=$(check_sqlx_history "$dir" "$version") || return 1
+    if (( version < 400 )); then
+        empty=$(source_sql -c "SELECT NOT EXISTS (
+            SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.namespaces')
+                AND attname='default_branch_name' AND NOT attisdropped)") || return 1
+        [[ $empty == t ]] || { echo 'Unexpected namespaces.default_branch_name before SQLx 400' >&2; return 1; }
+    fi
     if (( version >= 302 )); then
         # The inventory only lists populated tables. Require both new tables
         # to exist, but never transfer a migration run or its resume state.
@@ -153,9 +160,26 @@ SQL
     if (( version > 320 )); then
         check_early_state "$version" || return 1
         check_late_state || return 1
-        if [[ $version == 395 || $version == 399 ]]; then
+        if [[ $version == 395 || $version == 399 || $version == 400 ]]; then
             check_current_state || return 1
         fi
+    fi
+    if [[ $version == 400 ]]; then
+        local valid
+        valid=$(source_sql <<'SQL'
+SELECT EXISTS (
+    SELECT FROM pg_attribute a JOIN pg_constraint c ON c.conrelid=a.attrelid AND c.conkey=ARRAY[a.attnum]
+    WHERE a.attrelid='public.namespaces'::regclass AND a.attname='default_branch_name'
+      AND NOT a.attisdropped AND a.atttypid='text'::regtype AND NOT a.attnotnull AND NOT a.atthasdef
+      AND c.contype='c' AND c.convalidated
+      AND pg_get_expr(c.conbin,c.conrelid)='(char_length(default_branch_name) <= 255)'
+);
+SQL
+        ) || return 1
+        [[ $valid == t ]] || { echo 'Invalid SQLx 400 namespaces.default_branch_name column' >&2; return 1; }
+        empty=$(source_sql -c 'SELECT NOT EXISTS (
+            SELECT FROM public.namespaces WHERE default_branch_name IS NOT NULL)') || return 1
+        [[ $empty == t ]] || { echo 'Cannot replay namespaces.default_branch_name on CE' >&2; return 1; }
     fi
     echo "$count"
 }
@@ -174,13 +198,14 @@ check_sqlx_history() {
         echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     fi
-    if [[ $version == 387 || $version == 395 || $version == 399 ]]; then
+    if [[ $version == 387 || $version == 395 || $version == 399 || $version == 400 ]]; then
         local digest
         digest=$(sha256sum <<<"$expected") || return 1
         case "$version:${digest%% *}" in
             387:691dbc21ebea6e404b96a982adfdac44072db8c7fc2c9b3b2f79e9f25e5419e1) ;;
             395:d2c643c5049b1d94ddfe8277c70128fbd1a8581538ebe27a176d7f8133909996) ;;
             399:f7c67ce52e931e20be50aabb83c5bfb151e4f82c333917a31659651387723ef3) ;;
+            400:521509d4d9bf557cef223b682b8793aac2b464c3808779277169083bfee3ebde) ;;
             *) echo "Unexpected SQLx $version checksums" >&2; return 1 ;;
         esac
     fi

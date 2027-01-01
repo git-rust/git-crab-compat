@@ -79,6 +79,16 @@ class MailEffects(unittest.TestCase):
             with self.assertRaises(ValueError):
                 smtp.receipt(message, 250)
 
+        text = b"Content-Type: text/plain; charset=utf-8\n" + raw()
+        self.assertEqual(smtp.receipt(text, 250)["body"], smtp.receipt(raw(), 250)["body"])
+        headers, body = raw().split(b"\n\n", 1)
+        multipart = (b"Content-Type: multipart/mixed; boundary=w10\n" + headers +
+                     b"\n\n--w10\nContent-Type: text/plain\n\n" + body + b"--w10--\n")
+        for kind, message in (("multipart", multipart),
+                              ("binary", b"Content-Type: application/octet-stream\n" + raw())):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "unexpected notification"):
+                smtp.receipt(message, 250)
+
     def test_retry_identity(self):
         for n in (0, 1):
             record = smtp.receipt(raw(), smtp.REPLIES[n])

@@ -29,19 +29,30 @@ class CheckpointControls(unittest.TestCase):
                 checkpoint.script("forward.sh")
 
     def test_supported_prefix_must_emit_the_exact_count(self):
-        self.assertEqual(checkpoint.classify(response(0, b"291\n"), 320, 291), "accepted")
-        for result in (response(0), response(0, b"290\n"), response(0, b"291\n", b"error")):
-            with self.assertRaises(snapshot.CheckpointError):
-                checkpoint.classify(result, 320, 291)
+        for version, count in ((320, 291), (399, 347), (400, 348)):
+            exact = f"{count}\n".encode()
+            self.assertEqual(checkpoint.classify(response(0, exact), version, count), "accepted")
+            for result in (response(0), response(0, f"{count - 1}\n".encode()), response(0, exact, b"error")):
+                with self.assertRaises(snapshot.CheckpointError):
+                    checkpoint.classify(result, version, count)
 
     def test_refusal_is_specific_to_the_selected_version(self):
         err = (b"Unsupported SQLx migration 321\nReverse conversion requires a complete SQLx "
-               b"history ending at 284-311 or 315-320, or a pinned tree at 387, 395 or 399.\n")
+               b"history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399 or 400.\n")
         self.assertEqual(checkpoint.classify(response(1, stderr=err), 321, 292), "unsupported")
+        self.assertEqual(checkpoint.classify(response(1, stderr=err.replace(b"321", b"401")), 401, 349), "unsupported")
         with self.assertRaises(snapshot.CheckpointError):
             checkpoint.classify(response(1, stderr=err), 320, 291)
+        branch = response(1, stderr=b"Cannot replay namespaces.default_branch_name on CE\n")
+        self.assertEqual(checkpoint.classify(branch, 400, 348), "nonreplayable")
+        with self.assertRaises(snapshot.CheckpointError):
+            checkpoint.classify(branch, 399, 347)
 
     def test_sql_failure_never_counts_as_a_control_refusal(self):
+        for version, count, error in ((399, 347, b"Unexpected namespaces.default_branch_name before SQLx 400\n"),
+                                      (400, 348, b"Invalid SQLx 400 namespaces.default_branch_name column\n")):
+            with self.assertRaises(snapshot.CheckpointError):
+                checkpoint.classify(response(1, stderr=error), version, count)
         for result in (response(1, stderr=b"ERROR: relation does not exist\n"),
                        response(1, stderr=b"ERROR: missing column\nCannot replay migration state on CE\n"),
                        response(127), response(1)):
@@ -114,7 +125,7 @@ class CheckpointControls(unittest.TestCase):
         self.assertFalse(checkpoint.controls(forward, reverse[:-1], 383))
         self.assertFalse(checkpoint.controls(forward[1:], reverse, 383))
         self.assertFalse(checkpoint.controls(forward, reverse, 388))
-        for pinned in (387, 395, 399):
+        for pinned in (387, 395, 399, 400):
             reverse[4]["version"] = pinned
             self.assertFalse(checkpoint.controls(forward, reverse, pinned))
         reverse[4]["version"] = 383

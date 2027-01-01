@@ -87,6 +87,31 @@ class Ledger(unittest.TestCase):
             with self.assertRaisesRegex(snapshot.CheckpointError, "unsettled"):
                 rollback.accepted(path)
 
+            events = [ledger.decode(row) for row in path.read_bytes().splitlines()]
+            events[-1]["value"] = self.entries[-1].copy()
+            accepted = rollback.accepted_events(events)
+            self.assertEqual(accepted, self.entries)
+            heads = [entry["head"] for entry in self.entries]
+            recovered = fixture()
+            self.assertEqual(rollback.reconcile(accepted, recovered[::-1], heads, "recovered"),
+                             [ledger.digest(ledger.encode(entry)) for entry in self.entries])
+            for lost, repeated in ((1, 2), (2, 1)):
+                altered = recovered.copy()
+                altered[lost] = recovered[repeated].copy()
+                with self.subTest(lost=lost):
+                    with self.assertRaises(rollback.Mismatch) as failed:
+                        rollback.reconcile(accepted, altered, heads, "recovered")
+                    self.assertEqual(failed.exception.leg, "recovered")
+                    self.assertEqual(failed.exception.discrepancies, [
+                        dict(operation=self.entries[lost]["operation"], kind="lost"),
+                        dict(operation=self.entries[repeated]["operation"], kind="duplicate", count=2)])
+
+            # Three consistent records for the previous write cannot settle the last one.
+            for event in events[-3:]:
+                event["value"] = self.entries[1].copy()
+            with self.assertRaisesRegex(snapshot.CheckpointError, "ledger response mismatch"):
+                rollback.accepted_events(events)
+
     def test_disk_guard_before_cluster(self):
         with patch.object(rollback.shutil, "disk_usage") as usage, patch.object(
                 snapshot, "cluster", side_effect=AssertionError):

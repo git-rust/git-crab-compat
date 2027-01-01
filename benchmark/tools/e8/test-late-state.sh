@@ -1,8 +1,9 @@
 # shellcheck shell=bash
-# Sourced by test-schema.sh for the isolated 387 and 399 databases.
+# Sourced by test-schema.sh for the isolated 387, 399 and 400 databases.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
-[[ ( $PGDATABASE == late_state || $PGDATABASE == current_state ) && $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
+[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 ) &&
+   $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
 source_sql <<'SQL'
 INSERT INTO accounts(username,token_digest) VALUES ('reader',sha256(gen_random_uuid()::text::bytea));
 INSERT INTO projects(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','e7aabbccdd-git',true);
@@ -46,7 +47,7 @@ FROM delivery_effects JOIN projects p ON p.name=CASE WHEN queue_id=2 THEN 'e7aab
 SQL
 git_id=$(source_sql -c "SELECT id FROM projects WHERE name='e7aabbccdd-git'")
 wiki_head=$(source_sql -c 'SELECT sha FROM wiki_commits')
-if [[ $PGDATABASE == current_state ]]; then
+if [[ $PGDATABASE != late_state ]]; then
     source tools/e8/test-current-state.sh
     return
 fi

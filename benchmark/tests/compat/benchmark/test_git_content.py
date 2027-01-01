@@ -38,6 +38,7 @@ class Content(unittest.TestCase):
         cls.seed = content.graph(src, env)
         content.commit(src, env, True)
         cls.advanced = content.graph(src, env, advanced=True)
+        cls.tree = git._local(src, env, "ls-tree", "-z", "feature/content", "--", "docs/")
         cls.cases = {name: expected for name, _, expected in content.plan(cls.advanced)}
 
     def test_graph_fast_forward_and_historical_objects(self):
@@ -76,6 +77,8 @@ class Content(unittest.TestCase):
         self.assertCountEqual([c for row in links for c in row["scenario_ids"]], ["w03." + k for k in content.CASES])
         paths = {name: path for name, path, _ in content.plan(self.advanced)}
         self.assertEqual(paths["branch"], "branches/feature%2Fcontent")
+        for number, name in enumerate(("tree.one", "tree.two"), 1):
+            self.assertEqual(paths[name], f"tree?path=docs&ref=feature%2Fcontent&per_page=2&page={number}")
         self.assertIn(self.seed["tip"], paths["pinned"])
 
     def test_lightweight_get_requires_empty_message_not_create_null(self):
@@ -95,10 +98,19 @@ class Content(unittest.TestCase):
         self.assertEqual(content.errors(tag | dict(created_at="unknown"), tag), ["/created_at:timestamp"])
 
     def test_tree_order_and_headers(self):
+        first = self.cases["tree.one"]
         page = self.cases["tree.two"]
+        rows = b"".join(f"{e['mode']} {e['type']} {e['id']}\t{e['path']}\0".encode() for e in first + page)
+        self.assertEqual(rows, self.tree)
+        self.assertEqual((len(first), len(page)), (2, 2))
         headers = JSON | {"x-page": "2", "link": "unused", "x-per-page": "2", "x-total": "4",
                           "x-total-pages": "2", "x-next-page": "", "x-prev-page": "1"}
+        first_headers = headers | {"x-page": "1", "x-next-page": "2", "x-prev-page": ""}
+        self.assertEqual(content.assess("tree.one", first, 200, first_headers, first), [])
         self.assertEqual(content.assess("tree.two", page, 200, headers, page), [])
+        self.assertEqual(content.assess("tree.one", first, 200, first_headers, first[:-1]), [":length"])
+        duplicate = [first[-1], page[1]]
+        self.assertIn("/0/id:value", content.assess("tree.two", page, 200, headers, duplicate))
         self.assertIn("pagination", content.assess("tree.two", page, 200, JSON, page))
         stale = headers | {"x-next-page": "3"}
         self.assertIn("pagination", content.assess("tree.two", page, 200, stale, page))

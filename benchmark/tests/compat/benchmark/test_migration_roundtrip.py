@@ -55,9 +55,33 @@ def details():
 
 class PortableRoundTrip(unittest.TestCase):
     def test_reissued_ids_and_original_parent_relationships(self):
-        self.assertEqual(sample(), sample(True))
-        self.assertEqual(len(sample()), 5)
-        self.assertEqual(len(set(sample().values())), 5)
+        expected = sample()
+        self.assertEqual(expected, sample(True))
+        self.assertEqual(len(expected), 5)
+        self.assertEqual(len(set(expected.values())), 5)
+
+        # SQL and the receiver's re-export agree. Only the sender's digest exposes the change.
+        for field, value, affected in (
+            ("author", "bob", ("issues", 1)),
+            ("title", "Topic X", ("issues", 1)),
+            ("description", "Details X", ("issues", 1)),
+            ("body", "Comment X", ("issue_notes", 2)),
+        ):
+            with self.subTest(field=field):
+                sql, issues, member = fixture(True)
+                sql["issues"][0][field] = value
+                if field == "author":
+                    issues[0]["author_id"] = sql["users"][value]
+                elif field == "body":
+                    issues[0]["notes"][0]["note"] = value
+                else:
+                    issues[0][field] = value
+                observed = trip.projection(sql, issues, member)
+                self.assertEqual(observed.keys(), expected.keys())
+                result = trip.relations.compare(42, expected, observed)
+                self.assertIs(result["exact"], False)
+                self.assertEqual({(r["relation"], r["source_id"]): r["disposition"] for r in result["records"]},
+                                 {key: "changed" if key == affected else "restored" for key in expected})
 
     def test_the_same_numeric_author_can_mean_a_different_person(self):
         sql, issues, member = fixture(True)

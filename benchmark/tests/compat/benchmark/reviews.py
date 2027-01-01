@@ -104,7 +104,12 @@ def diff_errors(diffs, advanced):
     if not errors:
         patch = diffs[0].get("diff")
         lines = patch.splitlines() if isinstance(patch, str) else []
-        if "+Review the changes." not in lines or ("+Read back the new branch." in lines) != advanced:
+        if lines[:2] == [f"--- a/{GUIDE}", f"+++ b/{GUIDE}"]:
+            lines = lines[2:]
+        expected = ["+Review the changes."]
+        if advanced:
+            expected.append("+Read back the new branch.")
+        if [line for line in lines if line.startswith("+")] != expected:
             errors.append("patch")
     return errors
 
