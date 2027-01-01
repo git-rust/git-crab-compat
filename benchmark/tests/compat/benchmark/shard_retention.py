@@ -1,10 +1,13 @@
 """Reconcile a complete private HTTP shard delivery with the retained F02 ledger and public files."""
 import argparse
 from datetime import UTC, datetime
+import hashlib
 import os
 from pathlib import Path
+import select
 import subprocess
 import tempfile
+import time
 from types import SimpleNamespace
 
 import ingest
@@ -102,12 +105,20 @@ PROJECTIONS = {
 }
 
 
-def actions_record(kind, number):
+def actions_command(kind, number, *, download=False):
     ledger.require(kind in PROJECTIONS and type(number) is int and number > 0, "invalid Actions endpoint")
     path = f"repos/git-rust/git-crab/actions/{kind}/{number}"
+    command = ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+    if download:
+        ledger.require(kind == "artifacts", "invalid Actions download")
+        return command + [path + "/zip", "--allow-escape-sequences"]
+    return command + [path, "--jq", PROJECTIONS[kind]]
+
+
+def actions_record(kind, number):
     try:
         query = subprocess.run(
-            ["gh", "api", "--hostname", "github.com", "--method", "GET", path, "--jq", PROJECTIONS[kind]],
+            actions_command(kind, number),
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=15,
             env={**os.environ, "GH_PROMPT_DISABLED": "1"},
         )
@@ -117,19 +128,54 @@ def actions_record(kind, number):
     return ledger.decode(query.stdout)
 
 
-def refresh_actions(args, revision, started, size):
+def verify_download(artifact_id, size, archive_sha256):
+    ledger.require(type(size) is int and size > 0, "invalid archive size")
+    ledger.hexadecimal(archive_sha256)
+    command = actions_command("artifacts", artifact_id, download=True)
+    deadline = time.monotonic() + 15
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={**os.environ, "GH_PROMPT_DISABLED": "1"}) as proc:
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    ledger.require(remaining > 0 and select.select([proc.stdout], [], [], remaining)[0],
+                                   "Actions download timeout")
+                    chunk = os.read(proc.stdout.fileno(), min(65536, size + 1 - received))
+                    if not chunk:
+                        break
+                    received += len(chunk)
+                    ledger.require(received <= size, "oversized Actions download")
+                    digest.update(chunk)
+                remaining = deadline - time.monotonic()
+                ledger.require(remaining > 0 and proc.wait(timeout=remaining) == 0, "Actions download failed")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("Actions download failed") from None
+    ledger.require(received == size and digest.hexdigest() == archive_sha256, "different Actions download")
+
+
+def refresh_actions(args, revision, started, size, pinned):
+    download = getattr(args, "verify_download", False)
     run = actions_record("runs", args.workflow_run_id)
     job = actions_record("jobs", args.job_id)
     record = actions_record("artifacts", args.artifact_id)
-    latest = actions_record("runs", args.workflow_run_id)
-    ledger.require(ledger.encode(run) == ledger.encode(latest), "workflow changed during verification")
+    latest = None if download else actions_record("runs", args.workflow_run_id)
     interval = check_attempt(args, revision, started, run, job)
+    ledger.require(interval == pinned, "upload timestamps changed")
     store = SimpleNamespace(**vars(args))
     store.issued_at, store.expires_at = args.store_issued_at, args.store_expires_at
     retention.store_metadata(store, record, revision)
     actual = record["size_in_bytes"]
     ledger.require(type(actual) is int and actual > 0 and actual == size, "changed artifact size")
-    return interval
+    if download:
+        verify_download(args.artifact_id, size, args.archive_sha256)
+        latest = actions_record("runs", args.workflow_run_id)
+    ledger.require(ledger.encode(run) == ledger.encode(latest), "workflow changed during verification")
 
 
 def check_uploader(args, revision, started):
@@ -222,6 +268,9 @@ def check_window(args, current):
 
 def process(args):
     refresh = getattr(args, "refresh_actions", False)
+    download = getattr(args, "verify_download", False)
+    if download:
+        ledger.require(refresh and args.upload_receipt is not None, "download needs live upload evidence")
     if refresh:
         ledger.require(args.mode == "verify-store" and args.uploader is not None, "refresh needs upload evidence")
     started = retention.now()
@@ -287,6 +336,7 @@ def process(args):
         confirm_collection()
 
     def checked(root):
+        size = args.archive.stat().st_size if refresh else None
         result = retain(args, root, run, scope, profile, rules, batches, hashes)
         pinned = None
         if args.uploader is not None:
@@ -304,8 +354,8 @@ def process(args):
             standalone(args.incoming, hashes)
         removed = set()
         if refresh:
-            current = refresh_actions(args, run["gitcrab_sha"], started, args.archive.stat().st_size)
-            ledger.require(current == pinned, "upload timestamps changed")
+            ledger.require(args.archive.stat().st_size == size, "changed local archive size")
+            refresh_actions(args, run["gitcrab_sha"], started, size, pinned)
             removed = recheck_deliveries(args, plan, hashes)
             if owned and not removed:
                 confirm_collection()
@@ -316,6 +366,8 @@ def process(args):
             return incomplete({key for key in bindings if publication.alias(key)+".json" in removed})
         if refresh:
             result.update(actions_refreshed=True, checked_at=completed)
+            if download:
+                result.update(download_verified=True)
         return result
 
     if args.mode in ("verify", "verify-store"):
@@ -345,6 +397,7 @@ def main(argv=None):
     cli.add_argument("--owner-receipt", help="original owner.json SHA-256 for a local offline rehearsal")
     cli.add_argument("--lease-sha256", help="independent supervisor pin for a lease-bound rehearsal")
     cli.add_argument("--refresh-actions", action="store_true", help="read current GitCrab Actions metadata via gh")
+    cli.add_argument("--verify-download", action="store_true", help="also verify the stored ZIP bytes via gh")
     cli.add_argument("--uploader", type=Path)
     cli.add_argument("--uploader-sha256")
     cli.add_argument("--upload-receipt", type=Path)
@@ -363,6 +416,8 @@ def main(argv=None):
         cli.error("supply all uploader pins together with verify-store")
     if args.refresh_actions and args.uploader is None:
         cli.error("--refresh-actions requires the uploader pins")
+    if args.verify_download and (not args.refresh_actions or args.upload_receipt is None):
+        cli.error("--verify-download requires --refresh-actions and the upload receipt pins")
     if ((args.upload_receipt is None) != (args.upload_receipt_sha256 is None)
             or (args.upload_receipt is not None and args.uploader is None)):
         cli.error("supply both upload receipt arguments together with the uploader pins")
