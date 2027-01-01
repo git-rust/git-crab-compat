@@ -1,4 +1,5 @@
 """Offline D04 controls for native row identity and PostgreSQL transaction evidence."""
+from contextlib import nullcontext
 import unittest
 from unittest.mock import patch
 
@@ -63,6 +64,38 @@ class Commit(unittest.TestCase):
         for status in (b"committed", b"in progress", b""):
             with patch.object(commit.local, "pg", side_effect=[b"[3,3,61]", status]), self.assertRaises(CheckpointError):
                 commit.aborted({})
+
+        written = records()
+        self.assertEqual(self.replay(written, written, written), [])
+        rewritten = records()
+        rewritten["notes"][1][-2] = 65
+        self.assertEqual(self.replay(written, written, rewritten), ["notes.2"])
+        # A later correct read cannot replace evidence lost before the restart.
+        with self.assertRaises(CheckpointError):
+            self.replay(written, rewritten, written)
+        discarded = records()
+        discarded["issues"][2][-2:] = [61, "aborted"]
+        for phase, phases in (("written", (discarded, written, written)),
+                              ("restarted", (written, written, discarded))):
+            with self.subTest(phase=phase), self.assertRaisesRegex(CheckpointError, "uncommitted row"):
+                self.replay(*phases)
+
+    def replay(self, written, stopped, restarted):
+        seed = records()
+        seed["issues"].pop()
+        seed["notes"].pop()
+        seed["counter"] = [[PROJECT[0], 2, 60, "committed"]]
+        seed["sequences"] = [[2, True], [1, True]]
+        rolled_back = dict(seed, sequences=[[3, True], [1, True]])
+        encode = commit.ledger.encode
+        replies = [encode(seed), b"[3,3,61]", b"aborted", encode(rolled_back), encode(rolled_back),
+                   encode(written), encode(stopped), encode(restarted), encode(restarted)]
+        head = "a"*40
+        with (patch.object(commit.local, "pg", side_effect=replies),
+              patch.object(commit.lab, "application", side_effect=[nullcontext("first"), nullcontext("restart")]),
+              patch.object(commit, "reread", return_value=head),
+              patch.object(commit, "post_note"), patch.object(commit, "post_issue")):
+            return commit.replay(None, {}, None, dict(admin=None), PROJECT, head, None)
 
     def test_api_issue_accepts_exact_global_and_project_ids(self):
         response = dict(id=4, iid=3, project_id=8, title="Retest permissions", state="opened",
