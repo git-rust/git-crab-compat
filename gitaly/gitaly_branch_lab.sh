@@ -9,12 +9,16 @@ container=$1
 relative_path=$2
 project=$3
 id=$4
-here=$(cd -- "$(dirname -- "$0")" && pwd)
-binary=${GITALY_BIN:-$here/../../../interop/gitaly/target/debug/forge-gitaly}
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+binary=${GITALY_BIN:-$here/../interop/gitaly/target/debug/forge-gitaly}
 root=${GITALY_STORAGE_ROOT:-/var/opt/gitlab/git-data/repositories}
 socket=${GITALY_UPSTREAM_SOCKET:-/var/opt/gitlab/gitaly/gitaly.socket}
 owner=${GITALY_TEST_OWNER:?set the owner username of the private test project}
 peer=${GITALY_TEST_PEER:?set a QA account without access to the private test project}
+issue_library=
+if [[ -n ${GITALY_TEST_WORK_ITEM_ID:-} || ${GITALY_TEST_WORK_ITEM_CREATE:-0} == 1 || -n ${GITALY_TEST_MERGE_REQUEST_COMMENT_ID:-} || -n ${GITALY_TEST_MERGE_REQUEST_CREATE_PROBE:-} ]]; then
+    issue_library=${FORGE_CE_WORK_ITEM_LIB:?set the work item writer library}
+fi
 
 test "$(docker exec "$container" /opt/gitlab/embedded/bin/gitaly --version | sed -n '1p')" = 'Gitaly, version 19.6.2-g0682947'
 lab=$(docker exec -u git "$container" mktemp -d /tmp/forge-gitaly-branch.XXXXXXXX)
@@ -36,8 +40,7 @@ if [[ -n ${GITALY_TEST_PROFILE_SSH_KEY_ID:-} ]]; then
     docker exec -i -u git "$container" sh -c 'umask 077; cat > "$1/profile_ssh_key_store.so"' sh "$lab" < "$ssh_key_library"
     docker exec -i -u git "$container" sh -c 'cat > "$1/profile_ssh_key_bridge.rb"' sh "$lab" < "$here/profile_ssh_key_bridge.rb"
 fi
-if [[ -n ${GITALY_TEST_WORK_ITEM_ID:-} || ${GITALY_TEST_WORK_ITEM_CREATE:-0} == 1 || -n ${GITALY_TEST_MERGE_REQUEST_COMMENT_ID:-} || -n ${GITALY_TEST_MERGE_REQUEST_CREATE_PROBE:-} ]]; then
-    issue_library=${FORGE_CE_WORK_ITEM_LIB:?set the work item writer library}
+if [[ -n $issue_library ]]; then
     docker exec -i -u git "$container" sh -c 'umask 077; cat > "$1/work_item_store.so"' sh "$lab" < "$issue_library"
     docker exec -i -u git "$container" sh -c 'umask 077; cat > "$1/work_item_bridge.rb"' sh "$lab" < "$here/work_item_bridge.rb"
 fi
