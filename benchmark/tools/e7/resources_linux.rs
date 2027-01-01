@@ -22,7 +22,11 @@ unsafe extern "C" {
 }
 
 pub type Roots = BTreeMap<u32, String>;
-pub type Zombies = HashSet<(u32, u64)>;
+#[derive(Default)]
+pub struct Scan {
+    pub(super) zombies: HashSet<(u32, u64)>,
+    reads: HashMap<(u32, u64), u64>,
+}
 
 fn field(text: &str, name: &str) -> Result<u64> {
     Ok(text
@@ -62,23 +66,33 @@ fn counters(
 
 pub fn sample(
     roots: &Roots,
+    sockets: Option<&mut HashMap<String, String>>,
+    state: &mut Scan,
+) -> Result<Snapshot> {
+    sample_at("/proc", roots, sockets, state)
+}
+
+pub(super) fn sample_at(
+    procfs: &str,
+    roots: &Roots,
     mut sockets: Option<&mut HashMap<String, String>>,
-    zombies: &mut Zombies,
+    state: &mut Scan,
 ) -> Result<Snapshot> {
     let mut processes = HashMap::new();
     let mut roots = roots.clone();
     // A zombie cannot run again. Keep its procfs identity for one scan so
     // reaping or PID reuse never hides a live process in the next snapshot.
-    let previous = std::mem::take(zombies);
-    zombies.reserve(previous.len());
-    for dir in fs::read_dir("/proc")? {
+    let previous = std::mem::take(state);
+    state.zombies.reserve(previous.zombies.len());
+    state.reads.reserve(previous.reads.len());
+    for dir in fs::read_dir(procfs)? {
         let dir = dir?;
         let Ok(pid) = dir.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
         let identity = (pid, dir.ino());
-        if previous.contains(&identity) {
-            zombies.insert(identity);
+        if previous.zombies.contains(&identity) {
+            state.zombies.insert(identity);
             continue;
         }
         let Ok(stat) = fs::read_to_string(dir.path().join("stat")) else {
@@ -87,11 +101,12 @@ pub fn sample(
         let (comm, fields) = stat.rsplit_once(") ").ok_or("invalid stat")?;
         let mut f = fields.split_ascii_whitespace();
         if f.next() == Some("Z") {
-            zombies.insert(identity);
+            state.zombies.insert(identity);
             continue;
         }
         let parent = f.next().ok_or("missing ppid")?.parse::<u32>()?;
         let ticks = f
+            .by_ref()
             .skip(9)
             .take(4)
             .map(str::parse::<u64>)
@@ -101,22 +116,30 @@ pub fn sample(
             let name = cmd.split('\0').nth(1).ok_or("unknown runsv service")?;
             roots.insert(pid, format!("ce-{name}"));
         }
-        processes.insert(pid, (parent, ticks));
+        // Field 22 follows the four CPU counters (14-17) and four other fields.
+        let start = f.nth(4).ok_or("missing starttime")?.parse::<u64>()?;
+        processes.insert(pid, (parent, ticks, start));
     }
     let mut out = Snapshot::new();
-    for (&pid, &(_, ticks)) in &processes {
+    for (&pid, &(_, ticks, start)) in &processes {
         let mut id = pid;
         while !roots.contains_key(&id) && id != 0 {
-            id = processes.get(&id).map_or(0, |(ppid, _)| *ppid);
+            id = processes.get(&id).map_or(0, |(ppid, ..)| *ppid);
         }
         let Some(name) = roots.get(&id) else { continue };
-        let path = format!("/proc/{pid}");
+        let path = format!("{procfs}/{pid}");
         // A short-lived child may be between exec and a credential change,
         // or already losing its address space before becoming a zombie.
         let mut retries = 0;
         loop {
             match counters(&path, sockets.as_deref_mut(), name) {
                 Ok(mut s) => {
+                    // A child exit may lower the service total, never a surviving process's counter.
+                    let key = (pid, start);
+                    if previous.reads.get(&key).is_some_and(|last| s.read < *last) {
+                        return Err(format!("{name} PID {pid}: read_bytes decreased").into());
+                    }
+                    state.reads.insert(key, s.read);
                     s.ticks = ticks;
                     out.entry(name.clone()).or_default().add(&s);
                     break;
@@ -232,8 +255,8 @@ pub fn observer(service: &str) -> Result<()> {
     }
     let roots = Roots::from([(1, service.to_owned())]);
     let mut sockets = HashMap::new();
-    let mut zombies = Zombies::new();
-    sample(&roots, Some(&mut sockets), &mut zombies)?;
+    let mut state = Scan::default();
+    sample(&roots, Some(&mut sockets), &mut state)?;
     let ports = listeners(&sockets)?;
     let expected: &[(u16, &str)] = if service == "omnibus" {
         &[(8080, "ce-nginx"), (22, "ce-sshd")]
@@ -296,7 +319,7 @@ pub fn observer(service: &str) -> Result<()> {
         unsafe {
             alarm(180);
         }
-        let mut totals = sample(&roots, None, &mut zombies)?;
+        let mut totals = sample(&roots, None, &mut state)?;
         let mut stats = [0; 2];
         let mut size = 8;
         if unsafe { getsockopt(fd, 263, 6, stats.as_mut_ptr(), &mut size) } != 0 {
