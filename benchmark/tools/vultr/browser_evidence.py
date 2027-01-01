@@ -12,7 +12,11 @@ import ledger
 
 CASE = "browser.sign_in.anonymous"
 CHECKS = ("route", "login", "form", "username", "submit")
-PUBLIC_FIELDS = ("status", *CHECKS, "blocked")
+PUBLIC_FIELDS = ("status", *CHECKS, "blocked", "first_block")
+BLOCK_CODES = {
+    "none", "navigation", "origin", "method", "credentials", "asset_svg", "asset_icon", "asset_other",
+    "manifest", "favicon", "usage_events", "other", "redirect_document", "redirect_asset", "redirect_other",
+}
 ORIGINS = {"reference": "ce", "candidate": "forge"}
 
 
@@ -34,6 +38,8 @@ def check_checks(checks):
         preflight.fields(row, PUBLIC_FIELDS)
         preflight.require(type(row["status"]) is int and 100 <= row["status"] <= 599)
         preflight.require(type(row["blocked"]) is int and row["blocked"] >= 0)
+        first = row["first_block"]
+        preflight.require(type(first) is str and first in BLOCK_CODES and (first == "none") == (row["blocked"] == 0))
         preflight.require(all(type(row[name]) is bool for name in CHECKS))
 
 

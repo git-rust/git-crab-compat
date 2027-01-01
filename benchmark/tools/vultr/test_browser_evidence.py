@@ -15,7 +15,7 @@ import ledger
 
 
 TOOL = dict(playwright="1.66.1", chromium="142.0.7444.42")
-PASSED = dict(status=200, route=True, login=True, form=True, username=True, submit=True, blocked=0)
+PASSED = dict(status=200, route=True, login=True, form=True, username=True, submit=True, blocked=0, first_block="none")
 CONFIG = dict(image="pinned", core_sha256="a" * 64, probe_sha256="b" * 64,
               endpoints={"ce": "http://127.0.0.1:8080/users/sign_in", "forge": "http://127.0.0.1:18450/users/sign_in"},
               viewport={"width": 1280, "height": 720}, locale="en-US")
@@ -53,8 +53,7 @@ class BrowserEvidence(unittest.TestCase):
         metadata = ledger.decode(ledger.read_file(self.out, "metadata.json"))
         self.assertEqual(metadata["config"]["browser"], CONFIG)
         return dict(netns={"reference": 21, "candidate": 22}[side], loopback=True, tool=TOOL,
-                    status=200, route=True, login=True, form=True, username=True,
-                    submit=True, blocked=0) | self.changes.get(side, {})
+                    **PASSED) | self.changes.get(side, {})
 
     def capture(self):
         return evidence.capture(self.lab, self.initial, self.seeds, self.read)
@@ -101,10 +100,28 @@ class BrowserEvidence(unittest.TestCase):
             self.capture()
 
     def test_blocked_request_prevents_product_verdict(self):
-        self.changes = {"reference": {"form": False}, "candidate": {"blocked": 1}}
+        self.changes = {"reference": {"form": False}, "candidate": {"blocked": 1, "first_block": "redirect_asset"}}
         report = evidence.verify(self.lab, self.capture())
         self.assertEqual(report["statuses"], {"lab_error": 1})
         self.assertEqual(report.get("checks"), {side: PASSED | changes for side, changes in self.changes.items()})
+
+    def test_blocked_reference_with_passing_controls_is_a_lab_error(self):
+        for code in ("asset_svg", "usage_events"):
+            self.changes["reference"] = dict(blocked=1, first_block=code)
+            with self.subTest(code=code):
+                report = evidence.verify(self.lab, self.capture())
+                self.assertEqual(report["statuses"], {"lab_error": 1})
+                self.assertEqual(report["checks"], {"reference": PASSED | self.changes["reference"], "candidate": PASSED})
+            self.out.rename(self.lab / code)
+
+    def test_public_checks_require_a_consistent_first_block_code(self):
+        missing = PASSED.copy()
+        del missing["first_block"]
+        for invalid in (missing, PASSED | {"blocked": 1}, PASSED | {"first_block": "favicon"},
+                        PASSED | {"blocked": 2, "first_block": "/private/path"},
+                        PASSED | {"blocked": 1, "first_block": ["manifest"]}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                evidence.check_checks(dict.fromkeys(ledger.SIDES, invalid))
 
     def test_public_checks_reject_extra_missing_or_mistyped_fields(self):
         pair = dict.fromkeys(ledger.SIDES, PASSED)
@@ -120,6 +137,7 @@ class BrowserEvidence(unittest.TestCase):
         for i, change in enumerate((
                 dict(netns=21), dict(netns=22.0), dict(loopback=1), dict(loopback=False), dict(login=1),
                 dict(status=True), dict(status=600), dict(blocked=False), dict(blocked=-1), dict(html="private"),
+                dict(blocked=1), dict(first_block="other"), dict(blocked=1, first_block="/private/path"),
                 dict(tool=TOOL | {"chromium": "111.0.0.0"}), dict(tool=TOOL | {"playwright": "1.65.0"}),
                 dict(tool=TOOL | {"chromium": "raw"}), dict(tool=TOOL | {"build": "unknown"}))):
             self.changes["candidate"] = change
@@ -156,6 +174,11 @@ class BrowserEvidence(unittest.TestCase):
 
     def test_resealed_unexpected_field(self):
         pins = self.reseal(lambda rows: rows[1][1].update(extra=True))
+        with self.assertRaises(ValueError):
+            evidence.verify(self.lab, pins)
+
+    def test_resealed_raw_block_reason(self):
+        pins = self.reseal(lambda rows: rows[0][1].update(blocked=1, first_block="/private/path"))
         with self.assertRaises(ValueError):
             evidence.verify(self.lab, pins)
 

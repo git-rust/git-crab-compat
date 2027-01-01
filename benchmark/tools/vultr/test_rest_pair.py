@@ -77,7 +77,8 @@ class Pair(unittest.TestCase):
         self.browser.capture.side_effect = self.capture_browser
         self.browser.verify.side_effect = self.verify_browser
         self.browser_pins = Pins("8"*64, "9"*64, "a"*64)
-        checks = dict(status=200, route=True, login=True, form=True, username=True, submit=True, blocked=0)
+        checks = dict(status=200, route=True, login=True, form=True, username=True, submit=True,
+                      blocked=0, first_block="none")
         self.browser_result = dict(self.browser_pins._asdict(), statuses={"match": 1}, observed=2,
                                    checks={"reference": checks.copy(), "candidate": checks.copy()},
                                    behavioral_passes=0, tool=dict(playwright="1.66.1", chromium="159.0.0.0"))
@@ -489,11 +490,21 @@ class Pair(unittest.TestCase):
         self.assertEqual(rest_pair.main([str(self.lab)]), 2)
         self.assert_receipts()
 
+    def test_browser_blocked_asset_reports_category_after_cleanup_and_fails_closed(self):
+        self.browser_result["checks"]["reference"].update(blocked=1, first_block="asset_other")
+        self.browser_result["statuses"] = {"lab_error": 1}
+        self.assertEqual(rest_pair.main([str(self.lab)]), 2)
+        self.assertEqual(self.stderr.getvalue(), "")
+        self.assert_receipts()
+
     def test_browser_checks_reject_missing_sides_extra_fields_and_wrong_types(self):
         pair = self.browser_result["checks"]
         row = pair["candidate"]
         for change in ({"reference": row}, dict(pair, extra="private"), dict(pair, reference=dict(row, status=True)),
                        dict(pair, candidate=dict(row, blocked=False)), dict(pair, reference=dict(row, submit=1)),
+                       dict(pair, candidate=dict(row, blocked=1)),
+                       dict(pair, reference=dict(row, first_block="asset_other")),
+                       dict(pair, reference=dict(row, blocked=1, first_block="private")),
                        dict(pair, candidate=dict(row, extra="private"))):
             with self.subTest(change=change), patch.dict(self.browser_result, checks=change):
                 self.new_lab()

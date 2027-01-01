@@ -18,6 +18,35 @@ function isolation(host) {
     return { netns, loopback: true };
 }
 
+function recordBlock(state, category) {
+    if (state.blocked === 0) state.first_block = category;
+    state.blocked++;
+}
+
+function rejectedCategory(request, url, target) {
+    const sameOrigin = url.origin === new URL(target).origin;
+    const method = request.method();
+    if (url.pathname === "/-/collect_events" && (method === "POST" || method === "OPTIONS") &&
+        (sameOrigin || url.origin === "http://127.0.0.1:3457") && !url.username && !url.password) {
+        return "usage_events";
+    }
+    if (!sameOrigin) return "origin";
+    if (method !== "GET") return "method";
+    if (url.username || url.password) return "credentials";
+    if (request.isNavigationRequest()) return "navigation";
+    if (request.resourceType() !== "other") return "other";
+
+    const path = url.pathname;
+    if (path.startsWith("/assets/")) {
+        if (path.endsWith(".svg")) return "asset_svg";
+        if (path.endsWith(".ico")) return "asset_icon";
+        return "asset_other";
+    }
+    if (path === "/manifest.json" || path === "/-/manifest.json" || path === "/manifest.webmanifest") return "manifest";
+    if (path === "/favicon.ico") return "favicon";
+    return "other";
+}
+
 async function intercept(route, target, state) {
     const request = route.request();
     const url = new URL(request.url());
@@ -28,7 +57,7 @@ async function intercept(route, target, state) {
         ? !state.opened && type === "document" && url.href === target
         : url.origin === new URL(target).origin && (resources.has(type) || sprite);
     if (!allowed || request.method() !== "GET" || url.username || url.password) {
-        state.blocked++;
+        recordBlock(state, rejectedCategory(request, url, target));
         return route.abort();
     }
     if (document) state.opened = true;
@@ -38,7 +67,7 @@ async function intercept(route, target, state) {
     try {
         const status = response.status();
         if ([301, 302, 303, 307, 308].includes(status)) {
-            state.blocked++;
+            recordBlock(state, document ? "redirect_document" : type === "other" ? "redirect_other" : "redirect_asset");
             if (document) state.redirect = status;
             await route.abort();
         } else {
@@ -81,30 +110,31 @@ async function navigate(page, target, state) {
     } catch (error) {
         if (!state.redirect) throw error;
         return { status: state.redirect, route: false, login: false, form: false,
-            username: false, submit: false, blocked: state.blocked };
+            username: false, submit: false };
     }
     const status = response?.status();
     if (!Number.isInteger(status) || status < 100 || status > 599) throw new Error("invalid_status");
-    return { status, ...await observe(page, target), blocked: state.blocked };
+    return { status, ...await observe(page, target) };
 }
 
 async function probe(browser, target) {
     const context = await browser.newContext({
         viewport: { width: 1280, height: 720 }, locale: "en-US", javaScriptEnabled: true, serviceWorkers: "block",
     });
-    const state = { blocked: 0 };
+    const state = { blocked: 0, first_block: "none" };
     let failRoute;
     const failure = new Promise((_, reject) => {
         failRoute = () => reject(new Error("route_failed"));
     });
     try {
         await context.routeWebSocket("**/*", async socket => {
-            state.blocked++;
+            recordBlock(state, "other");
             await socket.close().catch(failRoute);
         });
         await context.route("**/*", route => intercept(route, target, state).catch(failRoute));
         const page = await context.newPage();
-        return await Promise.race([navigate(page, target, state), failure]);
+        const result = await Promise.race([navigate(page, target, state), failure]);
+        return { ...result, blocked: state.blocked, first_block: state.first_block };
     } finally {
         await context.close();
     }
