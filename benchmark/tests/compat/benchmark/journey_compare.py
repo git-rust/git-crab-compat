@@ -56,6 +56,7 @@ def rename_replay(stages, first):
         c.check(not rename_data.edges(graph), "R00", phase+".handoffs")
         for key, owner in (("fork", "W03"), ("pipeline", "W07"), ("job", "W07R")):
             c.fields(graph[key], dict(id=seed[key]["id"]), owner, phase+"."+key)
+        c.fields(graph["pipeline"], dict(sha=seed["pipeline"]["sha"]), "W07", phase+".pipeline_revision")
         c.check(effects.journal(journal, first, ["200"]), "W10", phase+".delivery")
         c.check(journal[0]["id"] == initial[0]["id"], "W10", phase+".journal_identity")
     c.fields(first["body"], dict(object_kind="issue", project=dict(id=project),

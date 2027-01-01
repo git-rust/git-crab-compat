@@ -110,7 +110,7 @@ class JourneyComparison(unittest.TestCase):
             compare.rename_replay(unrelated, first)
 
         for fault, owner in (("stale", "W02"), ("lost", "W04"), ("replaced", "W04"),
-                             ("duplicate", "W10"), ("reissued", "W10")):
+                             ("revision", "W07"), ("duplicate", "W10"), ("reissued", "W10")):
             replay = deepcopy(stages)
             _, graph, journal = replay[-1]
             if fault == "stale":
@@ -120,6 +120,10 @@ class JourneyComparison(unittest.TestCase):
                 del graph["issue"]
             elif fault == "replaced":
                 graph["issue"]["id"] = graph["search"]["id"] = 39
+                self.assertEqual(rename_data.edges(graph), [])
+            elif fault == "revision":
+                graph["pipeline"]["sha"] = graph["job"]["pipeline"]["sha"] = "b" * 40
+                graph["clone"]["head"] = graph["file"]["commit_id"] = "b" * 40
                 self.assertEqual(rename_data.edges(graph), [])
             elif fault == "duplicate":
                 journal.insert(0, test_effects.log(12, "200"))
