@@ -49,9 +49,9 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399):
+        for end in (387, 395, 399, 400):
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 400):
+        for end in (386, 388, 394, 396, 397, 398, 401):
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
         for text, expected in ((help_text, True), (b"--preflight\n", False),
@@ -126,7 +126,9 @@ class Conversion(unittest.TestCase):
         def query(sql):
             if sql.startswith("SELECT count"):
                 return b"0"
-            return b"t" if "resource_group_id IS NOT NULL" in sql or "migration_runs" in sql else b"f"
+            return b"t" if any(marker in sql for marker in (
+                "resource_group_id IS NOT NULL", "migration_runs",
+                "FROM public.namespaces WHERE default_branch_name IS NOT NULL")) else b"f"
 
         old = conversion.contents(query, 301)
         self.assertEqual(old["nonreplayable"], [])
@@ -136,6 +138,9 @@ class Conversion(unittest.TestCase):
         self.assertEqual([(r["table"], r["column"]) for r in got["nonreplayable"]],
                          [("migration_runs", None), ("ci_jobs", "resource_group_id")])
         self.assertEqual(got["wiki_identity"], "not_checked")
+        self.assertEqual(conversion.contents(query, 399)["nonreplayable"], got["nonreplayable"])
+        self.assertEqual(conversion.contents(query, 400)["nonreplayable"], [
+            *got["nonreplayable"], dict(version=400, table="namespaces", column="default_branch_name")])
 
     def test_failed_checks_are_not_driver_refusals(self):
         with patch.dict(conversion.GATES, {"reverse/schema.sh": "0"*64}):
