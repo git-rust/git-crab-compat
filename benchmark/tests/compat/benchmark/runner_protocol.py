@@ -12,6 +12,7 @@ class Lab:
     def __init__(self, http, pid, sha):
         self.http, self.pid, self.sha = http, pid, sha
         self.names = set()
+        self.terminal = {}
         self.rows = []
         self.pipeline = self.runner = self.producer = self.consumer = None
         self.credential = self.active = None
@@ -240,12 +241,19 @@ class Lab:
         self.download("persist", "trace", self.pid, self.producer, expected=d.HEAD)
 
     def finish(self, name, key, token, trace):
+        ledger.require(key not in self.terminal, "duplicate terminal event")
         data = dict(
             token=token,
             state="success",
             output=dict(bytesize=len(trace), checksum=f"crc32:{zlib.crc32(trace):08x}"),
         )
-        return self.ask(name, "update", key, data=data, actor="anonymous", raw=True) is not None
+        if self.ask(name, "update", key, data=data, actor="anonymous", raw=True) is None:
+            return False
+        state = self.headers.get("job-status")
+        if not self.check(state in ("success", "failed", "canceled"), "terminal-ack"):
+            return False
+        self.terminal[key] = state
+        return self.check(state == data["state"], "terminal-state")
 
     def resume(self, *, consumer_archive=None):
         if self.active is None:
