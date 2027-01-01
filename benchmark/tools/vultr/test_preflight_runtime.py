@@ -98,6 +98,7 @@ class Runtime(unittest.TestCase):
         return subprocess.CompletedProcess(argv, 0, (result + "\n").encode() if result else b"")
 
     def test_prepare_and_both_lifecycles(self):
+        (runtime.HERE / "ce.rb").write_bytes(Path(__file__).with_name("ce.rb").read_bytes())
         inputs = runtime.prepare(self.lab)
         self.assertEqual(inputs, self.lab / "inputs")
         self.assertEqual(inputs.stat().st_mode & 0o777, 0o755)
@@ -128,6 +129,10 @@ class Runtime(unittest.TestCase):
         self.assertIn("/var/opt/gitlab:exec,mode=0755", ce)
         self.assertIn("/etc/gitlab:mode=0755", ce)
         self.assertIn("GITLAB_POST_RECONFIGURE_SCRIPT=touch /tmp/e8-configured", ce)
+        config, = [arg for arg in ce if arg.startswith("GITLAB_OMNIBUS_CONFIG=")]
+        self.assertEqual([line for line in config.splitlines() if line.startswith("gitlab_rails['env']")],
+                         ["gitlab_rails['env'] = { 'GITLAB_PRODUCT_USAGE_DATA_ENABLED' => 'false' }"])
+        self.assertNotIn("GITLAB_PRODUCT_USAGE_DATA_ENABLED", " ".join(forge))
         registry, = [i for i, call in enumerate(self.calls) if "-ryaml" in call]
         self.assertIn("/var/opt/gitlab/registry/config.yml", self.calls[registry][-1])
         self.assertIn("rootdirectory", self.calls[registry][-1])

@@ -137,6 +137,7 @@ module RestSeed
     script = <<~RUBY_SCRIPT
       project = Project.find(#{pid})
       abort unless Project.count == 1 && project.full_path == 'swap-lab/sample' && project.private?
+      abort if Gitlab::Tracking::EventEligibilityChecker.send_frontend_events?
       Feature.disable(:use_new_branches_finder_api)
       Feature.disable(:branch_list_keyset_pagination)
       Feature.enable(:only_positive_pagination_values)

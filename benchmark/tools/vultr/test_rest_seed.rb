@@ -129,6 +129,31 @@ class RestSeedTest < Minitest::Test
     assert_empty @flags
   end
 
+  def test_ce_rejects_active_frontend_tracking_before_changing_flags
+    Open3.stub(:capture3, method(:capture)) { RestSeed.configure_ce(31) }
+    rails = <<~RUBY
+      Project = [Struct.new(:full_path, :private?).new('swap-lab/sample', true)]
+      def Project.find(id)
+        first if id == 31
+      end
+      module Gitlab
+        module Tracking
+          EventEligibilityChecker = Struct.new(:send_frontend_events?).new(ARGV.fetch(0) == 'active')
+        end
+      end
+      module Feature
+        def self.disable(*)
+          exit 0
+        end
+      end
+    RUBY
+    %w[active inactive].each do |tracking|
+      _, error, status = Open3.capture3(RbConfig.ruby, '-', tracking, stdin_data: rails + @flags.fetch(0))
+      assert_empty error
+      assert_equal tracking == 'inactive', status.success?
+    end
+  end
+
   def test_ci_is_enabled_only_after_push_and_verified_refs
     %w[ce forge].each do |side|
       stages = []

@@ -68,10 +68,18 @@ runs one `browser.sign_in.anonymous` case. On each side,
 Chromium container sharing only that server's network namespace. Playwright
 1.66.1 uses the `en-US` locale and a 1280 × 720 viewport.
 
+The fresh CE fixture opts out of product usage data collection and verifies
+that frontend tracking is off before the form check. Telemetry is outside
+the scope of this case. The probe's request rules remain unchanged.
+
 [The probe](../../../tools/vultr/browser_probe.cjs) opens the public sign-in
 page once per server with an anonymous `GET /users/sign_in`. It allows
 same-origin resources and rejects redirects. It checks the route, form,
 username field and submit control without submitting the form.
+Any blocked request results in `lab_error`. The report records only an
+allowlisted reason for the first block in `first_block`, or `none` if no
+request was blocked. It omits raw requests.
+
 [browser_evidence.py](../../../tools/vultr/browser_evidence.py) records two
 observations for leg A, attempt 1. After container cleanup, the driver
 verifies the separate F02 receipt and reports the observed Playwright and
