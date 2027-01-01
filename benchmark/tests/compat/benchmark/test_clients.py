@@ -1,5 +1,6 @@
 """T05 offline controls. Git storage stays inside a per-test temporary directory."""
 
+from io import BytesIO
 from pathlib import Path
 import subprocess
 import tempfile
@@ -41,6 +42,46 @@ class Matrix(unittest.TestCase):
                 self.assertEqual(clients.readiness(row, {"git": tool})["state"], state)
         self.assertEqual(clients.readiness(self.rows["feeds.issues"],
                                           {"feedparser": dict(version="6.0.11")})["state"], "no_driver")
+        self.check_issue_feeds(lambda rows: dict(version="atom10", bozo=False, entries=rows))
+
+    def check_issue_feeds(self, read):
+        row = self.rows["feeds.issues"]
+        self.assertEqual(row["roles"], ["reporter", "anonymous"])
+        public = dict(id="urn:issue:7", title="Public", updated="2026-01-01T00:00:00Z")
+        edited = dict(public, title="Edited", updated="2026-01-02T00:00:00Z")
+        confidential = dict(public, id="urn:issue:8", title="Confidential")
+        for role in row["roles"]:
+            extra = [confidential] if role == "reporter" else []
+            cached = read([public, *extra])
+            for state in row["data_states"]:
+                with self.subTest(role=role, state=state):
+                    expected = [public if state == "fresh" else edited, *extra]
+                    clients.check_issue_feed(cached if state == "fresh" else read(expected), expected)
+                    with self.assertRaisesRegex(ValueError, "entries"):
+                        clients.check_issue_feed(read(expected[1:]), expected)
+                    if state == "warm":
+                        with self.assertRaisesRegex(ValueError, "entries"):
+                            clients.check_issue_feed(cached, expected)
+                    if role == "anonymous":
+                        with self.assertRaisesRegex(ValueError, "entries"):
+                            clients.check_issue_feed(read([*expected, confidential]), expected)
+
+    def exercise_atom(self):
+        """Run explicitly with the pinned client via python3 -B -m unittest test_clients.Matrix.exercise_atom."""
+        import feedparser
+
+        self.assertEqual(feedparser.__version__, self.rows["feeds.issues"]["tools"]["feedparser"])
+
+        def read(rows):
+            entries = "".join(
+                "<entry><id>{id}</id><title>{title}</title><updated>{updated}</updated>"
+                '<link href="https://example.invalid/{id}"/></entry>'.format(**row) for row in rows
+            )
+            xml = ('<feed xmlns="http://www.w3.org/2005/Atom"><id>urn:issues</id><title>Open issues</title>'
+                   '<author><name>Lab</name></author><updated>2026-01-02T00:00:00Z</updated>' + entries + "</feed>")
+            return feedparser.parse(BytesIO(xml.encode()))
+
+        self.check_issue_feeds(read)
 
     def test_both_states_survive_missing_ssh(self):
         self.rows["git.http"]["state"] = "local_driver"

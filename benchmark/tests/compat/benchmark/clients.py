@@ -86,6 +86,17 @@ def readiness(row, tools):
     return dict(state=state, missing=missing, unverified=unknown, mismatched=mismatch)
 
 
+def check_issue_feed(parsed, expected):
+    """Check the ordered issue projection for one role and cache state."""
+    ledger.require(parsed.get("version") == "atom10" and parsed.get("bozo") is False, "invalid Atom feed")
+    entries = parsed.get("entries")
+    ledger.require(isinstance(entries, list) and len(entries) == len(expected), "wrong issue entries")
+    for entry, issue in zip(entries, expected, strict=True):
+        ledger.require(isinstance(entry, dict) and
+                       all(entry.get(key) == issue[key] for key in ("id", "title", "updated")),
+                       "wrong issue entries")
+
+
 def compile_matrix(checkout):
     git = ce_sources.git(checkout)
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
