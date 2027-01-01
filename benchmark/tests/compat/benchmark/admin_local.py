@@ -182,11 +182,12 @@ def policy(app, admin):
     check(type(before[LIMIT]) is int and before[LIMIT] == 100000 and before["can_create_group"] is True,
           "initial_settings")
     patch = {LIMIT: 0, "can_create_group": False}
+    expected = ledger.encode({**before, **patch})
     for _ in range(2):
-        check(call(app, admin, SETTINGS, method="PUT", body=patch) == {**before, **patch}, "settings_write")
-        check(call(app, admin, SETTINGS) == {**before, **patch}, "settings_readback")
+        check(ledger.encode(call(app, admin, SETTINGS, method="PUT", body=patch)) == expected, "settings_write")
+        check(ledger.encode(call(app, admin, SETTINGS)) == expected, "settings_readback")
     call(app, admin, SETTINGS, method="PUT", body={LIMIT: -1, "can_create_group": True}, status=400)
-    check(call(app, admin, SETTINGS) == {**before, **patch}, "invalid_write_committed")
+    check(ledger.encode(call(app, admin, SETTINGS)) == expected, "invalid_write_committed")
     events = changes(app, admin)
     check(len(events) == 1 and sorted(events[0]) == sorted(patch), "settings_audit")
     return dict(accepted=2, invalid=400, audited=1)
