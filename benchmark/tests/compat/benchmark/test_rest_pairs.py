@@ -8,6 +8,9 @@ from unittest.mock import patch
 import ce_sources as ce
 import inventory
 import ledger
+import oracle
+import projects
+import projects_access as access
 import publication
 import rest
 import rest_declarations as declarations
@@ -44,6 +47,39 @@ class ResourcePairs(unittest.TestCase):
             self.assertEqual(result["behavioral_passes"], 0)
             self.assertIs(result["approved"], False)
             self.assertEqual(result["dispositions"]["linked"], 1)
+
+        for kind, key, contract in (("groups", 11, self.group), ("projects", 22, self.project)):
+            with self.subTest(resource=kind):
+                self.assertEqual((contract["suite"], contract["id"]), ("T02", "GET " + access.queue(kind)))
+                path = projects.target(contract["id"], key)
+                self.assertEqual(path, f"/api/v4/{kind}/{key}/access_requests?page=1&per_page=1")
+                self.check_access_list(kind, path)
+
+    def check_access_list(self, kind, path):
+        pending = [dict(id=7, username="requester", state="active", requested_at="2026-01-01T00:00:00Z")]
+        denied = {"message": "403 Forbidden"}
+        media = {"content-type": "application/json"}
+        page = {**media, "x-page": "1", "x-per-page": "1", "x-total": "1"}
+        common = dict(method="GET", request=path, transport=True, fixture_ok=True, effects=[])
+        replies = dict(owner=dict(common, status=200, headers=page, body=pending),
+                       outsider=dict(common, status=403, headers=media, body=denied))
+        self.assertEqual(projects.compare(replies["owner"], 200, pending), [])
+        self.assertEqual(projects.compare(replies["outsider"], 403, {}), [])
+
+        steps = [dict(id=role, status=status, denial=status == 403, effects=0,
+                      fields={"/body": dict(op="expect", value=body)})
+                 for role, status, body in (("owner", 200, pending), ("outsider", 403, denied))]
+        policy = dict(version=1, case_id=f"t02.access_requests.{kind}", steps=steps)
+        self.assertEqual(oracle.compare(replies, deepcopy(replies), policy)["status"], "match")
+        leaked = dict(replies, outsider=replies["owner"])
+        self.assertEqual(oracle.compare(replies, leaked, policy)["status"], "difference")
+        for role in ("owner", "outsider"):
+            with self.subTest(missing=role):
+                partial = replies.copy()
+                del partial[role]
+                result = oracle.compare(replies, partial, policy)
+                self.assertEqual((result["status"], result["first_step"]), ("lab_error", role))
+                self.assertEqual(result["diff"][0]["reason"], "coverage")
 
     def test_all_reviewed_keys_have_two_distinct_literal_siblings(self):
         pairs = list(ce.resource_pairs())
