@@ -15,6 +15,7 @@ import unittest
 from urllib.parse import unquote
 
 import ledger
+import publication
 import test_ledger
 import test_reproduce
 from test_reproduce_details import Dashboard, alias
@@ -355,6 +356,53 @@ class Export(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse(result["serial_budget_met"])
         self.assertEqual([r["leg"] for r in table(files, "performance") if r["status"] == "blocked"], ["C"])
+        self.check_protected_clones()
+
+    def check_protected_clones(self):
+        import protected_refs
+        import test_protected_refs
+
+        fixture = test_protected_refs.Protected()
+        fixture.setUp()
+        rows = fixture.evidence()
+        self.assertEqual(protected_refs.complete(rows, fixture.ids), "local_match")
+        profile = protected_refs.profile()
+        capture = dict(mode="single_engine", suite="protected-refs", paired=False, ce_sha=ledger.CE,
+                       source_sha_declared="1"*40, binary_sha256="2"*64, driver_sha="3"*40,
+                       profile=profile, profile_sha256=ledger.digest(ledger.encode(profile)),
+                       outcome="local_match", results=rows, detail=EMAIL)
+        expected = [(alias(row["case_id"]), "exit_zero") for row in rows]
+        self.assertEqual(len(expected), 14)
+        for missing in (0, 1):
+            if missing:
+                self.assertEqual(rows[2]["calls"].pop()["phase"], "clone")
+                expected[2] = (alias("w03.deny_force"), "missing")
+            raw = ledger.encode(capture)
+            exported = publication.protected_clones(raw, ledger.digest(raw))
+            files = {name: data.decode() for name, data in exported.items()}
+            for text in files.values():
+                self.clean(text)
+                self.assertNotIn("w03.", text)
+            summary = json.loads(files["git.json"])
+            self.assertEqual(summary["counts"], dict(required=14, exit_zero=14-missing, exit_nonzero=0, missing=missing))
+            self.assertEqual(summary["cases"], dict(expected))
+            self.assertEqual(summary["behavioral_passes"], 0)
+            self.assertIs(summary["release"], False)
+            self.assertEqual([(r["case"], r["clone"]) for r in table(files, "git")], expected)
+            lines = files["git.md"].splitlines()
+            self.assertIn(f"| 14 | {14-missing} | 0 | {missing} |", lines)
+            self.assertEqual([line for line in lines if line.startswith("| key-")],
+                             [f"| {key} | {state} |" for key, state in expected])
+        with self.assertRaises(ValueError):
+            publication.protected_clones(raw, "0"*64)
+        rows[2]["calls"].append(dict(phase="clone", exit=1))
+        raw = ledger.encode(capture)
+        summary = json.loads(publication.protected_clones(raw, ledger.digest(raw))["git.json"])
+        self.assertEqual(summary["counts"], dict(required=14, exit_zero=13, exit_nonzero=1, missing=0))
+        rows[2]["calls"].append(dict(phase="clone", exit=0))
+        raw = ledger.encode(capture)
+        with self.assertRaisesRegex(ValueError, "invalid clone"):
+            publication.protected_clones(raw, ledger.digest(raw))
 
     def test_invalid_artifact(self):
         self.golden("pass", (3, 0, 0))
