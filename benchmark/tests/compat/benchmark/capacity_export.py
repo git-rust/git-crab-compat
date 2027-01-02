@@ -50,6 +50,7 @@ def rebuild(args):
     summary = {k: result[k] for k in (
         "version", "plan", "lock", "receipt", "status", "blockers", "sparse", "pressure_slots",
         "recovery_bounds_ms", "usable_api_concurrency", "maximum_api_concurrency",
+        "client_identity_verified", "limiting_resource",
         "behavioral_passes", "recovery_verified", "capacity_verified", "performance_approved", "release"
     )}
     summary["ce_sha"] = capacity_pairs.E8.CE

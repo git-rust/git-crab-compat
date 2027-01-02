@@ -66,6 +66,18 @@ class JoinedCapacity(unittest.TestCase):
         with (self.out / "capacity" / name).open(newline="") as stream:
             return list(csv.DictReader(stream))
 
+    def check_replay_limits(self, info, completed):
+        replay = capacity_pairs.replay(ledger.decode(self.plan.read_bytes()), self.series,
+                                       lock=self.args["capacity_lock"], receipt=self.args["capacity_receipt"])
+        self.assertEqual(info["completed"], completed)
+        self.assertEqual(info["receipt"], replay["receipt"])
+        self.assertIs(replay["client_identity_verified"], False)
+        self.assertIsNone(replay["limiting_resource"])
+        for key in ("client_identity_verified", "limiting_resource"):
+            self.assertIn(key, info)
+            self.assertIs(info[key], replay[key])
+        self.assertNotIn("trials", info)
+
     def test_exact_metrics_and_independent_recovery_intervals(self):
         self.prepare()
         self.bundle.recovery()
@@ -74,6 +86,7 @@ class JoinedCapacity(unittest.TestCase):
         self.assertEqual(data["version"], 3)
         info = data["capacity"]
         self.assertEqual(info["status"], "consistent")
+        self.check_replay_limits(info, 12)
         self.assertEqual(info["plan"]["mode"], "converted")
         self.assertEqual(info["receipt"], self.args["capacity_receipt"])
         self.assertEqual(info["behavioral_passes"], 0)
@@ -101,6 +114,17 @@ class JoinedCapacity(unittest.TestCase):
         self.assertEqual(len(self.rows("pairs.csv")), 3 * 134 * 6)
         for path, digest in data["artifacts"].items():
             self.assertEqual(ledger.digest((self.out / path).read_bytes()), digest)
+
+        # Older summaries omitted both keys. A missing key is distinct from a known null.
+        summary = self.out / "summary.json"
+        original = summary.read_bytes()
+        legacy = ledger.decode(original)
+        for key in ("client_identity_verified", "limiting_resource"):
+            del legacy["capacity"][key]
+        summary.write_bytes(ledger.encode(legacy))
+        self.bundle.command("verify", 2)
+        summary.write_bytes(original)
+        self.assertEqual(self.bundle.command("verify", 0), data)
 
     def test_direct_series_does_not_replace_a_missing_serial_budget(self):
         self.prepare(mode="direct", serial=False)
@@ -144,6 +168,8 @@ class JoinedCapacity(unittest.TestCase):
     def test_failed_attempt_cannot_vanish_or_expose_raw_details(self):
         self.prepare(fault="timeout")
         data = self.bundle.command()
+        self.assertEqual(self.bundle.command("verify", 1), data)
+        self.check_replay_limits(data["capacity"], 11)
         self.assertEqual(data["capacity"]["status"], "inconclusive")
         self.assertIsNone(data["capacity"]["recovery_bounds_ms"])
         self.assertEqual(self.rows("metrics.csv"), [])
