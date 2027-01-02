@@ -184,6 +184,14 @@ plan, receipt, comparison status, blockers and per-build recovery bounds.
 The CSV files below remain separate from `http/performance.csv`, `transfer.csv`
 and the optional D07 `recovery.csv`.
 
+The summary also copies `client_identity_verified` and `limiting_resource`
+from the independent replay. E8 v1 cannot establish individual client identity
+or identify a limiting resource, so these values remain `false` and `null`
+even when all slots complete. Private client and host records stay in the series.
+Verification compares the regenerated summary byte for byte. Older capacity
+exports missing either field return exit 2 with this verifier. Keep the original
+export and use the same pinned inputs and receipt to write a new directory.
+
 * `capacity/attempts.csv` lists each slot, including failed attempts. Read and
   write times in milliseconds start at the E8 write fence. The downtime
   target applies to the time to verified writes. Rollback is a separate
