@@ -9,29 +9,37 @@ no request log. Production data and other source shapes remain unsupported.
 SQLx 403 starts on an empty database. The linked GitCrab checkout must
 contain exactly `0401_schema.sql`, `0402_integrity.sql` and
 `0403_defaults.sql` in its pinned migration tree. SQLx 404 requires those
-same files plus `0404_application_settings.sql`. SQLx 405 adds only
-`0405_project_references.sql`. Before replay, the
-converter compares each applied SHA-384 checksum with its source file and
-checks the pinned digest of the ordered version and checksum pairs.
+same files plus `0404_application_settings.sql`. SQLx 405 adds
+`0405_project_references.sql` and 406 adds `0406_project_group_links.sql`.
+SQLx 407 adds `0407_integration_project_id.sql`.
+Before replay, the converter compares each applied SHA-384 checksum with
+its source file and checks the pinned digest of the ordered version and
+checksum pairs.
 An old history, a partial baseline or a mixture of the two blocks replay.
 
 The [settings check](../application-settings.sql) requires an empty
-GitCrab `application_settings` table on 404 and 405. It verifies the ordered
+GitCrab `application_settings` table on 404–407. It verifies the ordered
 column names, types, nullability and default presence, plus sequence,
 constraint and index checks. Rows in this table block conversion.
 The existing `instance_settings` checks and the CE fixture's own settings
 still apply.
 
-For 403–405, the converter reads repository UUIDs and paths through
+For 403–407, the converter reads repository UUIDs and paths through
 `forge_projects`. It checks them against `projects.storage_id` and
 `projects.path` and verifies the numeric project and issue author IDs.
 The high-water mark comes from `projects_id_seq`.
 
 The [project reference check](../project-references.sql) verifies
 `project_id` on badges, deploy tokens, Pages deployments and snippets.
-On 403 and 404 these columns reference `projects.storage_id`. On 405 they
-reference `projects.id`. The snippet replay resolves the corresponding
-storage UUID for the project map. The supported workload stays the same.
+On 403 and 404 these columns reference `projects.storage_id`. On 405–407
+they reference `projects.id`. The snippet replay resolves the corresponding
+storage UUID for the project map. The foreign key on
+`project_group_links.project_id` switches from `projects.storage_id` to
+`projects.id` on 406. The table must remain empty.
+On 407 the nullable `integrations.project_id` also references `projects.id`.
+The [external wiki query](integration.sql) resolves the storage UUID before
+the converter authenticates the project settings. Group and inherited
+integrations remain outside this fixture.
 
 For historical candidates, the converter accepts complete SQLx histories
 ending at 284–311 or 315–320. It also checks the exact migration trees
@@ -39,10 +47,10 @@ and ordered digests for 387, 395, 399 and 400 with 336, 343, 347 and
 348 rows respectively. Migration 393 is absent.
 
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
-against a build of the linked revision. On 403–405 the test checks a second
+against a build of the linked revision. On 403–407 the test checks a second
 startup against the same ledger and verifies that a changed checksum
 or an old migration prevents startup without changing the ledger.
-On 404 and 405 it also rebuilds 403 from the pinned SQL and checks the E8 history
+On 404–407 it also rebuilds 403 from the pinned SQL and checks the E8 history
 and settings before and after the server upgrades that database.
 On 399 and 400 it restores separate 387 and 399 fixtures and adds a 400
 fixture when the checkout includes migration 400. It checks each existing
@@ -84,7 +92,7 @@ From 319 onward it checks that the sole live `Guide.md` edit belongs to the
 Git project and matches the wiki's `main` commit. Both the Git blob and the
 Markdown row must contain the exact round A text before replay. The Reporter must read the same
 `Guide` slug on CE. At 320, reject any project stars, including those
-without a known date. On 387, 395, 399, 400 and 403–405, check daily fetch counts across all dates, including
+without a known date. On 387, 395, 399, 400 and 403–407, check daily fetch counts across all dates, including
 projects with no rows. Refuse values outside the positive CE integer range.
 The reverse procedure verifies the project and namespace mapping before
 writing counts and checks them again after restart.
@@ -119,7 +127,7 @@ reserved IDs and digests. A missing row, a changed digest or a
 query error requires investigation before replay. These checks cover source
 snapshots. Verify the mapped values separately on CE after restart.
 
-Schemas 387, 395, 399, 400 and 403–405 require local histories, default runner policy and an exact
+Schemas 387, 395, 399, 400 and 403–407 require local histories, default runner policy and an exact
 receipt for the issue hook and the temporary push hook. Retain the private
 `forge-deliveries.json` generated by the paired driver with its checksums.
 A missing receipt, a pending or uncertain claim, a changed
@@ -128,24 +136,24 @@ conversion. A null MR description must survive as null. The conversion never
 replays the delivered hook. Its CE history and the unsent mail are checked
 again after restart.
 
-On 395, 399, 400 and 403–405, keep access requests enabled for all projects and namespaces.
+On 395, 399, 400 and 403–407, keep access requests enabled for all projects and namespaces.
 Each project must enable source branch removal after merge and group
 runners, with `skip_branch_pipelines_for_mrs` set to false. Both
 `membership_requests` and `project_repository_health` must exist and be
 empty. Every CI job must have `services = []` and `retry_remaining = 0`.
 The converter rejects other values before replay.
 
-Schemas 399, 400 and 403–405 also require empty `project_avatars`, `review_work_items`,
+Schemas 399, 400 and 403–407 also require empty `project_avatars`, `review_work_items`,
 `project_group_links` and `wiki_activity` tables. The converter cannot
 recreate those records on CE. A missing table or missing group link
 creation column also stops replay. Versions 396–398 remain unsupported.
 
-On 400 and 403–405, `namespaces.default_branch_name` must be nullable `text` with no
+On 400 and 403–407, `namespaces.default_branch_name` must be nullable `text` with no
 default and a validated `CHECK (char_length(default_branch_name) <= 255)`.
 Every row must contain `NULL` in this column. The converter rejects any
 branch name, including the empty string.
 
-For each of the four accounts, 395, 399, 400 and 403–405 require finite creation and update
+For each of the four accounts, 395, 399, 400 and 403–407 require finite creation and update
 times with `updated_at >= created_at`. The converter copies
 `accounts.updated_at` to CE's `users.updated_at` in UTC with microsecond
 precision. Retries and post-restart checks compare the recorded value

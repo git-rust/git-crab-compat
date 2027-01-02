@@ -6,7 +6,7 @@ DECLARE
     settings regclass := to_regclass('public.application_settings');
     columns_sha256 text;
 BEGIN
-    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) IN (404,405)) THEN
+    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 407) THEN
         IF settings IS NOT NULL THEN
             RAISE EXCEPTION 'Unexpected application_settings before SQLx 404';
         END IF;

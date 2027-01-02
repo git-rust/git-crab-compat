@@ -60,7 +60,7 @@ and QA inventory sizes are context only. They do not measure executed scenarios 
 
 The copy witness checks the project keys and migration history before replay. B requires CE's Rails history, a bigint `projects.id` and no `storage_id` or SQLx ledger before startup.
 C requires successful SQLx history and no Rails ledger. GitCrab through migration 400 uses a UUID project key.
-The 401–403, 401–404 and 401–405 schemas use a bigint project key and a separate UUID `storage_id`. Each requires its complete SQLx sequence.
+Schemas ending at 403 through 407 use a bigint project key and a separate UUID `storage_id`. Each requires every SQLx version from 401 to the recorded endpoint exactly once.
 For these schemas the managed driver checks the migration paths and SHA-384 checksums against the reviewed files before computing the candidate digest.
 When the seed runtime is recorded, the migration count and latest version in the copy must match that runtime.
 Older reports without any history fields retain the original B bigint and C UUID checks. A partial set of history fields blocks replay credit.

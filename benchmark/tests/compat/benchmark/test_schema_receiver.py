@@ -13,22 +13,26 @@ import schema_receiver as receiver
 from snapshot import CheckpointError
 
 
-def catalog(native, *, baseline=False):
+def catalog(native, *, end=0):
     rows = [["database", "", "", "", {"version": "170012"}],
             ["table", "public", "projects", "", {"kind": "r"}],
             ["sequence", "public", "projects_id_seq", "", {"start": 1}],
-            ["column", "public", "projects", "id", {"type": "uuid" if native and not baseline else "bigint"}]]
+            ["column", "public", "projects", "id", {"type": "uuid" if native and not end else "bigint"}]]
     if native:
         rows.append(["table", "public", "_sqlx_migrations", "", {"kind": "r"}])
-        if baseline:
+        if end:
             rows.append(["column", "public", "projects", "storage_id", {"type": "uuid", "nullable": False}])
-            for name in ("badges", "deploy_tokens", "pages_deployments", "snippets"):
+            for name, since in (("badges", 405), ("deploy_tokens", 405), ("pages_deployments", 405),
+                                ("snippets", 405), ("project_group_links", 406), ("integrations", 407)):
+                numeric = end >= since
+                parent = "id" if numeric else "storage_id"
                 rows.append(["table", "public", name, "", {"kind": "r", "persistence": "p"}])
                 rows.append(["column", "public", name, "project_id",
-                             {"type": "uuid", "nullable": name != "pages_deployments"}])
+                             {"type": "bigint" if numeric else "uuid",
+                              "nullable": name not in ("pages_deployments", "project_group_links")}])
                 rows.append(["foreign_key", "public", name, name + "_project_id_fkey",
                              {"type": "f", "validated": True, "definition":
-                              "FOREIGN KEY (project_id) REFERENCES projects(storage_id) ON DELETE CASCADE"}])
+                              f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"}])
     return b"".join(ledger.encode(row) for row in rows)
 
 
@@ -226,7 +230,7 @@ class Receiver(unittest.TestCase):
             for version, row in expected.items():
                 with self.subTest(version=version, end=max(expected)), self.assertRaises(CheckpointError):
                     schema.project_baseline(expected | {version: dict(row, sha384="0"*96)})
-        for versions in ((400, 401, 402, 403), (401, 403), (401, 402, 403, 405)):
+        for versions in ((400, 401, 402, 403), (401, 403), (401, 402, 403, 405), (401, 402, 403, 404, 406)):
             with self.assertRaises(CheckpointError):
                 schema.project_baseline(dict.fromkeys(versions))
         probes = {side: dict.fromkeys(schema.PROBES, "prepared") for side in ("ce", "rust")}
@@ -241,13 +245,14 @@ class Receiver(unittest.TestCase):
     def test_settings_history_rejects_an_older_catalog_even_with_matching_applied_checksums(self):
         comparison, self.report["metadata"] = self.metadata()
         self.ready_copies()
-        files = {"ce.jsonl": catalog(False), "rust.jsonl": catalog(True, baseline=True)}
+        files = {"ce.jsonl": catalog(False)}
         _, ce = receiver.catalog(files["ce.jsonl"], self.ce["sqlx"])
         args = SimpleNamespace(d02=None, d03=None, receipt="4"*64, candidate="1"*40, binary_sha256="b"*64,
                                ce_source=None)
         self.enterContext(patch.object(receiver, "evidence", return_value=files))
         self.enterContext(patch.object(schema, "git", return_value=b"3"*40))
         for expected in schema.PROJECT_PROFILES.values():
+            files["rust.jsonl"] = catalog(True, end=max(403, max(expected)-1))
             archive = dict(rails_source={}, sqlx_errors=[], sqlx_expected={str(n): r for n, r in expected.items()},
                            sqlx_applied=[[n, True, row["sha384"]] for n, row in expected.items()])
             self.report["control"]["after"], native = receiver.catalog(
@@ -259,11 +264,10 @@ class Receiver(unittest.TestCase):
             files["comparison.json"] = ledger.encode(comparison)
             files["direct_b.json"] = ledger.encode(self.report)
             with patch.object(schema, "sources", return_value=(None, {}, expected)):
-                if 405 in expected:
-                    with self.assertRaisesRegex(CheckpointError, "project_id"):
-                        receiver.check(args)
-                elif 404 in expected:
-                    with self.assertRaisesRegex(CheckpointError, "application_settings"):
+                if 404 in expected:
+                    mismatch = {404: "application_settings", 405: "badges.project_id",
+                                406: "project_group_links.project_id", 407: "integrations.project_id"}
+                    with self.assertRaisesRegex(CheckpointError, mismatch[max(expected)]):
                         receiver.check(args)
                 else:
                     self.assertEqual(receiver.check(args)["source_end"], 403)

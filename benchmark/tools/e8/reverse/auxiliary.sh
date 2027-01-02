@@ -107,9 +107,7 @@ environment() {
 
 integration() {
     local properties
-    properties=$(source_sql -c "SELECT json_build_object('uuid',i.project_id,'id',i.id,'encrypted',encode(i.properties,'hex'),
-        'fingerprint',encode(k.fingerprint,'hex')) FROM integrations i CROSS JOIN ci_variable_key_state k
-        WHERE i.project_id='$ui_uuid' AND i.slug='external-wiki' AND i.group_id IS NULL AND i.active AND NOT i.inherited" |
+    properties=$(source_sql -v project="$ui_uuid" -f "$base/../project-references.sql" -f "$base/integration.sql" |
         node "$base/properties.cjs")
     api owner PUT "projects/$ui_id/integrations/external-wiki" --json "$properties" >/dev/null
     api owner GET "projects/$ui_id/integrations/external-wiki" |

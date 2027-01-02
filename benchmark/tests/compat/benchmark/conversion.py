@@ -18,13 +18,13 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "14813fcfaf43654a5624d13c6bafa458a81c5c0c432f08b386a575d469af8ec1",
+    "reverse/schema.sh": "93c55e38b85a173b63e5cb5aea2e2ad1fecb230449dcd8a03d3746454b7a252e",
     "forward.sh": "32977e414fc2cf482d4cf85523a4faf8e51ac5f157bdcaa782d18f28610ae4b9",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES

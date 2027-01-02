@@ -14,7 +14,7 @@ The importer must advertise both `--preflight` and `--preserve-source-ids`.
 
 The [schema gate](../../../tools/e8/reverse/schema.sh) accepts complete
 prefixes ending at 284–311 or 315–320. It also checks the exact server
-migration trees at 387, 395, 399, 400, 403, 404 and 405. Version 388 is rejected.
+migration trees at 387, 395, 399, 400 and 403–407. Version 388 is rejected.
 The historic inventory from
 `3e2b4bb9` describes a different migration at 388 and omits 384–387.
 Its offline checks cover that inventory only. The synthetic D05 projection
@@ -25,17 +25,25 @@ The 403 baseline has exactly three SQLx rows for `0401_schema.sql`,
 `0402_integrity.sql` and `0403_defaults.sql`. The 404 tree also requires
 `0404_application_settings.sql`. The 405 tree adds `0405_project_references.sql`,
 which links badges, deploy tokens, Pages deployments and snippets to
-`projects.id` through numeric keys. D05 checks all file names and SHA-384
-digests against the reviewed sources for each tree. A candidate at 405
-with only four applied rows fails even when those rows match 404.
+`projects.id` through numeric keys. The 406 tree adds `0406_project_group_links.sql`.
+Its `project_group_links.project_id` is a non-null bigint that references
+`projects.id` with cascading deletion. The reverse check still requires an
+empty `project_group_links` table. The 407 tree adds
+`0407_integration_project_id.sql`. Project integrations now reference
+`projects.id` through a nullable bigint with cascading deletion.
+Group integrations keep a null `project_id`.
+
+D05 checks all file names and SHA-384 digests against the reviewed sources
+for each tree. A candidate at 407 requires all seven applied rows, even when
+the first six match 406.
 Versions 401 and 402 are incomplete. A mixed history containing older
 rows, an unknown migration or a coordinated change to the SQL and its
-applied digest fails the check. All three trees retain the content checks
+applied digest fails the check. These trees retain the content checks
 from 400, including the refusal of a non-null
-`namespaces.default_branch_name`. At 404 and 405 the native check also requires
+`namespaces.default_branch_name`. At 404–407 the native check also requires
 an empty `application_settings` table.
 
-All three reviewed trees store the numeric project ID in `projects.id`,
+All these baseline trees store the numeric project ID in `projects.id`,
 the slug in `path`, the optional title in `name` and the repository UUID
 in `storage_id`. The UUID still links `issues.project_id` to its project.
 `issues.author_id` is a bigint. A different 403 tree with UUID project IDs
