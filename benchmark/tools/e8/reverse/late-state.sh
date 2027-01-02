@@ -59,9 +59,11 @@ SQL
 
 check_current_state() {
     local problem
-    source_sql -f "$(dirname "${BASH_SOURCE[0]}")/../application-settings.sql" || return 1
+    local dir
+    dir=$(dirname "${BASH_SOURCE[0]}")/..
+    source_sql -f "$dir/application-settings.sql" -f "$dir/project-references.sql" || return 1
     problem=$(source_sql <<'SQL'
-SELECT max(version) IN (403,404) AS baseline FROM public._sqlx_migrations WHERE success \gset
+SELECT max(version) BETWEEN 403 AND 405 AS baseline FROM public._sqlx_migrations WHERE success \gset
 SELECT CASE
 \if :baseline
  WHEN NOT EXISTS (SELECT FROM pg_class WHERE oid='public.forge_projects'::regclass

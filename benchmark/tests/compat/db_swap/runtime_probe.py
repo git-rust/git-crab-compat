@@ -31,7 +31,8 @@ CE_SUCCESS = "to_regclass('public._sqlx_migrations') IS NULL"
 NATIVE_SUCCESS = """to_regclass('public.schema_migrations') IS NULL
     AND bool_and(success IS TRUE AND checksum IS NOT NULL AND octet_length(checksum)=48)
     AND (max(version)<=400 OR array_agg(version ORDER BY version) IN
-         (ARRAY[401,402,403]::bigint[], ARRAY[401,402,403,404]::bigint[]))"""
+         (ARRAY[401,402,403]::bigint[], ARRAY[401,402,403,404]::bigint[],
+          ARRAY[401,402,403,404,405]::bigint[]))"""
 CLUSTER = """(SELECT encode(sha256(convert_to(system_identifier::text, 'UTF8')), 'hex')
               FROM pg_catalog.pg_control_system())"""
 QUERY = f"""

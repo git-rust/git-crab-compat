@@ -51,9 +51,9 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403, 404):
+        for end in (387, 395, 399, 400, 403, 404, 405):
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 405):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 406):
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
         for text, expected in ((help_text, True), (b"--preflight\n", False),
@@ -109,17 +109,23 @@ class Conversion(unittest.TestCase):
         settings = expected | {404: dict(source="migrations/0404_application_settings.sql",
                                         sha384="e79fd9294ebc3f991c3c372e1c4a5e5d62ff173f973a50d2"
                                                "2c4fd7b8ee981d2c49dc2298f01665bfd76a9fd446e4150a")}
-        applied = [*rows, [404, True, settings[404]["sha384"]]]
-        self.assertTrue(conversion.history(settings, applied)["valid"])
-        self.assertEqual(conversion.boundaries(settings), conversion.boundaries(expected) + [
-            dict(version=404, source_present=True, version_allowed=True, prefix=True)])
-        self.assertFalse(conversion.history(settings, rows)["valid"])
-        self.assertFalse(conversion.history(expected, applied)["valid"])
-        self.assertFalse(conversion.history(settings, [*rows, [404, False, settings[404]["sha384"]]])["valid"])
-        reject_pair(settings | {404: dict(settings[404], sha384="0"*96)})
-        reject_pair(settings | {404: dict(settings[404], source="migrations/0404_other.sql")})
-        reject_pair(settings | {405: settings[404]})
-        reject_pair({v: item for v, item in settings.items() if v != 403})
+        references = settings | {405: dict(source="migrations/0405_project_references.sql",
+                                          sha384="3b7e8481513ecd27402b375e6470ec901ea2b3255f66b524"
+                                                 "cc78c8f96320567ae3b68ab668bf815a87a80cccf9064c53")}
+        for end, manifest in ((404, settings), (405, references)):
+            with self.subTest(end=end):
+                applied = [[v, True, item["sha384"]] for v, item in sorted(manifest.items())]
+                for other in (expected, settings, references):
+                    self.assertIs(conversion.history(other, applied)["valid"], max(other) == end)
+                self.assertFalse(conversion.history(manifest, rows)["valid"])
+                self.assertEqual(conversion.boundaries(manifest), [
+                    dict(version=n, source_present=True, version_allowed=n >= 403,
+                         prefix=True if n >= 403 else None) for n in range(401, end+1)])
+                self.assertFalse(conversion.history(manifest, [*applied[:-1], [end, False, applied[-1][-1]]])["valid"])
+                reject_pair(manifest | {end: dict(manifest[end], sha384="0"*96)})
+                reject_pair(manifest | {end: dict(manifest[end], source=f"migrations/{end:04d}_other.sql")})
+                reject_pair(manifest | {end+1: manifest[end]})
+                reject_pair({v: item for v, item in manifest.items() if v != end-1})
 
     def test_intact_history_does_not_make_a_later_schema_supported(self):
         for end in (284, 311, 315, 320, 321):
@@ -210,7 +216,7 @@ class Conversion(unittest.TestCase):
             server = conversion.schema.ROOT / "server"
             head = conversion.schema.git(server, "rev-parse", "HEAD").decode().strip()
             current = conversion.schema.native_sources(head)
-            for expected in (records()[0], current, conversion.BASELINE_SOURCES):
+            for expected in (records()[0], current, *conversion.schema.PROJECT_PROFILES.values()):
                 with (self.subTest(end=max(expected)),
                       patch.object(conversion.schema, "sources", return_value=(b"", {conversion.MARKER: {}}, expected)),
                       patch.object(conversion.schema, "git", return_value=b"a"*40),

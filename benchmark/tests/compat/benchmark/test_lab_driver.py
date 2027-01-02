@@ -822,22 +822,23 @@ class SourceCheckouts(unittest.TestCase):
     def test_sqlx_digest_requires_complete_reviewed_numeric_project_histories(self):
         baseline = driver.schema.BASELINE_SOURCES
         settings = driver.schema.SETTINGS_SOURCES
+        references = driver.schema.REFERENCE_SOURCES
         legacy = {400: dict(source="migrations/0400_example.sql", sha384="a"*96)}
         with patch.object(driver.schema, "native_sources") as sources:
             digests = set()
-            for history in (legacy, baseline, settings):
+            for history in (legacy, baseline, settings, references):
                 sources.return_value = history
                 digests.add(driver.sqlx_digest(REV))
-            self.assertEqual(len(digests), 3)
-            for history in (baseline, settings):
+            self.assertEqual(len(digests), 4)
+            for history in (baseline, settings, references):
                 latest = max(history)
                 for change in ({"sha384": "b"*96}, {"source": "migrations/other.sql"}):
                     with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                         sources.return_value = history | {latest: history[latest] | change}
                         driver.sqlx_digest(REV)
-            for versions in ((401, 402), (401, 403, 404), (402, 403, 404)):
+            for versions in ((401, 402), (401, 403, 404), (402, 403, 404), (401, 402, 403, 405)):
                 with self.subTest(versions=versions), self.assertRaises(ValueError):
-                    sources.return_value = {v: settings[v] for v in versions}
+                    sources.return_value = {v: references[v] for v in versions}
                     driver.sqlx_digest(REV)
 
     def test_server_pins_the_clean_companion_and_its_validator(self):

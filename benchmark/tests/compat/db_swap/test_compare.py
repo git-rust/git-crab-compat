@@ -363,7 +363,7 @@ class Comparison(unittest.TestCase):
         witness = self.runs["C"]["witness"]
         witness.update(project_id_type="bigint", project_storage_id_type="uuid",
                        rails_table_before=False, migration_successful=True)
-        histories = ((3, "403"), (4, "404"))
+        histories = ((3, "403"), (4, "404"), (5, "405"))
         for origin in histories:
             pg["migrations"], pg["latest"] = origin
             for copied in histories:
@@ -400,8 +400,8 @@ class Comparison(unittest.TestCase):
         witness.update(project_storage_id_type="uuid", rails_table_before=False,
                        migration_count=3, migration_latest="403", migration_successful=True)
         for field, values in (("project_storage_id_type", (None, "bigint")),
-                              ("migration_count", (2, 4, 3.0)),
-                              ("migration_latest", ("400", "402", "404", 403)),
+                              ("migration_count", (2, 4, 5, 3.0)),
+                              ("migration_latest", ("400", "402", "404", "405", 403)),
                               ("migration_successful", (False, 1)),
                               ("rails_table_before", (True, 0))):
             valid = witness.pop(field)
