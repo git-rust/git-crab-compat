@@ -18,15 +18,15 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "571fc60614d93faf01f345167a6e2e8b3df0b2ab7d316575c0d32767aeb4d73e",
-    "application-settings.sql": "8af90f4e277f9a976d3afd32a35843f8085d8c08d84e117575e19196fae03700",
-    "namespace-settings.sql": "084abcd4c6f8b9de7dc23693bff481937a205cf1439a93003ab25d1b026b2ddb",
-    "forward.sh": "9b33d7c50f1a503088f152d30a23445ec8deff31855ffdcd63bc34ab393e571a",
+    "reverse/schema.sh": "45f0583c60e412ec78fcb91cf58df7315f415375b79d59c9e9f384e21131fec2",
+    "application-settings.sql": "dfa5328cbf9e532da729fbca1cf5413dfdfbf52f92de209ed94cea6f20e6941e",
+    "namespace-settings.sql": "99bbc71715f1731b05af1d2e2765dc4cf408dd3c39146da021ba82e7d496733b",
+    "forward.sh": "66d1a607e172cfa9dd59e8afd041a9bc90d92369906bd49b0cbc7fb0b8739de7",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES
@@ -59,18 +59,19 @@ EMPTY = [
     (409, "feature_gates", "*", ""),
     (410, "compliance_management_frameworks", "*", ""),
 ]
-# Match E8 namespace-settings.sql without requiring a fresh database to contain the five round-A namespaces.
+# Apply the E8 settings restrictions without assuming the round-A fixture size.
 UNSUPPORTED_SETTINGS = """
 SELECT EXISTS (
     SELECT FROM public.namespaces n FULL JOIN public.namespace_settings s ON s.namespace_id=n.id
-    WHERE n.id IS NULL OR s.namespace_id IS NULL
-       OR (n.kind IN ('user','group') AND NOT n.archived AND n.allow_mfa_for_subgroups) IS NOT TRUE
+    WHERE n.id IS NULL OR (NOT n.archived AND n.allow_mfa_for_subgroups) IS NOT TRUE
        OR n.setup_for_company IS NOT NULL OR n.jobs_to_be_done IS NOT NULL
-       OR isfinite(s.created_at) IS NOT TRUE OR isfinite(s.updated_at) IS NOT TRUE
-       OR encode(sha256(convert_to((to_jsonb(s) - ARRAY['namespace_id','created_at','updated_at'])::text,
-                                   'UTF8')), 'hex') IS DISTINCT FROM
-          'a7ac93212d26e84044c6dd2ed6d5cc06005cf22158af88c17f2c3db264d8330f'
-) OR (SELECT count(*) FROM public.namespaces) <> (SELECT count(*) FROM public.namespace_settings)
+       OR (({projects} AND n.kind='project' AND s.namespace_id IS NULL)
+           OR (n.kind IN ('user','group') AND s.namespace_id IS NOT NULL
+               AND isfinite(s.created_at) AND isfinite(s.updated_at)
+               AND encode(sha256(convert_to((to_jsonb(s) - ARRAY['namespace_id','created_at','updated_at'])::text,
+                                           'UTF8')), 'hex') =
+                   'a7ac93212d26e84044c6dd2ed6d5cc06005cf22158af88c17f2c3db264d8330f')) IS NOT TRUE
+) OR (SELECT count(*) FROM public.namespaces WHERE kind<>'project') <> (SELECT count(*) FROM public.namespace_settings)
 """
 UNSUPPORTED_DETAILS = """
 SELECT EXISTS (
@@ -78,7 +79,8 @@ SELECT EXISTS (
     WHERE n.id IS NULL OR d.namespace_id IS NULL
        OR isfinite(d.created_at) IS NOT TRUE OR isfinite(d.updated_at) IS NOT TRUE
        OR d.created_at IS DISTINCT FROM n.created_at
-       OR n.description IS NOT NULL OR d.description IS NOT NULL
+       OR d.description IS DISTINCT FROM n.description
+       OR CASE WHEN n.kind='project' THEN n.deletion_marked_at IS NOT NULL ELSE n.description IS NOT NULL END
        OR d.description_html IS NOT NULL OR d.cached_markdown_version IS NOT NULL
        OR d.creator_id IS NOT NULL OR d.state_metadata IS DISTINCT FROM '{}'::jsonb
        OR d.deletion_scheduled_at IS DISTINCT FROM n.deletion_marked_at
@@ -202,9 +204,11 @@ def contents(query, end):
         condition = " WHERE "+key+" IS NOT NULL" if key else ""
         check(version, table, key, f"SELECT EXISTS (SELECT {columns} FROM public.{table}{condition})")
     if end >= 410:
-        check(410, "namespace_settings", None, UNSUPPORTED_SETTINGS)
+        check(410, "namespace_settings", None, UNSUPPORTED_SETTINGS.format(projects=end >= 413))
     if end >= 412:
         check(412, "namespace_details", None, UNSUPPORTED_DETAILS)
+    if end >= 413:
+        check(413, "projects", "project_namespace_id", f"SELECT ({schema.PROJECT_NAMESPACES_VALID}) IS NOT TRUE")
     counts = {name: int(query(f"SELECT count(*) FROM public.{name}")) for name in COUNTS
               if end >= 319 or not name.startswith("wiki_")}
     extra = {}

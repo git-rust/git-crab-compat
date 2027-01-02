@@ -1,10 +1,10 @@
 # shellcheck shell=bash
-# On 403–412, GitCrab writes the UUID and path through an invoker view.
+# On 403–413, GitCrab writes the UUID and path through an invoker view.
 native_project_relation() {
     local version
     version=$("$@" -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
     [[ $version =~ ^[0-9]+$ ]] || return 1
-    if [[ $version == 40[3-9] || $version == 41[012] ]]; then echo forge_projects; else echo projects; fi
+    if [[ $version == 40[3-9] || $version == 41[0-3] ]]; then echo forge_projects; else echo projects; fi
 }
 
 # Reserve deleted IDs across conversion so bookmarks cannot point to new objects.

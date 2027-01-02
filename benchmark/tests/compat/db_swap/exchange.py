@@ -11,10 +11,12 @@ import runtime_probe
 from compare import (
     DETAILS_COUNTS,
     DETAILS_VERSIONS,
+    PROJECT_NAMESPACE_VERSIONS,
     SETTINGS_COUNTS,
     SETTINGS_VERSIONS,
     valid_details,
     valid_project_identity,
+    valid_project_namespaces,
     valid_settings,
 )
 from lab import DB, PG, REPOS, SOCKET, docker, readiness_timer
@@ -105,6 +107,16 @@ DETAILS_WITNESS = """,
  'namespace_details',(SELECT count(*) FROM public.namespace_details),
  'namespaces',(SELECT count(*) FROM public.namespaces)
 """
+# Compare the mapping locally even when a permutation preserves the counts.
+PROJECT_NAMESPACE_WITNESS = """,
+ 'project_namespaces',(SELECT count(DISTINCT n.id) FROM public.projects p
+    JOIN public.namespaces n ON n.id=p.project_namespace_id AND n.parent_id=p.namespace_id
+    JOIN public.namespaces parent ON parent.id=p.namespace_id
+    WHERE n.id<>parent.id AND %s),
+ 'project_links_sha256',(SELECT encode(sha256(convert_to(string_agg(
+    concat_ws(':',id,namespace_id,project_namespace_id),chr(10) ORDER BY id), 'UTF8')), 'hex')
+    FROM public.projects)
+"""
 
 
 def read_witness(query, origin):
@@ -118,12 +130,23 @@ def read_witness(query, origin):
     # PostgreSQL resolves table names before evaluating CASE, even on pre-410 databases.
     if origin == "ce" or row["migration_latest"] in SETTINGS_VERSIONS:
         details = origin == "ce" or row["migration_latest"] in DETAILS_VERSIONS
-        settings = json.loads(query(SETTINGS_WITNESS % (DETAILS_WITNESS if details else "")))
+        links = origin == "ce" or row["migration_latest"] in PROJECT_NAMESPACE_VERSIONS
+        extra = DETAILS_WITNESS if details else ""
+        if links:
+            kind = "n.type='Project'" if origin == "ce" else "n.kind='project' AND parent.kind IN ('user','group')"
+            extra += PROJECT_NAMESPACE_WITNESS % kind
+        settings = json.loads(query(SETTINGS_WITNESS % extra))
         keys = {*SETTINGS_COUNTS, "pg_trgm"}
         if details:
             keys.update(DETAILS_COUNTS)
             if not valid_details(settings, from_ce=origin == "ce"):
                 raise RuntimeError("invalid namespace_details counts")
+        if links:
+            keys.update(("project_namespaces", "project_links_sha256"))
+            digest = settings.get("project_links_sha256")
+            if (not valid_project_namespaces(row | settings) or not isinstance(digest, str)
+                    or not re.fullmatch("[a-f0-9]{64}", digest)):
+                raise RuntimeError("invalid project_namespaces links")
         if set(settings) != keys or not valid_settings(settings):
             raise RuntimeError("invalid namespace settings counts or pg_trgm")
         row.update(settings)
@@ -158,6 +181,7 @@ def copy_ce(lab, dest):
     witness = read_witness(lambda sql: lab.pg(sql, "swap_b"), "ce")
     if witness != read_witness(lab.pg, "ce"):
         raise RuntimeError("CE copy mismatch")
+    witness.pop("project_links_sha256")
     witness.update(check_storage(lab, dest))
     return witness
 
@@ -182,6 +206,7 @@ def copy_rust(lab, root, dsn, env):
     lab.check_lease()
     docker("cp", str(root/"repos"), lab.cid+":"+REPOS)
     lab.cmd("chown", "-R", "git:git", REPOS)
+    copied.pop("project_links_sha256", None)
     copied.update(check_storage(lab, root/"repos"))
     copied["source_postgres"] = witness["postgres"]
     return copied

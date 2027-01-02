@@ -305,9 +305,17 @@ elif [[ $legacy == false ]]; then
     expected_schema=403
     src -c 'UPDATE _sqlx_migrations SET version=403'
     bash "$driver" verify
-    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects 0409_feature_gates 0410_namespace_settings 0411_group_archived 0412_namespace_details; do
+    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects 0409_feature_gates 0410_namespace_settings 0411_group_archived 0412_namespace_details 0413_project_namespaces; do
         [[ -f migrations/$step.sql ]] || break
         expected_schema=${step:1:3}
+        if [[ $expected_schema == 413 ]]; then
+            # Backfill the real project rows while the mutable identity fixture stays isolated.
+            src <<'SQL'
+SET search_path=public;
+INSERT INTO projects(storage_id,id,owner,path,ready,description_is_null)
+SELECT id,api_id,owner,name,true,true FROM fixture.forge_projects;
+SQL
+        fi
         src -1 -f "migrations/$step.sql" -c "UPDATE _sqlx_migrations SET version=$expected_schema"
         if [[ $expected_schema == 409 ]]; then
             ce -f migrations/0409_feature_gates.sql
@@ -315,6 +323,31 @@ elif [[ $legacy == false ]]; then
             reject verify 'populated CE feature gates'
             grep -Fq 'Cannot replay SQLx 409 populated CE feature_gates' "$root/error"
             ce -c 'DELETE FROM feature_gates'
+        fi
+        if [[ $expected_schema == 413 ]]; then
+            reject verify 'missing native project namespace mapping'
+            src -v links="$(<"$FBASE/relations.json")" > "$FBASE/updated" <<'SQL'
+SELECT jsonb_set(:'links'::jsonb,'{projects}',jsonb_agg(jsonb_set(r,'{source,project_namespace}',to_jsonb(p.project_namespace_id))))
+FROM jsonb_array_elements(:'links'::jsonb->'projects') r
+JOIN public.projects p ON p.storage_id=(r#>>'{source,uuid}')::uuid;
+SQL
+            mv "$FBASE/updated" "$FBASE/relations.json"
+            reject verify '412 identity receipt without project mapping'
+            grep -Fq 'Changed identity receipt' "$root/error"
+            mkdir "$root/project-namespaces"
+            cp "$FBASE"/{map.json,relations.json,group.map,version} "$root/project-namespaces/"
+            FBASE=$root/project-namespaces
+            ce -c 'UPDATE users SET current_sign_in_at=NULL,last_sign_in_at=NULL,color_scheme_id=1,last_activity_on=NULL'
+            bash "$driver" import
+            project_ns=$(src -c 'SELECT project_namespace_id FROM public.projects WHERE id=101')
+            drift src "INSERT INTO public.namespace_settings(namespace_id,created_at,updated_at) VALUES($project_ns,now(),now())" \
+                "DELETE FROM public.namespace_settings WHERE namespace_id=$project_ns"
+            drift src "UPDATE public.namespace_details SET description='external' WHERE namespace_id=$project_ns" \
+                "UPDATE public.namespace_details SET description=NULL WHERE namespace_id=$project_ns"
+            drift src "UPDATE public.namespaces SET parent_id=12 WHERE id=$project_ns" \
+                "UPDATE public.namespaces SET parent_id=11 WHERE id=$project_ns"
+            drift src "UPDATE public.namespace_routes SET full_path='owner/wrong' WHERE project_id=(SELECT storage_id FROM public.projects WHERE id=101)" \
+                "UPDATE public.namespace_routes SET full_path='owner/e712345678-git' WHERE full_path='owner/wrong'"
         fi
         if [[ $expected_schema == 412 ]]; then
             pg_dump --section=pre-data --schema-only --no-owner --no-acl -t public.namespace_details | ce
@@ -342,7 +375,7 @@ SQL
             src -c 'UPDATE public.namespace_details SET description=NULL WHERE namespace_id=15'
         fi
         if [[ $expected_schema == 410 ]]; then
-            cp tools/e8/namespace-settings.sql "$root/"
+            cp tools/e8/{namespace-settings,application-settings}.sql "$root/"
             # The fixture schema uses mutable IDs. Exercise the real 410 trigger on public rows.
             src <<'SQL'
 SET search_path=public;
@@ -358,7 +391,7 @@ INSERT INTO namespace_settings(namespace_id,created_at,updated_at)
 SELECT id,now(),now() FROM namespaces WHERE type IN ('User','Group');
 SQL
         fi
-        if [[ $expected_schema == 41[012] ]]; then
+        if [[ $expected_schema == 41[0-3] ]]; then
             ce -c 'DELETE FROM namespace_settings WHERE namespace_id=51'
             reject verify 'missing CE personal namespace settings'
             grep -Fq 'Unsupported SQLx 410 namespace settings' "$root/error"
@@ -405,7 +438,7 @@ ALTER TABLE projects ADD COLUMN creator_id bigint DEFAULT 41;
 ALTER TABLE users ADD COLUMN external boolean DEFAULT false, ADD COLUMN user_type int DEFAULT 0;
 ALTER TABLE members ADD COLUMN type text DEFAULT 'ProjectMember';
 SQL
-if [[ $expected_schema != 41[012] ]]; then
+if [[ $expected_schema != 41[0-3] ]]; then
     ce -c 'CREATE TABLE namespace_settings(namespace_id bigint PRIMARY KEY, default_branch_name text)'
 fi
 if [[ -n ${FORGE_BIN:-} ]]; then
@@ -462,6 +495,10 @@ UPDATE accounts SET current_sign_in_at=NULL,last_sign_in_at=NULL,last_activity_o
     primary_email=CASE WHEN api_id<>4 THEN username||'@example.invalid' END;
 UPDATE members SET created_by_id=NULL;
 UPDATE projects SET api_id=api_id+100;
+SELECT max(version)=413 AS project_namespaces FROM _sqlx_migrations \gset
+\if :project_namespaces
+UPDATE public.projects SET id=id+100,description_is_null=false;
+\endif
 UPDATE namespaces SET id=55,full_path='e712345678-team-deletion_scheduled-55' WHERE id=15;
 \if :legacy
 \i migrations/0098_gitlab_account_imports.sql
@@ -488,8 +525,12 @@ refuse_forward() {
     fi
     [[ $(forge_digest) == "$before" ]]
 }
+if [[ $expected_schema == 413 ]]; then
+    ce -c "UPDATE projects SET description=CASE id WHEN 201 THEN 'text' WHEN 202 THEN '' END;
+           UPDATE namespace_details d SET description=p.description FROM projects p WHERE p.project_namespace_id=d.namespace_id"
+fi
 refuse_forward verify 'no input'
-if [[ $expected_schema == 409 || $expected_schema == 41[012] ]]; then
+if [[ $expected_schema == 409 || $expected_schema == 41[0-3] ]]; then
     ce -c "INSERT INTO feature_gates VALUES(9,'example','boolean','true',now(),now())"
     refuse_forward import 'populated CE feature gates'
     grep -Fq 'Missing proof of empty CE feature_gates' "$root/error"
@@ -497,10 +538,10 @@ if [[ $expected_schema == 409 || $expected_schema == 41[012] ]]; then
     ce -c 'DELETE FROM feature_gates'
 fi
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
-if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 41[012] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 41[0-3] ]]; then
     capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
-    if [[ $expected_schema == 41[012] ]]; then
-        if [[ $expected_schema == 412 ]]; then
+    if [[ $expected_schema == 41[0-3] ]]; then
+        if [[ $expected_schema == 41[23] ]]; then
             ce -c "UPDATE namespace_details SET state_metadata=jsonb_build_object('transfer_attempt_count',2) WHERE namespace_id=51"
             refuse_forward import 'unmapped CE transfer history'
             grep -Fq 'Unsupported SQLx 412 namespace details' "$root/error"
@@ -576,13 +617,13 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
-if [[ $expected_schema == 40[4-9] || $expected_schema == 41[012] ]]; then
+if [[ $expected_schema == 40[4-9] || $expected_schema == 41[0-3] ]]; then
     src -c 'INSERT INTO public.application_settings(id, signup_enabled) VALUES (9,false)'
     refuse_forward verify 'populated target application settings'
     refuse_forward import 'populated target application settings on retry'
     src -c 'DELETE FROM public.application_settings'
 fi
-if [[ $expected_schema == 409 || $expected_schema == 41[012] ]]; then
+if [[ $expected_schema == 409 || $expected_schema == 41[0-3] ]]; then
     src -c "INSERT INTO public.feature_gates VALUES(9,'example','boolean','true',now(),now())"
     refuse_forward verify 'populated target feature gates'
     refuse_forward import 'populated target feature gates on retry'
@@ -593,7 +634,22 @@ if [[ $expected_schema == 409 || $expected_schema == 41[012] ]]; then
         work=$root/no-gates-proof refuse_forward verify 'snapshot without confirmed empty CE feature gates'
     done
 fi
-if [[ $expected_schema == 41[012] ]]; then
+if [[ $expected_schema == 413 ]]; then
+    src -c "SELECT p.id,d.description IS NULL,d.description
+        FROM public.projects p JOIN public.namespace_details d ON d.namespace_id=p.project_namespace_id
+        ORDER BY p.id" | cmp - <(printf '201|f|text\n202|f|\n203|t|\n204|t|\n')
+    src -c "UPDATE public.projects SET description='changed' WHERE id=201"
+    refuse_forward import 'divergent target project description on retry'
+    refuse_forward verify 'divergent target project description'
+    src -c "UPDATE public.projects SET description='text' WHERE id=201"
+    mkdir "$root/no-project-proof"
+    for edit in 'del(.project_namespaces)' '.projects[0].own=99999' 'del(.projects[0].description)'; do
+        jq "$edit" "$work/identity.json" > "$root/no-project-proof/identity.json"
+        work=$root/no-project-proof refuse_forward import 'missing or stale project namespace identity'
+        work=$root/no-project-proof refuse_forward verify 'missing or stale project namespace identity'
+    done
+fi
+if [[ $expected_schema == 41[0-3] ]]; then
     src -c "DELETE FROM public.namespace_settings WHERE namespace_id IN (SELECT id FROM public.namespaces WHERE kind='group')"
     refuse_forward verify 'missing target group settings'
     src -c "INSERT INTO public.namespace_settings(namespace_id,created_at,updated_at)
@@ -602,10 +658,10 @@ if [[ $expected_schema == 41[012] ]]; then
     refuse_forward import 'changed namespace settings after restart'
     refuse_forward verify 'changed namespace settings after restart'
     src -c 'UPDATE public.namespace_settings SET setup_for_company=NULL'
-    if [[ $expected_schema == 412 ]]; then
+    if [[ $expected_schema == 41[23] ]]; then
         src -c "UPDATE public.namespace_details SET description='' WHERE namespace_id=(SELECT min(id) FROM public.namespaces)"
         refuse_forward verify 'non-NULL native description after restart'
-        src -c 'UPDATE public.namespace_details SET description=NULL'
+        src -c 'UPDATE public.namespace_details SET description=NULL WHERE namespace_id=(SELECT min(id) FROM public.namespaces)'
         mkdir "$root/no-details-proof"
         jq 'del(.namespace_details_checked)' "$work/identity.json" > "$root/no-details-proof/identity.json"
         work=$root/no-details-proof refuse_forward verify 'missing CE detail proof'
@@ -618,18 +674,18 @@ if [[ $expected_schema == 41[012] ]]; then
         work=$root/no-settings-proof refuse_forward import 'retry missing namespace settings proof'
     done
 fi
-if [[ $expected_schema == 40[5-9] || $expected_schema == 41[012] ]]; then
+if [[ $expected_schema == 40[5-9] || $expected_schema == 41[0-3] ]]; then
     references=(snippets)
-    if [[ $expected_schema == 40[6-9] || $expected_schema == 41[012] ]]; then references+=(project_group_links); fi
-    if [[ $expected_schema == 40[7-9] || $expected_schema == 41[012] ]]; then references+=(integrations); fi
-    if [[ $expected_schema == 40[89] || $expected_schema == 41[012] ]]; then references+=(issues); fi
+    if [[ $expected_schema == 40[6-9] || $expected_schema == 41[0-3] ]]; then references+=(project_group_links); fi
+    if [[ $expected_schema == 40[7-9] || $expected_schema == 41[0-3] ]]; then references+=(integrations); fi
+    if [[ $expected_schema == 40[89] || $expected_schema == 41[0-3] ]]; then references+=(issues); fi
     for table in "${references[@]}"; do
         src -c "ALTER TABLE public.$table DROP CONSTRAINT ${table}_project_id_fkey"
         refuse_forward verify "missing numeric $table project reference"
         src -c "ALTER TABLE public.$table ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE"
     done
 fi
-if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 41[012] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 41[0-3] ]]; then
     mkdir "$root/legacy"
     for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
         jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"
@@ -663,7 +719,7 @@ mkdir -p "$work/ci/queues"
 printf '[]\n' >"$work/ci/queues/fetches"
 (cd "$work" && sha256sum identity.json > SHA256SUMS && cd ci && sha256sum queues/fetches > SHA256SUMS)
 check_forward_receipts
-if [[ $expected_schema == 412 ]]; then
+if [[ $expected_schema == 41[23] ]]; then
     cp -R "$work/ci" "$root/no-details-proof/"
     for edit in 'del(.users[0].parent)' 'del(.projects[0].own)' \
         '.users[0].parent=.projects[0].own' '.projects[0].own=.group' \

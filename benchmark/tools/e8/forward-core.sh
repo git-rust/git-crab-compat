@@ -11,6 +11,14 @@ jq -r '[.user_id, ("SHA256:" + (.fingerprint_sha256|rtrimstr("=")))] | @tsv' "$s
 psql -XAt -F $'\t' -v ON_ERROR_STOP=1 -c 'SELECT a.source_user, k.fingerprint
     FROM ssh_keys k LEFT JOIN gitlab_account_imports a USING (username)' | LC_ALL=C sort > "$work/actual-keys"
 cmp "$work/expected-keys" "$work/actual-keys" >&2
+# Reserve the CE group's explicit ID before 413 allocates namespaces for repositories.
+if [[ ${1:-} == --full ]]; then
+    target_schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
+    if [[ $target_schema == 413 ]]; then
+        source tools/e8/forward-group.sh
+        group_loaded=true
+    fi
+fi
 for name in git ci registry ui; do
     project=$(jq -er --arg name "$name" '.projects[$name]' "$manifest")
     path=$(awk -v id="$project" '$1==id {print $2}' "$source/repositories")

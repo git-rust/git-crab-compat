@@ -12,11 +12,12 @@ TARGETS = {
     "C": "CE on GitCrab data",
 }
 PAIRS = {"seed": ("ce", "rust"), "replay": ("B", "C")}
-MAX_NATIVE_VERSION = 412
+MAX_NATIVE_VERSION = 413
 SETTINGS_VERSIONS = tuple(str(v) for v in range(410, MAX_NATIVE_VERSION + 1))
 SETTINGS_COUNTS = ("namespace_settings", "compliance_management_frameworks")
 DETAILS_VERSIONS = tuple(str(v) for v in range(412, MAX_NATIVE_VERSION + 1))
 DETAILS_COUNTS = ("namespace_details", "namespaces")
+PROJECT_NAMESPACE_VERSIONS = tuple(str(v) for v in range(413, MAX_NATIVE_VERSION + 1))
 REST_CASES = frozenset(json.loads(Path(__file__).with_name("rest-cases.json").read_text()))
 PRIVATE = re.compile(
     r"(^|_)(emails?|password|passwd|secret|tokens?|credentials?|cookie|authorization|"
@@ -175,6 +176,11 @@ def valid_details(witness, *, from_ce):
             and (details <= namespaces if from_ce else details == namespaces))
 
 
+def valid_project_namespaces(witness):
+    return (all(type(witness.get(k)) is int for k in ("projects", "project_namespaces", "namespaces"))
+            and 0 < witness["projects"] == witness["project_namespaces"] < witness["namespaces"])
+
+
 def copy_error(label, witness):
     """Check the database origin and the cold Git copy before crediting replay."""
     if not isinstance(witness, dict) or not witness:
@@ -191,7 +197,8 @@ def copy_error(label, witness):
     from_ce = label == "B"
     identity = {"project_storage_id_type", "rails_table_before", "migration_count",
                 "migration_latest", "migration_successful"}
-    details = any(key in witness for key in DETAILS_COUNTS)
+    links = "project_namespaces" in witness
+    details = links or any(key in witness for key in DETAILS_COUNTS)
     if details or identity.intersection(witness):
         if (not identity.issubset(witness) or witness["rails_table_before"] is not from_ce
                 or witness["migration_successful"] is not True
@@ -209,6 +216,10 @@ def copy_error(label, witness):
         return "Unexpected namespace_details counts in copy witness"
     if (latest in DETAILS_VERSIONS or details) and not valid_details(witness, from_ce=from_ce):
         return "Missing or invalid namespace_details counts in copy witness"
+    if not from_ce and links and latest not in PROJECT_NAMESPACE_VERSIONS:
+        return "Unexpected project_namespaces in copy witness"
+    if (latest in PROJECT_NAMESPACE_VERSIONS or links) and not valid_project_namespaces(witness):
+        return "Missing or invalid project_namespaces in copy witness"
     if witness.get("sqlx_table_before") is not (label == "C"):
         return "Wrong or missing sqlx_table_before for copy origin"
     foreign = "source_postgres" if from_ce else "sqlx_table_after"
@@ -224,14 +235,15 @@ def copy_error(label, witness):
     return None
 
 
-def _replay_copy_error(label, runs):
+def replay_copy_error(label, runs):
     witness = runs[label].get("witness")
     if reason := copy_error(label, witness):
         return reason
     if label == "B":
         # B carries the CE migration timestamp. The GitCrab version comes from C or its seed.
-        copied = runs.get("C", {}).get("witness")
-        runtime = runs.get("rust", {}).get("runtime")
+        peer, rust = runs.get("C"), runs.get("rust")
+        copied = peer.get("witness") if isinstance(peer, dict) else None
+        runtime = rust.get("runtime") if isinstance(rust, dict) else None
         pg = runtime.get("postgres") if isinstance(runtime, dict) else None
         versions = (copied.get("migration_latest") if isinstance(copied, dict) else None,
                     pg.get("latest") if isinstance(pg, dict) else None)
@@ -239,8 +251,12 @@ def _replay_copy_error(label, runs):
             return "Missing namespace settings counts or pg_trgm in CE copy witness"
         if any(v in DETAILS_VERSIONS for v in versions) and not valid_details(witness, from_ce=True):
             return "Missing namespace_details counts in CE copy witness"
+        if any(v in PROJECT_NAMESPACE_VERSIONS for v in versions) and not valid_project_namespaces(witness):
+            return "Missing project_namespaces in CE copy witness"
     origin = "ce" if label == "B" else "rust"
     seed = runs.get(origin, {})
+    if not isinstance(seed, dict):
+        return "Invalid seed for copy origin"
     if "runtime" not in seed:
         return None
     runtime = seed["runtime"]
@@ -267,7 +283,7 @@ def _pair(phase, runs, expected, differences):
     cases = {}
     eligible = {label for label, run in ((left, a), (right, b))
                 if run.get("started") is True
-                and (phase != "replay" or not _replay_copy_error(label, runs))}
+                and (phase != "replay" or not replay_copy_error(label, runs))}
     ready = len(eligible) == 2
     for name in sorted(set(expected) | a.get("cases", {}).keys() | b.get("cases", {}).keys()):
         record = {}
@@ -545,7 +561,7 @@ def report(data, outdir):
     raw = data["runs"]
     runs = {label: _run(raw.get(label, {}), phase) for phase, labels in PAIRS.items() for label in labels}
     for label in PAIRS["replay"]:
-        if runs[label]["startup"] == "started" and (reason := _replay_copy_error(label, raw)):
+        if runs[label]["startup"] == "started" and (reason := replay_copy_error(label, raw)):
             runs[label]["errors"].append(reason)
     if runs["C"]["startup"] == "started" and not active_record_confirmed(raw["C"]):
         runs["C"]["errors"].append("ActiveRecord read and write probes must both complete")

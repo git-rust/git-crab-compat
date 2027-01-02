@@ -8,19 +8,24 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 case $schema in
     28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) exit 0 ;;
     387) current=false ;;
-    395|399|400|40[3-9]|41[012]) current=true ;;
+    395|399|400|40[3-9]|41[0-3]) current=true ;;
     *) echo 'Unsupported SQLx history for identity recovery.' >&2; exit 1 ;;
 esac
 [[ $(<version) == "1-$E7_LABEL" ]]
 require_parked_slot
-if [[ $schema == 409 || $schema == 41[012] ]]; then
+if [[ $schema == 409 || $schema == 41[0-3] ]]; then
     gates_empty=$(target_sql -c 'SET row_security=off; SELECT NOT EXISTS (SELECT FROM public.feature_gates)') || exit 1
     [[ $gates_empty == t ]] || {
         echo 'Cannot replay SQLx 409 populated CE feature_gates' >&2
         exit 1
     }
 fi
-snapshot=$(source_sql -v current="$current" -v map="$(<"$MAP")" -v links="$(<relations.json)" \
+project_namespaces=false
+if [[ $schema == 413 ]]; then
+    source_sql -f "$base/../application-settings.sql"
+    project_namespaces=true
+fi
+snapshot=$(source_sql -v project_namespaces="$project_namespaces" -v current="$current" -v map="$(<"$MAP")" -v links="$(<relations.json)" \
     -v g="$(<group.map)" -v label="$E7_LABEL" <<'SQL'
 SET TIME ZONE 'UTC';
 WITH people AS (
@@ -44,9 +49,18 @@ WITH people AS (
       AND (NOT a.sign_ins_tracked_from_creation OR a.current_sign_in_at IS NULL OR a.last_sign_in_at IS NOT NULL)
 ), repos AS (
     SELECT p.id,p.name,a.parent,(r.target->>'id')::bigint AS pid,(r.target->>'project_namespace')::bigint AS own
+\if :project_namespaces
+           ,native.project_namespace_id AS native,CASE WHEN NOT native.description_is_null THEN native.description END AS description
+\endif
     FROM :"native_projects" p JOIN people a ON a.username=p.owner AND a.namespace=p.namespace_id
+\if :project_namespaces
+    JOIN public.projects native ON native.storage_id=p.id AND native.id=p.api_id AND native.namespace_id=p.namespace_id
+\endif
     JOIN jsonb_to_recordset(:'links'::jsonb->'projects') r(source jsonb,target jsonb)
         ON r.source->>'uuid'=p.id::text AND (r.source->>'namespace')::bigint=p.namespace_id
+\if :project_namespaces
+        AND r.source->'project_namespace'=to_jsonb(native.project_namespace_id)
+\endif
         AND r.source->>'path'=p.owner||'/'||p.name AND r.target->>'path'=r.source->>'path'
         AND (r.target->>'namespace')::bigint=a.parent AND (r.target->>'api_id')::bigint=p.api_id
         AND (:'map'::jsonb->'projects'->p.id::text) <@ r.target
@@ -90,7 +104,7 @@ if [[ -z $snapshot ]]; then
     echo 'Incomplete identity mapping or unsupported account history, membership, theme or project policy.' >&2
     exit 1
 fi
-if [[ $schema == 41[012] ]]; then
+if [[ $schema == 41[0-3] ]]; then
     source_sql -v schema="$schema" -v ce=false < "$base/../namespace-settings.sql"
     target_sql -v schema="$schema" -v ce=true -v snapshot="$snapshot" < "$base/../namespace-settings.sql"
 fi

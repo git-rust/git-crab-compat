@@ -29,9 +29,13 @@ PROJECT = """
 """
 DETAILS_TABLE = """EXISTS (SELECT FROM pg_catalog.pg_class
     WHERE oid=to_regclass('public.namespace_details') AND relkind IN ('r','p') AND relpersistence='p')"""
-CE_SUCCESS = f"to_regclass('public._sqlx_migrations') IS NULL AND {DETAILS_TABLE}"
+PROJECT_NAMESPACE = """EXISTS (SELECT FROM pg_catalog.pg_attribute
+    WHERE attrelid=to_regclass('public.projects') AND attname='project_namespace_id'
+      AND atttypid='bigint'::regtype AND attnum>0 AND NOT attisdropped)"""
+CE_SUCCESS = f"to_regclass('public._sqlx_migrations') IS NULL AND {DETAILS_TABLE} AND {PROJECT_NAMESPACE}"
 NATIVE_SUCCESS = f"""to_regclass('public.schema_migrations') IS NULL
     AND (max(version)<412 OR {DETAILS_TABLE})
+    AND (max(version)<413 OR {PROJECT_NAMESPACE})
     AND bool_and(success IS TRUE AND checksum IS NOT NULL AND octet_length(checksum)=48)
     AND (max(version)<=400 OR (
         min(version)=401 AND max(version) BETWEEN 403 AND {MAX_NATIVE_VERSION}

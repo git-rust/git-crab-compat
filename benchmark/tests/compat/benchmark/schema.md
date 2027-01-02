@@ -123,6 +123,18 @@ Earlier 401-based histories reject this table. The PostgreSQL test checks
 the backfill for an existing account. This leaves preservation of edited
 descriptions and metadata during exchange unverified.
 
+The 413 profile adds `0413_project_namespaces.sql`. D02 and D03 verify the
+16 changed catalog entries. These include the bigint `projects.project_namespace_id`
+column, validated non-null check, unique index, cascading foreign key to
+`namespaces.id` and updated triggers. Earlier profiles reject the new column.
+
+D02 checks the native database for one namespace per project with the expected
+parent, path, ancestry, name, visibility, description and route. Every namespace
+must have details. Only users and groups must have settings. A fresh bootstrap
+can have no projects, so the PostgreSQL test also upgrades a personal project
+and a nested group project with the same slug. These controls do not establish
+whether populated CE data survives an exchange.
+
 E8 refuses conversion if a CE project namespace has a settings row. The
 transfer would drop it. E8 also rejects unsupported group settings. During
 [group creation](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/services/groups/create_service.rb#L58-65),
@@ -194,7 +206,7 @@ use explicit read-only transactions. Teardown happens before any report is writt
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
   Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
   `projects.api_id` for allocation and `projects.name` for the slug. For
-  complete histories starting at 401 and ending at 403–412, B probes
+  complete histories starting at 401 and ending at 403–413, B probes
   the internal aliases in `forge_projects`. The physical `projects.id`
   allocates bigint IDs. C reads `projects.id`, `projects.path` and
   `issues.author_id` directly. A prepared query leaves the correctness of

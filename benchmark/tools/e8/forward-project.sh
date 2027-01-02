@@ -5,7 +5,6 @@ ui_id=$(jq -er .projects.ui "$manifest")
 git_path=$(awk -v id="$git_id" '$1==id {print $2}' "$source/repositories")
 git_target=(--owner "$owner" --name "$E7_LABEL-git")
 git_scope=("${git_target[@]}" --source-project "$git_id" --users "$work/users.tsv")
-source tools/e8/forward-group.sh
 for name in git registry ui ci; do
     project=$(jq -er --arg name "$name" '.projects[$name]' "$manifest")
     mkdir -p "$source/$name"

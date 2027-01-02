@@ -23,7 +23,7 @@ import regression
 import scope
 import swap_samples
 import upstream
-from test_compare import copy_witness
+from test_compare import copy_witness, project_namespace_witness
 from test_samples import PAYLOADS
 
 
@@ -499,6 +499,16 @@ class Regression(unittest.TestCase):
                     gitcrab="a"*40, binary_sha256="b"*64, source_dirty=False)
         with tempfile.TemporaryDirectory() as tmp:
             return compare.report(data, tmp)
+
+    def test_saved_413_report_requires_ce_project_namespaces(self):
+        complete = self.summary()
+        for label in ("B", "C"):
+            complete["runs"][label]["witness"] = project_namespace_witness(label)
+        self.assertTrue(regression.compare_runs(complete, complete)["verified"])
+        partial = copy.deepcopy(complete)
+        del partial["runs"]["B"]["witness"]["project_namespaces"]
+        self.assertFalse(regression.compare_runs(complete, partial)["verified"])
+        self.assertFalse(regression.compare_runs(partial, complete)["verified"])
 
     def test_failed_candidate_is_comparable_but_not_verified(self):
         complete = self.summary()
