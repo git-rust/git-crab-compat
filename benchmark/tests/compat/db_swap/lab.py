@@ -313,7 +313,7 @@ gitlab_rails['gitlab_shell_ssh_port'] = {self.ssh}
                 journal.record("allocation", **allocation)
             cid = None
             try:
-                with defer_interrupts(journal):
+                with defer_interrupts(True):
                     candidate = docker("run", "--rm", "-d", *options, "--name", "swap-"+self.label,
                                        "--label", "org.gitcrab.swap="+self.label, "--hostname", "gitlab",
                                        "--shm-size", "256m", "-p", f"127.0.0.1:{self.port}:8080",
@@ -347,7 +347,7 @@ gitlab_rails['gitlab_shell_ssh_port'] = {self.ssh}
                 raise
             finally:
                 if cid:
-                    with defer_interrupts(journal):
+                    with defer_interrupts(True):
                         if journal and self.verify() != owner:
                             raise RuntimeError("changed allocation")
                         stopped = docker("stop", "--timeout", "45", cid, timeout=100)

@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 import client
@@ -55,6 +57,35 @@ def puma(lab):
     return lambda: pss(lab.cmd("cat", f"/proc/{pid}/smaps_rollup", user="git"))
 
 
+def mr_followup(session, work):
+    """Observe the reopened MR without changing any workload or timing evidence."""
+    attempts = []
+    try:
+        ids = json.loads((Path(work) / "fixture-ids.json").read_text(), object_pairs_hook=lab.unique)
+        keys = {"project_id": "projects.id", "id": "mr.id", "iid": "mr.iid"}
+        if not isinstance(ids, dict) or not all(workload.positive(ids.get(key)) for key in keys.values()):
+            return [{"state": "error"}]
+        path = f"/projects/{ids['projects.id']}/merge_requests/{ids['mr.iid']}"
+        for attempt in range(compare.MR_ATTEMPTS):
+            if attempt:
+                time.sleep(1)
+            with lab.readiness_timer("MR followup", 5):
+                code, _, body = client.request(session.base, session.token, "GET", path, timeout=5)
+            if (code != 200 or not isinstance(body, dict) or body.get("state") != "opened"
+                    or not all(workload.positive(body.get(field)) and body[field] == ids[key]
+                               for field, key in keys.items())):
+                attempts.append({"state": "error"})
+                break
+            attempts.append(compare.mr_observation(body))
+            if attempts[-1]["state"] == "ready":
+                break
+    except TimeoutError:
+        attempts.append({"state": "timeout"})
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        attempts.append({"state": "error"})
+    return attempts
+
+
 def exercise(target, base, credentials, ssh, work, samples, memory):
     session = client.Client(base, credentials, ssh, target)
     try:
@@ -79,6 +110,9 @@ def exercise(target, base, credentials, ssh, work, samples, memory):
             error(target, "performance", exc)
     else:
         session.skip("perf.success", "No authenticated private fixture")
+    if (target["phase"] == "seed" and target.get("target") in compare.PAIRS["seed"]
+            and "mr.repeat" in target["cases"]):
+        target["mr_followup"] = mr_followup(session, work)
 
 
 def native_guard():

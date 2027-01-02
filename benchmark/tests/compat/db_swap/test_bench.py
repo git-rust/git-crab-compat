@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import bench
 import client
@@ -290,6 +290,49 @@ class Orchestration(unittest.TestCase):
                     self.fail("unexpected container")
             call.assert_not_called()
 
+    def test_standalone_lab_cancellation_finishes_owned_container_cleanup(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, bench.interrupt))
+        self.enterContext(patch.dict(os.environ, DOCKER_HOST="unix:///synthetic.sock", clear=True))
+        cid = "a"*64
+
+        def cancel():
+            signal.raise_signal(signal.SIGTERM)
+
+        def exercise(phase):
+            with patch.object(lab, "free_port", side_effect=[4201, 4202]):
+                instance = lab.Lab()
+            stopped = []
+
+            def verify():
+                self.assertEqual(instance.cid, cid)
+                if phase == "verify":
+                    cancel()
+                return dict(cid=cid, label=instance.label, http=instance.port, ssh=instance.ssh,
+                            image=lab.DIGEST, auto_remove=True)
+
+            def docker(operation, *args, **kwargs):
+                if operation == "stop":
+                    if phase == "stop":
+                        cancel()
+                    stopped.append(args[-1])
+                else:
+                    self.assertEqual(operation, "run")
+                return cid.encode()
+
+            with (patch.object(lab, "docker", side_effect=docker),
+                  patch.object(instance, "verify", side_effect=verify),
+                  patch.object(instance, "wait", side_effect=cancel) as wait,
+                  self.assertRaises(lab.Terminated)):
+                with instance.clean():
+                    self.fail("cancelled allocation yielded a container")
+            self.assertEqual(wait.call_count, int(phase == "stop"))
+            self.assertEqual(stopped, [cid])
+            self.assertIs(signal.getsignal(signal.SIGTERM), bench.interrupt)
+
+        for phase in ("verify", "stop"):
+            with self.subTest(phase=phase):
+                exercise(phase)
+
     def test_evidence_stays_outside_both_checkouts(self):
         benchmark = Path(__file__).resolve().parents[3]
         for checkout in (benchmark.parent, (benchmark / "server").resolve()):
@@ -315,6 +358,239 @@ class Orchestration(unittest.TestCase):
             self.assertEqual(result["totals"]["startup_failed"], 1)
             self.assertEqual(result["totals"]["startup_blocked"], 3)
             self.assertTrue((out/"compat_report.md").is_file())
+
+
+class MergeRequestFollowup(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.manifest = self.work / "fixture-ids.json"
+        self.ids = {"projects.id": 71, "mr.id": 81, "mr.iid": 9, "auth.owner": 18}
+        self.manifest.write_text(json.dumps(self.ids))
+        self.base = "http://127.0.0.1:1"
+        self.tokens = dict(owner="synthetic-owner", reader="synthetic-reader", temporary="temporary")
+        self.pending = dict(project_id=71, id=81, iid=9, state="opened", title="Review guide",
+                            source_branch="topic", target_branch="main", author=dict(id=18, username="swapowner"),
+                            changes_count=None, prepared_at=None, diff_refs=None,
+                            merge_status="unchecked", detailed_merge_status="preparing")
+        self.ready = dict(self.pending, sha="b"*40, changes_count="12", prepared_at="2026-01-01T10:00:00Z",
+                          diff_refs=dict(base_sha="a"*40, head_sha="b"*40, start_sha="c"*40),
+                          merge_status="can_be_merged", detailed_merge_status="mergeable")
+        self.run_data = bench.record("seed")
+        self.run_data["target"] = "ce"
+        self.run_data["cases"] = {
+            "projects.private": dict(kind="check", ok=True),
+            "mr.repeat": dict(kind="rest", ok=True, status=200, headers={}, body=compare.normalize(self.pending, "")),
+        }
+        self.fetch = self.enterContext(patch.object(client, "request"))
+        self.sleep = self.enterContext(patch("time.sleep"))
+        self.enterContext(patch.object(bench.workload, "run"))
+        self.enterContext(patch.object(upstream, "root"))
+        self.enterContext(patch.object(upstream, "check"))
+
+    def exercise(self):
+        bench.exercise(self.run_data, self.base, self.tokens, 22, self.work, 4, None)
+
+    def test_owner_get_follows_measurement_without_replacing_cases_or_metrics(self):
+        before = copy.deepcopy(self.run_data)
+        before.update(metrics={"samples": 4}, latency_ms=[1, 2, 3, 4])
+        before["cases"]["perf.success"] = dict(kind="check", ok=True)
+
+        def measure(session, samples, memory):
+            session.record.update(metrics={"samples": samples}, latency_ms=[1, 2, 3, 4])
+            session.check("perf.success", True)
+
+        def fetch(*args, **kwargs):
+            self.assertEqual(self.run_data, before)
+            return 200, {}, self.ready
+
+        self.fetch.side_effect = fetch
+        with patch.object(client.Client, "measure", measure):
+            self.exercise()
+        self.fetch.assert_called_once_with(self.base, self.tokens["owner"], "GET",
+                                           "/projects/71/merge_requests/9", timeout=5)
+        self.assertEqual(self.run_data.pop("mr_followup"), [
+            dict(state="ready", changes_count="string", prepared_at="string", diff_refs="object",
+                 merge_status="can_be_merged", detailed_merge_status="mergeable")])
+        self.assertEqual(self.run_data, before)
+        self.sleep.assert_not_called()
+
+    def test_no_followup_without_seed_repeat_or_on_replay(self):
+        with patch.object(client.Client, "measure"):
+            self.run_data.update(phase="replay", target="B")
+            self.run_data["cases"]["issues.next"] = dict(ok=True)
+            self.exercise()
+            self.assertNotIn("mr_followup", self.run_data)
+            self.run_data.update(phase="seed")
+            del self.run_data["target"]
+            self.exercise()
+            self.assertNotIn("mr_followup", self.run_data)
+            self.run_data["target"] = "rust"
+            del self.run_data["cases"]["mr.repeat"]
+            self.exercise()
+        self.assertNotIn("mr_followup", self.run_data)
+        self.fetch.assert_not_called()
+
+    def test_missing_or_invalid_seed_ids_never_issue_a_request(self):
+        self.manifest.unlink()
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        for value in (None, {}, self.ids | {"mr.iid": True}, self.ids | {"projects.id": "71/other"}):
+            with self.subTest(value=value):
+                if value is not None:
+                    self.manifest.write_text(json.dumps(value))
+                self.assertEqual(bench.mr_followup(session, self.work), [{"state": "error"}])
+        self.fetch.assert_not_called()
+
+    def test_pending_reads_stop_at_three_or_on_first_ready(self):
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        pending = dict(state="pending", changes_count="null", prepared_at="null", diff_refs="null",
+                       merge_status="unchecked", detailed_merge_status="preparing")
+        self.fetch.side_effect = [(200, {}, self.pending)] * 3
+        self.assertEqual(bench.mr_followup(session, self.work), [pending] * 3)
+        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.sleep.call_args_list, [call(1), call(1)])
+        self.sleep.reset_mock()
+        self.fetch.side_effect = [(200, {}, self.pending), (200, {}, self.ready)]
+        observed = bench.mr_followup(session, self.work)
+        self.assertEqual([row["state"] for row in observed], ["pending", "ready"])
+        self.sleep.assert_called_once_with(1)
+
+    def test_wrong_identity_and_transport_failures_are_terminal_diagnostics_only(self):
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        before = copy.deepcopy(self.run_data)
+        for field in ("project_id", "id", "iid", "state"):
+            with self.subTest(field=field):
+                self.fetch.return_value = (200, {}, self.ready | {field: "closed" if field == "state" else 99})
+                self.assertEqual(bench.mr_followup(session, self.work), [{"state": "error"}])
+        self.manifest.write_text(json.dumps(self.ids | {"mr.iid": 1}))
+        self.fetch.return_value = (200, {}, self.ready | {"iid": True})
+        self.assertEqual(bench.mr_followup(session, self.work), [{"state": "error"}])
+        self.fetch.side_effect = [(503, {}, self.ready), OSError("private-marker"), TimeoutError("private-marker")]
+        for state in ("error", "error", "timeout"):
+            self.assertEqual(bench.mr_followup(session, self.work), [{"state": state}])
+        self.sleep.assert_not_called()
+        self.assertEqual(self.run_data, before)
+
+    def test_followup_requires_complete_current_refs_and_known_statuses(self):
+        refs = self.ready["diff_refs"]
+        session = client.Client(self.base, self.tokens, 22, self.run_data)
+        for invalid in ({"head_sha": "d"*40}, {"head_sha": None}, {"base_sha": "x"*40}, {"start_sha": ""}):
+            with self.subTest(field=next(iter(invalid))):
+                first = self.ready | {"diff_refs": refs | invalid}
+                self.fetch.side_effect = [(200, {}, first), (200, {}, self.ready)]
+                observed = bench.mr_followup(session, self.work)
+                self.assertEqual([row["state"] for row in observed], ["pending", "ready"])
+        marker = "synthetic-private-marker"
+        unknown = self.ready | dict(merge_status=marker, detailed_merge_status=marker, path=marker)
+        self.fetch.side_effect = [(200, {}, unknown), (200, {}, self.ready)]
+        observed = bench.mr_followup(session, self.work)
+        self.assertEqual(observed[0], dict(state="pending", changes_count="string", prepared_at="string",
+                                           diff_refs="object", merge_status="unknown", detailed_merge_status="unknown"))
+        self.assertNotIn(marker, json.dumps(observed))
+
+
+class ClosedMergeRequest(unittest.TestCase):
+    def setUp(self):
+        import mr_closed
+
+        self.observe = mr_closed.observe
+        self.fetch = self.enterContext(patch.object(client, "request"))
+        self.enterContext(patch("time.sleep"))
+        self.fixtures, self.opened = {}, {}
+        main, topic = "a"*40, "b"*40
+        for n, side in enumerate(("ce", "rust"), 1):
+            tokens = dict(owner=side, reader=side+"-reader", temporary="")
+            session = client.Client(f"http://127.0.0.1:{n}", tokens, 22, {})
+            ids = {"auth.owner": n, "projects.id": 70+n, "mr.id": 80+n, "mr.iid": n}
+            self.fixtures[side] = session, ids, main, topic
+            self.opened[side] = dict(
+                id=80+n, iid=n, project_id=70+n, author=dict(id=n, username="swapowner"),
+                state="opened", title="Review guide", source_branch="topic", target_branch="main",
+                sha=topic, diff_refs=dict(base_sha=main, start_sha=main, head_sha=topic),
+                changes_count="1", prepared_at="2026-01-01T10:00:00Z",
+                merge_status="can_be_merged", detailed_merge_status="mergeable")
+
+    def test_wait_for_both_before_close_and_preserve_distinct_statuses(self):
+        expected, calls = {}, {}
+        for side, opened in self.opened.items():
+            closed = dict(opened, state="closed", merge_status="cannot_be_merged", detailed_merge_status="not_open")
+            reader = dict(closed, merge_status="unchecked") if side == "ce" else dict(opened, state="closed")
+            replies = dict(before=opened, close=closed, owner=dict(closed, merge_status="checking"), reader=reader)
+            expected[side] = {}
+            session, ids, _, _ = self.fixtures[side]
+            path = f"/projects/{ids['projects.id']}/merge_requests/{ids['mr.iid']}"
+            pending = dict(opened, prepared_at=None, diff_refs=None, detailed_merge_status="preparing")
+            calls[session.base] = [(session.token, "GET", path, None, pending)]
+            for stage, reply in replies.items():
+                observation = compare.mr_observation(reply)
+                del observation["state"]
+                expected[side][stage] = observation
+                actor = session.reader_token if stage == "reader" else session.token
+                method, data = ("PUT", {"state_event": "close"}) if stage == "close" else ("GET", None)
+                calls[session.base].append((actor, method, path, data, reply))
+
+        def fetch(base, token, method, path, body=None, timeout=None):
+            if method == "PUT":
+                self.assertTrue(all(len(queue) <= 3 for queue in calls.values()))
+            actor, verb, route, payload, reply = calls[base].pop(0)
+            self.assertEqual((token, method, path, body, timeout), (actor, verb, route, payload, 5))
+            return 200, {}, reply
+
+        self.fetch.side_effect = fetch
+        self.assertEqual(self.observe(self.fixtures), expected)
+        self.assertFalse(any(calls.values()))
+
+    def test_unready_peer_or_invalid_fixture_never_closes(self):
+        pending = dict(self.opened["rust"], prepared_at=None, diff_refs=None, detailed_merge_status="preparing")
+        replies = self.opened | {"rust": pending}
+        self.fetch.side_effect = lambda base, token, *a, **kw: (200, {}, replies[token])
+        with self.assertRaises(ValueError):
+            self.observe(self.fixtures)
+        self.assertEqual(sum(c.args[1] == "rust" for c in self.fetch.call_args_list), 3)
+        replies["rust"] = self.opened["rust"]
+        session, ids, main, topic = self.fixtures["ce"]
+        invalid = [(ids, "c"*40, topic), (ids, main, "d"*40), (ids, main, main)]
+        invalid += [(ids | {key: value}, main, topic) for key in ids for value in (True, 0, "1")]
+        for fields, base, head in invalid:
+            refs = dict(base_sha=base, head_sha=head, start_sha=base)
+            replies["ce"] = dict(self.opened["ce"], sha=head, diff_refs=refs)
+            with self.subTest(ids=fields, base=base, head=head), self.assertRaises(ValueError):
+                self.observe(self.fixtures | {"ce": (session, fields, base, head)})
+        self.assertTrue(all(c.args[2] == "GET" for c in self.fetch.call_args_list))
+
+    def test_reject_wrong_identity_refs_status_or_lifecycle(self):
+        refs = self.opened["ce"]["diff_refs"]
+        invalid = [dict(id=99), dict(iid=True), dict(project_id=99), dict(author=dict(id=99)),
+                   dict(source_branch="other"), dict(target_branch="other"), dict(sha="c"*40)]
+        invalid += [dict(diff_refs=refs | {key: "c"*40}) for key in refs]
+
+        def reject(stage, status, change):
+            counts = dict(ce=0, rust=0)
+
+            def fetch(base, token, method, path, body=None, timeout=None):
+                side = token.removesuffix("-reader")
+                index = counts[side]
+                counts[side] += 1
+                if stage == 0:
+                    self.assertEqual(method, "GET")
+                    index = 0
+                reply = dict(self.opened[side], state="opened" if index == 0 else "closed")
+                if side == "ce" and index == stage:
+                    return status, {}, reply | change
+                return 200, {}, reply
+
+            self.fetch.side_effect = fetch
+            with self.subTest(stage=stage, status=status, change=change), self.assertRaises(ValueError):
+                self.observe(self.fixtures)
+
+        for change in invalid:
+            reject(0, 200, change)
+        reject(0, 200, dict(merge_status="cannot_be_merged", detailed_merge_status="conflict"))
+        reject(0, 503, {})
+        reject(0, 200, dict(state="closed"))
+        reject(1, 200, dict(state="opened"))
+        reject(2, 200, dict(id=99))
+        reject(3, 200, dict(state="opened"))
+        reject(3, 403, {})
 
 
 class SeedMeasurements(unittest.TestCase):

@@ -1,5 +1,5 @@
 """Offline comparison of disposable DB swap observations. No network access."""
-from datetime import date
+from datetime import date, datetime
 import json
 from pathlib import Path
 import re
@@ -86,14 +86,14 @@ def normalize(value, base):
 
 
 MISSING = object()
+JSON_TYPES = {dict: "object", list: "array", str: "string", bool: "boolean",
+              int: "integer", float: "number", type(None): "null"}
 
 
 def _typed(value):
     if value is MISSING:
         return {"type": "missing"}
-    types = {dict: "object", list: "array", str: "string", bool: "boolean",
-             int: "integer", float: "number", type(None): "null"}
-    return {"type": types[type(value)], "value": value}
+    return {"type": JSON_TYPES[type(value)], "value": value}
 
 
 def _diff(left, right, path=""):
@@ -300,6 +300,68 @@ def _pair(phase, runs, expected, differences):
             "passed": ready and bool(cases) and counts["passed"] == len(cases)}
 
 
+MR_ATTEMPTS = 3
+_MR_TYPES = {"changes_count": "string", "prepared_at": "string", "diff_refs": "object"}
+_MR_STATUSES = {
+    "merge_status": ("unchecked", "checking", "cannot_be_merged_recheck", "can_be_merged", "cannot_be_merged"),
+    "detailed_merge_status": (
+        "approvals_syncing", "checking", "ci_must_pass", "ci_still_running", "commits_status", "conflict",
+        "discussions_not_resolved", "draft_status", "jira_association_missing", "mergeable", "merge_request_blocked",
+        "merge_time", "need_rebase", "not_approved", "not_open", "preparing", "requested_changes",
+        "security_policy_pipeline_check", "security_policy_violations", "status_checks_must_pass", "unchecked",
+        "locked_paths", "locked_lfs_files", "title_regex",
+    ),
+}
+
+
+def _mr_statuses(row):
+    return {key: row[key] if row.get(key) in known else "unknown" for key, known in _MR_STATUSES.items()}
+
+
+def _settled(row):
+    return (row["merge_status"] in ("can_be_merged", "cannot_be_merged")
+            and row["detailed_merge_status"] not in ("unknown", "checking", "unchecked", "preparing",
+                                                     "approvals_syncing", "ci_still_running", "not_open"))
+
+
+def mr_observation(body):
+    """Reduce one fresh, identity-checked response before any evidence is saved."""
+    row = _mr_statuses(body)
+    row.update({key: _typed(body.get(key, MISSING))["type"] for key in _MR_TYPES})
+    refs = body.get("diff_refs")
+    try:
+        prepared = datetime.fromisoformat(body.get("prepared_at")).tzinfo is not None
+    except (TypeError, ValueError):
+        prepared = False
+    ready = (prepared and _settled(row)
+             and isinstance(body.get("changes_count"), str) and re.fullmatch(r"[0-9]+|1000\+", body["changes_count"])
+             and isinstance(refs, dict) and refs.get("head_sha") == body.get("sha")
+             and all(isinstance(refs.get(key), str) and re.fullmatch(r"[0-9a-f]{40}", refs[key])
+                     and refs[key] != "0"*40 for key in ("base_sha", "head_sha", "start_sha")))
+    return dict(row, state="ready" if ready else "pending")
+
+
+def _mr_followup(attempts):
+    if not isinstance(attempts, list) or not 1 <= len(attempts) <= MR_ATTEMPTS:
+        raise ValueError("invalid MR observation count")
+    result = []
+    for attempt in attempts:
+        state = attempt.get("state") if isinstance(attempt, dict) else None
+        if state not in ("error", "timeout", "ready", "pending") or (result and result[-1]["state"] != "pending"):
+            raise ValueError("invalid MR observation state")
+        row = {"state": state}
+        if state in ("ready", "pending"):
+            row.update(_mr_statuses(attempt))
+            for key in _MR_TYPES:
+                if attempt.get(key) not in (*JSON_TYPES.values(), "missing"):
+                    raise ValueError("invalid MR observation type")
+                row[key] = attempt[key]
+            if state == "ready" and (not _settled(row) or not _MR_TYPES.items() <= row.items()):
+                raise ValueError("inconsistent MR observation")
+        result.append(row)
+    return result
+
+
 def _preparation(run):
     cases = run.get("cases", {})
     early = cases.get("mr.read", {}).get("body")
@@ -310,8 +372,7 @@ def _preparation(run):
     # a write in between, so a change in user-specific state is expected.
     if early.get("detailed_merge_status") != "preparing":
         return []
-    fields = ("changes_count", "prepared_at", "diff_refs", "merge_status", "detailed_merge_status")
-    return [k for k in fields if early.get(k) != late.get(k)]
+    return [k for k in (*_MR_TYPES, *_MR_STATUSES) if early.get(k) != late.get(k)]
 
 
 def active_record_confirmed(run):
@@ -544,9 +605,15 @@ def report(data, outdir):
     differences = []
     raw = data["runs"]
     runs = {label: _run(raw.get(label, {}), phase) for phase, labels in PAIRS.items() for label in labels}
+    for label in PAIRS["seed"]:
+        if "mr_followup" in raw.get(label, {}):
+            runs[label]["mr_followup"] = _mr_followup(raw[label]["mr_followup"])
     for label in PAIRS["replay"]:
         if runs[label]["startup"] == "started" and (reason := _replay_copy_error(label, raw)):
             runs[label]["errors"].append(reason)
+    # Only the raw observations still include the seed runtime.
+    if runs["B"]["startup"] != "blocked" and not _replay_copy_error("B", raw):
+        runs["B"]["copy_witness_valid"] = True
     if runs["C"]["startup"] == "started" and not active_record_confirmed(raw["C"]):
         runs["C"]["errors"].append("ActiveRecord read and write probes must both complete")
     pairs = {phase: _pair(phase, raw, data.get("expected", {}).get(phase, []), differences)
@@ -564,3 +631,202 @@ def report(data, outdir):
     (outdir / "diff.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (outdir / "compat_report.md").write_text("\n".join(_markdown(result)) + "\n", encoding="utf-8")
     return result
+
+
+LEGACY_PROJECT_ERROR = "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+PROJECT_STORAGE_ERROR = LEGACY_PROJECT_ERROR + " storage_id and a verified migration history"
+_CI_SIGNATURES = {
+    "B": (
+        ("errors", 'while executing migration 1: error returned from database: relation "projects" already exists',
+         "projects_already_exists"),
+        ("errors", LEGACY_PROJECT_ERROR, "projects_id_bigint"),
+        ("errors", PROJECT_STORAGE_ERROR, "project_storage_and_history_required"),
+    ),
+    "C": (
+        ("errors", "Rails unavailable, last HTTP status 502", "rails_502"),
+        ("errors", "ActiveRecord::StatementInvalid", "statement_invalid"),
+        ("errors", "PG::UndefinedTable", "undefined_table"),
+        *(("errors", f'relation "{table}" does not exist', f"missing_{table}") for table in (
+            "application_settings", "application_setting_terms", "appearances", "schema_migrations",
+            "ar_internal_metadata", "features", "feature_gates", "users", "user_preferences",
+            "organizations", "organization_settings", "organization_users", "organization_isolations",
+            "namespaces", "namespace_settings", "routes", "redirect_routes", "plans", "gitlab_subscriptions",
+        )),
+        ("read", "column projects.path does not exist", "missing_projects_path"),
+        ("write", "unknown attribute 'author_id' for SwapIssue", "unknown_issue_author"),
+    ),
+}
+_CI_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
+    "access_level", "visibility", "default_branch", "project_creation_level", "shared_runners_setting",
+    "author.bot", "changes_count", "merge_status", "detailed_merge_status", "prepared_at", "diff_refs",
+    "_links", "permissions", "jobs_enabled", "shared_runners_enabled", "repository_object_format",
+    "permissions.group_access.notification_level", "permissions.project_access.notification_level",
+)}
+_CI_GROUP_CASES = {"groups.create", "groups.read"}
+_CI_MR_CASES = {"mr.create", "mr.read", "mr.close", "mr.reopen", "mr.repeat"}
+_CI_DETAIL_CASES = _CI_GROUP_CASES | {"projects.create", "projects.read", "projects.allowed", "projects.repeat",
+                                      "groups.members"}
+_CI_SHARED_FIELDS = (
+    "description", "request_access_enabled", "auto_devops_enabled", "emails_disabled", "emails_enabled",
+    "show_diff_preview_in_email", "max_artifacts_size", "lfs_enabled", "archived", "shared_with_groups",
+    "runners_token",
+)
+_CI_GROUP_FIELDS = {"/body/" + name: name for name in (
+    *_CI_SHARED_FIELDS, "kind", "pending_deletion", "permanent_deletion_date", "subgroup_creation_level",
+    "share_with_group_lock", "mentions_disabled", "math_rendering_limits_enabled", "lock_math_rendering_limits_enabled",
+    "crm_enabled", "resource_access_token_notify_inherited", "lock_resource_access_token_notify_inherited",
+    "default_branch_protection", "default_branch_protection_defaults", "organization_id", "require_sha_for_merge",
+    "lock_require_sha_for_merge", "require_two_factor_authentication", "require_two_factor_authentication_from_ancestor",
+    "two_factor_grace_period", "prevent_sharing_groups_outside_hierarchy", "enabled_git_access_protocol",
+    "projects", "shared_projects", "avatar_url", "marked_for_deletion_on", "step_up_auth_required_oauth_provider",
+)}
+_CI_PROJECT_FIELDS = {"/body/" + name.replace(".", "/"): name for name in (
+    *_CI_SHARED_FIELDS, "auto_devops_deploy_strategy", "auto_cancel_pending_pipelines", "build_git_strategy",
+    "ci_default_git_depth", "group_runners_enabled", "container_registry_enabled", "packages_enabled",
+    "allow_merge_on_skipped_pipeline", "only_allow_merge_if_pipeline_succeeds", "remove_source_branch_after_merge",
+    "issues_enabled", "merge_method", "_links.cluster_agents", "resolve_outdated_diff_discussions",
+    "service_desk_enabled", "creator_id", "description_html", "printing_merge_request_link_enabled",
+    "automatic_rebase_enabled", "enforce_auth_checks_on_uploads", "suggestion_commit_message", "merge_commit_template",
+    "squash_commit_template", "issue_branch_template", "warn_about_potentially_unwanted_characters",
+    "autoclose_referenced_issues", "forking_access_level", "analytics_access_level", "container_registry_access_level",
+    "security_and_compliance_access_level", "environments_access_level", "feature_flags_access_level",
+    "infrastructure_access_level", "monitor_access_level", "model_experiments_access_level", "model_registry_access_level",
+    "package_registry_access_level", "ci_delete_pipelines_in_seconds", "resource_group_default_process_mode",
+    "protect_merge_request_pipelines", "ci_display_pipeline_variables", "ci_skip_branch_pipelines_for_mrs",
+    "can_create_merge_request_in", "mr_default_title_template", "container_expiration_policy", "import_status",
+    "ci_config_path", "ci_id_token_sub_claim_components", "ci_job_token_scope_enabled",
+    "ci_push_repository_for_job_token_allowed", "cicd_catalog_enabled", "import_error", "import_type", "import_url",
+    "readme_url", "restrict_user_defined_variables", "runner_token_expiration_interval",
+    "service_desk_address", "updated_at",
+)}
+_CI_CATEGORIES = {
+    "/body/_links": "links", "/body/permissions": "permissions", "/headers": "headers", "/status": "status",
+}
+
+
+def _ci_codes(label, run):
+    codes = []
+    for source, signature, code in _CI_SIGNATURES.get(label, ()):
+        messages = run["errors"] if source == "errors" else run["probes"].get(source)
+        if type(messages) is list and signature in messages:
+            codes.append(code)
+    return sorted(codes)
+
+
+def _ci_mr_field(name, node):
+    value = node.get("value", MISSING) if isinstance(node, dict) else MISSING
+    if (value is not MISSING and type(value) not in JSON_TYPES) or node != _typed(value):
+        raise ValueError("invalid MR difference type")
+    return node["type"] if name in _MR_TYPES else _mr_statuses({name: value})[name]
+
+
+def _ci_fields(differences, failed):
+    eligible = REST_CASES.intersection(failed)
+    fields = {}
+    mr_initial = {}
+    for delta in differences:
+        case, path, kind = delta["case"], delta["path"], delta["kind"]
+        if delta["phase"] != "seed" or case not in eligible or kind not in ("type", "value", "missing"):
+            continue
+        if case in ("groups.members", "projects.members"):
+            match = re.fullmatch(r"/body/[0-9]+/(access_level|avatar_url|created_at|locked|web_url)", path)
+            if not match and case == "groups.members":
+                match = re.fullmatch(r"/body/[0-9]+/(public_email|two_factor_enabled)", path)
+            name = match[1] if match else None
+        else:
+            name = _CI_FIELDS.get(path)
+            if not name and case in _CI_DETAIL_CASES:
+                name = (_CI_GROUP_FIELDS if case in _CI_GROUP_CASES else _CI_PROJECT_FIELDS).get(path)
+        if not name and case in _CI_DETAIL_CASES:
+            name = next((category for prefix, category in _CI_CATEGORIES.items()
+                         if path == prefix or path.startswith(prefix + "/")), "unknown")
+        if not name:
+            continue
+        if case in _CI_MR_CASES and (name in _MR_TYPES or name in _MR_STATUSES):
+            initial = mr_initial.setdefault(case, {})
+            if name in initial or delta.get("left") == delta.get("right"):
+                raise ValueError("ambiguous MR difference")
+            initial[name] = {"ce": _ci_mr_field(name, delta.get("left")),
+                             "rust": _ci_mr_field(name, delta.get("right"))}
+        if kind == "missing":
+            left = delta["left"]["type"] == "missing"
+            if left == (delta["right"]["type"] == "missing"):
+                raise ValueError("ambiguous missing field")
+            kind = "missing_ce" if left else "missing_rust"
+        fields.setdefault(case, {}).setdefault(kind, set()).add(name)
+    labels = {case: {kind: sorted(names) for kind, names in changes.items()} for case, changes in fields.items()}
+    return labels, mr_initial
+
+
+def ci_summary(report):
+    """Project the private comparison onto the fixed public CI fields."""
+    counts = ("passed", "failed", "skipped")
+    measures = ("rps", "p50_ms", "p95_ms", "p99_ms", "mean_mib", "peak_mib")
+
+    def field(row, key, kind=dict):
+        if type(row) is not dict or type(row.get(key)) is not kind:
+            raise ValueError("invalid comparison field")
+        return row[key]
+
+    def numbers(row, names):
+        result = {}
+        for key in names:
+            value = row.get(key)
+            allowed = (int, float) if key in measures else (int,)
+            if type(value) not in allowed or not 0 <= value < 2**63:
+                raise ValueError("invalid comparison number")
+            result[key] = value
+        return result
+
+    runs = {}
+    for label in TARGETS:
+        run = field(field(report, "runs"), label)
+        startup = field(run, "startup", str)
+        if startup not in ("started", "startup failed", "blocked"):
+            raise ValueError("invalid comparison startup")
+        metrics = field(run, "metrics")
+        keys = (key for key in ("samples", "failures", *measures) if key in metrics)
+        runs[label] = dict(startup=startup, counts=numbers(field(run, "counts"), counts),
+                           metrics=numbers(metrics, keys), errors=len(field(run, "errors", list)))
+        if (label == "B" and startup != "blocked" and run.get("copy_witness_valid") is True
+                and not _replay_copy_error(label, report["runs"])):
+            runs[label]["sqlx_table_after"] = field(run["witness"], "sqlx_table_after", bool)
+        if codes := _ci_codes(label, run):
+            runs[label]["codes"] = codes
+        if label in PAIRS["seed"] and "mr_followup" in run:
+            runs[label]["mr_followup"] = _mr_followup(run["mr_followup"])
+    plan = json.loads(Path(__file__).with_name("cases.json").read_text())
+    pairs = {}
+    for phase in PAIRS:
+        pair = field(field(report, "pairs"), phase)
+        pairs[phase] = dict(counts=numbers(field(pair, "counts"), (*counts, "missing", "blocked")))
+        if phase == "seed":
+            cases = field(pair, "cases")
+            pairs[phase]["failed_cases"] = [
+                name for name in plan[phase] if name in cases and field(cases[name], "result", str) == "failed"
+            ]
+            fields, mr_initial = _ci_fields(field(report, "differences", list), pairs[phase]["failed_cases"])
+            if fields:
+                pairs[phase]["fields"] = fields
+            if mr_initial:
+                if (pair.get("left"), pair.get("right")) != PAIRS["seed"]:
+                    raise ValueError("invalid MR comparison order")
+                pairs[phase]["mr_initial"] = mr_initial
+            no_deltas = [name for name in pairs[phase]["failed_cases"]
+                         if name in _CI_DETAIL_CASES and field(cases[name], "differences", int) == 0]
+            if no_deltas:
+                pairs[phase]["no_deltas"] = no_deltas
+        elif pair.get("ready") is False and pairs[phase]["counts"]["blocked"] and pair.get("cases"):
+            cases = field(pair, "cases")
+            for label in PAIRS[phase]:
+                if runs[label]["startup"] != "started" or _replay_copy_error(label, report["runs"]):
+                    continue
+                observed = {}
+                for name in plan[phase]:
+                    if name in cases and field(cases[name], "result", str) == "blocked":
+                        outcome = field(field(cases[name], label), "result", str)
+                        if outcome in counts:
+                            observed[name] = outcome
+                if observed:
+                    runs[label]["replay_cases"] = observed
+    return dict(passed=field(report, "passed", bool), runs=runs, pairs=pairs)

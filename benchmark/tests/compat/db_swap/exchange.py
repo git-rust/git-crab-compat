@@ -11,6 +11,8 @@ import runtime_probe
 from compare import (
     DETAILS_COUNTS,
     DETAILS_VERSIONS,
+    LEGACY_PROJECT_ERROR,
+    PROJECT_STORAGE_ERROR,
     SETTINGS_COUNTS,
     SETTINGS_VERSIONS,
     valid_details,
@@ -191,9 +193,11 @@ def signatures(log):
     """Emit exception classes, SQLSTATE and identifier-only diagnostics, never SQL or values."""
     patterns = [
         r'(?:ActiveRecord|PG|ActiveModel|ActiveSupport|ActionController|Rack|Redis)::[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*',
-        r'(?:while executing migration \d+: )?(?:error returned from database: )?(?:(?<!of )relation|column|type|schema|table|constraint|index) "[a-zA-Z0-9_.]+" (?:already exists|does not exist)',
+        (
+            r'\b(?:while executing migration \d+: )?(?:error returned from database: )?'
+            r'(?:(?<!of )relation|column|type|schema|table|constraint|index) "[a-zA-Z0-9_.]+" (?:already exists|does not exist)\b'
+        ),
         r'column [a-zA-Z0-9_.]+ does not exist',
-        r'incompatible schema: projects.id is bigint, GitCrab requires UUID',
         r"unknown attribute '[a-z_0-9]+' for SwapIssue",
         r'(?:SQLSTATE[ =:]*)[A-Z0-9]{5}\b',
         r'(?:serde_json|JSON::ParserError|SerializationFailure|SerializationError|DecodeError|ColumnDecode|deserialization error|error decoding column|invalid input syntax for type [a-z]+)',
@@ -201,6 +205,10 @@ def signatures(log):
     text = log.decode(errors="replace") if isinstance(log, bytes) else log
     text = text.replace('\\"', '"')
     hits = {hit for p in patterns for hit in re.findall(p, text)}
+    for line in text.splitlines():
+        error = line.strip().removeprefix("Error: ")
+        if error in (LEGACY_PROJECT_ERROR, PROJECT_STORAGE_ERROR):
+            hits.add(error)
     hits = {hit for hit in hits if not any(other != hit and other.endswith(hit) for other in hits)}
 
     # Add these after suffix deduplication so a separate missing-table error
