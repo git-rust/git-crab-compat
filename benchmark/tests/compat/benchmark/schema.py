@@ -21,6 +21,8 @@ STRUCTURE = "3d3c22e67ba3c734aa181f7de0c762aff8cae0ee8279f3fd268dcbd619ae0aa8"
 SETTINGS_COLUMNS = "593038073f837d66c4ed04874366e7e8537f8b924ff2ae7ad83b28beb85456c8"
 # CE 19.6.2 inventory of the table, six columns, owned sequence, primary key and both indexes.
 GATE_CATALOG = "76e15d7deffc2db3493f28b96c78a1d94506c7b06ea5f6c22bef251ad7feb8b2"
+NAMESPACE_CATALOG = "b30a68e5d469f5aa88dde49864e2d1c26d76ec35bd6519456abf14cf1d85527e"
+FRAMEWORK_CATALOG = "919adca097e4b45a0e10f1c0a8df4d86d21c748f4c5c6e51adb95b4587e9724c"
 BACKGROUND = {
     "batched_migration": ("ac3c8cb33f0b586e590470368cea4e40fdf04cc26c90063829de7fe594a01b45",
                           {0: "paused", 1: "active", 3: "finished", 4: "failed", 5: "finalizing", 6: "finalized"}),
@@ -60,9 +62,13 @@ GATE_SOURCES = ISSUE_SOURCES | {
     409: dict(source="migrations/0409_feature_gates.sql",
               sha384="84e5433b5fb76216bfe8459c9702e34942efcbca87c15b99369b4521ffc7aea1c632ca4c41b2c764b2bcee0910a49a18"),
 }
+NAMESPACE_SOURCES = GATE_SOURCES | {
+    410: dict(source="migrations/0410_namespace_settings.sql",
+              sha384="81cea0bc986c91c6c57fb70fc43e824e20550add020e42784312e61a64bd56eef258374a0bd276223dfaac935445f73a"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
                     (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES,
-                     INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES)}
+                     INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES, NAMESPACE_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -255,6 +261,17 @@ def check_project_fk(rows, table, name, child, parent):
             f"{table}.{child} foreign key mismatch")
 
 
+def check_relation(rows, name, fingerprint):
+    """Include all physical columns, keys, constraints, indexes and the owned sequence."""
+    entries = sorted((key, facts) for key, facts in rows.items()
+                     if key[1] == "public" and key[2] in (name, name + "_id_seq"))
+    if fingerprint is None:
+        require(not entries, f"unexpected {name}")
+    else:
+        require(digest(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()) == fingerprint,
+                f"{name} catalog mismatch")
+
+
 def check_catalog(expected, rows):
     if 401 in expected:
         for name in ("projects", "issues"):
@@ -282,13 +299,11 @@ def check_catalog(expected, rows):
                              "project_id, project_storage_id", "id, storage_id")
         else:
             require(key not in rows, "unexpected issues.project_storage_id")
-        gates = sorted((key, facts) for key, facts in rows.items()
-                       if key[1] == "public" and key[2] in ("feature_gates", "feature_gates_id_seq"))
-        if 409 in expected:
-            require(digest(json.dumps(gates, sort_keys=True, separators=(",", ":")).encode()) == GATE_CATALOG,
-                    "feature_gates catalog mismatch")
-        else:
-            require(not gates, "unexpected feature_gates")
+        check_relation(rows, "feature_gates", GATE_CATALOG if 409 in expected else None)
+        check_relation(rows, "namespace_settings", NAMESPACE_CATALOG if 410 in expected else None)
+        check_relation(rows, "compliance_management_frameworks", FRAMEWORK_CATALOG if 410 in expected else None)
+        if 410 in expected:
+            require(("extension", "public", "", "pg_trgm") in rows, "missing public.pg_trgm")
     check_settings(expected, rows)
 
 

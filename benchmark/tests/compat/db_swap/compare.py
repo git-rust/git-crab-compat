@@ -12,7 +12,8 @@ TARGETS = {
     "C": "CE on GitCrab data",
 }
 PAIRS = {"seed": ("ce", "rust"), "replay": ("B", "C")}
-MAX_NATIVE_VERSION = 409
+MAX_NATIVE_VERSION = 410
+SETTINGS_COUNTS = ("namespace_settings", "compliance_management_frameworks")
 REST_CASES = frozenset(json.loads(Path(__file__).with_name("rest-cases.json").read_text()))
 PRIVATE = re.compile(
     r"(^|_)(emails?|password|passwd|secret|tokens?|credentials?|cookie|authorization|"
@@ -159,6 +160,11 @@ def valid_project_identity(origin, project_id_type, storage_type, count, latest)
             and 403 <= 400 + count <= MAX_NATIVE_VERSION and latest == str(400 + count))
 
 
+def valid_settings(witness):
+    return (witness.get("pg_trgm") is True
+            and all(type(witness.get(key)) is int and witness[key] >= 0 for key in SETTINGS_COUNTS))
+
+
 def copy_error(label, witness):
     """Check the database origin and the cold Git copy before crediting replay."""
     if not isinstance(witness, dict) or not witness:
@@ -184,6 +190,9 @@ def copy_error(label, witness):
             return "Wrong or incomplete project_id_type or migration history for copy origin"
     elif witness.get("project_id_type") != ("bigint" if from_ce else "uuid"):
         return "Wrong project_id_type for legacy copy origin"
+    if witness.get("migration_latest") == "410" or any(k in witness for k in (*SETTINGS_COUNTS, "pg_trgm")):
+        if not valid_settings(witness):
+            return "Missing or invalid namespace settings counts or pg_trgm in copy witness"
     if witness.get("sqlx_table_before") is not (label == "C"):
         return "Wrong or missing sqlx_table_before for copy origin"
     foreign = "source_postgres" if from_ce else "sqlx_table_after"

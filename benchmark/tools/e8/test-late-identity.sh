@@ -305,7 +305,7 @@ elif [[ $legacy == false ]]; then
     expected_schema=403
     src -c 'UPDATE _sqlx_migrations SET version=403'
     bash "$driver" verify
-    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects 0409_feature_gates; do
+    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects 0409_feature_gates 0410_namespace_settings; do
         [[ -f migrations/$step.sql ]] || break
         expected_schema=${step:1:3}
         src -1 -f "migrations/$step.sql" -c "UPDATE _sqlx_migrations SET version=$expected_schema"
@@ -315,6 +315,46 @@ elif [[ $legacy == false ]]; then
             reject verify 'populated CE feature gates'
             grep -Fq 'Cannot replay SQLx 409 populated CE feature_gates' "$root/error"
             ce -c 'DELETE FROM feature_gates'
+        fi
+        if [[ $expected_schema == 410 ]]; then
+            cp tools/e8/namespace-settings.sql "$root/"
+            # The fixture schema uses mutable IDs. Exercise the real 410 trigger on public rows.
+            src <<'SQL'
+SET search_path=public;
+ALTER SEQUENCE namespaces_id_seq RESTART WITH 11;
+INSERT INTO accounts(username,token_digest) SELECT username,sha256(username::bytea)
+    FROM fixture.accounts ORDER BY api_id;
+INSERT INTO namespaces(kind,path,name) VALUES('group','team','Team');
+SQL
+            pg_dump --section=pre-data --schema-only --no-owner --no-acl -t public.namespace_settings | ce
+            ce <<'SQL'
+CREATE TABLE compliance_management_frameworks(namespace_id bigint);
+INSERT INTO namespace_settings(namespace_id,created_at,updated_at)
+SELECT id,now(),now() FROM namespaces WHERE type IN ('User','Group');
+SQL
+            ce -c 'DELETE FROM namespace_settings WHERE namespace_id=51'
+            reject verify 'missing CE personal namespace settings'
+            grep -Fq 'Unsupported SQLx 410 namespace settings' "$root/error"
+            ce -c 'INSERT INTO namespace_settings(namespace_id,created_at,updated_at) VALUES(51,now(),now())'
+            ce -c 'UPDATE namespace_settings SET emails_enabled=false WHERE namespace_id=55'
+            reject verify 'unmapped CE settings'
+            ce -c 'UPDATE namespace_settings SET emails_enabled=true WHERE namespace_id=55'
+            ce -c 'INSERT INTO namespace_settings(namespace_id,created_at,updated_at,repository_read_only)
+                   VALUES(301,now(),now(),true)'
+            reject verify 'unmapped CE project settings'
+            ce -c 'UPDATE namespace_settings SET repository_read_only=false WHERE namespace_id=301'
+            reject verify 'CE project row with SQL defaults'
+            grep -Fq 'Unsupported SQLx 410 namespace settings' "$root/error"
+            ce -c 'DELETE FROM namespace_settings WHERE namespace_id=301'
+            for change in jwt_ci_cd_job_token_enabled=true require_sha_for_merge=false; do
+                ce -c "UPDATE namespace_settings SET $change WHERE namespace_id=55"
+                reject verify "unsupported CE root group default $change"
+                grep -Fq 'Unsupported SQLx 410 namespace settings' "$root/error"
+                ce -c 'UPDATE namespace_settings SET jwt_ci_cd_job_token_enabled=DEFAULT,require_sha_for_merge=DEFAULT WHERE namespace_id=55'
+            done
+            src -c 'UPDATE public.namespace_settings SET archived=true WHERE namespace_id=15'
+            reject verify 'divergent native settings'
+            src -c 'UPDATE public.namespace_settings SET archived=false WHERE namespace_id=15'
         fi
         bash "$driver" verify
     done
@@ -337,8 +377,10 @@ ce <<'SQL'
 ALTER TABLE projects ADD COLUMN creator_id bigint DEFAULT 41;
 ALTER TABLE users ADD COLUMN external boolean DEFAULT false, ADD COLUMN user_type int DEFAULT 0;
 ALTER TABLE members ADD COLUMN type text DEFAULT 'ProjectMember';
-CREATE TABLE namespace_settings(namespace_id bigint PRIMARY KEY, default_branch_name text);
 SQL
+if [[ $expected_schema != 410 ]]; then
+    ce -c 'CREATE TABLE namespace_settings(namespace_id bigint PRIMARY KEY, default_branch_name text)'
+fi
 if [[ -n ${FORGE_BIN:-} ]]; then
     src -c 'CREATE DATABASE roundtrip'
     export PGDATABASE=roundtrip
@@ -420,7 +462,7 @@ refuse_forward() {
     [[ $(forge_digest) == "$before" ]]
 }
 refuse_forward verify 'no input'
-if [[ $expected_schema == 409 ]]; then
+if [[ $expected_schema == 409 || $expected_schema == 410 ]]; then
     ce -c "INSERT INTO feature_gates VALUES(9,'example','boolean','true',now(),now())"
     refuse_forward import 'populated CE feature gates'
     grep -Fq 'Missing proof of empty CE feature_gates' "$root/error"
@@ -428,9 +470,26 @@ if [[ $expected_schema == 409 ]]; then
     ce -c 'DELETE FROM feature_gates'
 fi
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
-if [[ $expected_schema == 400 || $expected_schema == 40[3-9] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 410 ]]; then
     capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
-    ce -c "INSERT INTO namespace_settings VALUES(55,'release')"
+    if [[ $expected_schema == 410 ]]; then
+        ce -c 'INSERT INTO compliance_management_frameworks VALUES(55)'
+        refuse_forward import 'unsupported CE compliance framework'
+        ce -c 'DELETE FROM compliance_management_frameworks'
+        ce -c 'INSERT INTO namespace_settings(namespace_id,created_at,updated_at) VALUES(301,now(),now())'
+        refuse_forward import 'CE project row with SQL defaults'
+        grep -Fq 'Unsupported SQLx 410 namespace settings' "$root/error"
+        [[ ! -e $work/identity.json ]]
+        ce -c 'DELETE FROM namespace_settings WHERE namespace_id=301'
+        ce -c 'UPDATE namespace_settings SET jwt_ci_cd_job_token_enabled=true,require_sha_for_merge=false WHERE namespace_id=55'
+        refuse_forward import 'CE root group service defaults'
+        grep -Fq 'Unsupported SQLx 410 namespace settings' "$root/error"
+        [[ ! -e $work/identity.json ]]
+        ce -c 'UPDATE namespace_settings SET jwt_ci_cd_job_token_enabled=DEFAULT,require_sha_for_merge=DEFAULT WHERE namespace_id=55'
+        ce -c "UPDATE namespace_settings SET default_branch_name='release' WHERE namespace_id=55"
+    else
+        ce -c "INSERT INTO namespace_settings VALUES(55,'release')"
+    fi
     refuse_forward import 'unsupported CE group default branch'
     [[ ! -e $work/identity.json ]]
     ce -c 'UPDATE namespace_settings SET default_branch_name=NULL WHERE namespace_id=55'
@@ -483,13 +542,13 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
-if [[ $expected_schema == 40[4-9] ]]; then
+if [[ $expected_schema == 40[4-9] || $expected_schema == 410 ]]; then
     src -c 'INSERT INTO public.application_settings(id, signup_enabled) VALUES (9,false)'
     refuse_forward verify 'populated target application settings'
     refuse_forward import 'populated target application settings on retry'
     src -c 'DELETE FROM public.application_settings'
 fi
-if [[ $expected_schema == 409 ]]; then
+if [[ $expected_schema == 409 || $expected_schema == 410 ]]; then
     src -c "INSERT INTO public.feature_gates VALUES(9,'example','boolean','true',now(),now())"
     refuse_forward verify 'populated target feature gates'
     refuse_forward import 'populated target feature gates on retry'
@@ -500,18 +559,35 @@ if [[ $expected_schema == 409 ]]; then
         work=$root/no-gates-proof refuse_forward verify 'snapshot without confirmed empty CE feature gates'
     done
 fi
-if [[ $expected_schema == 40[5-9] ]]; then
+if [[ $expected_schema == 410 ]]; then
+    src -c "DELETE FROM public.namespace_settings WHERE namespace_id IN (SELECT id FROM public.namespaces WHERE kind='group')"
+    refuse_forward verify 'missing target group settings'
+    src -c "INSERT INTO public.namespace_settings(namespace_id,created_at,updated_at)
+            SELECT id,created_at,updated_at FROM public.namespaces WHERE kind='group'"
+    src -c 'UPDATE public.namespace_settings SET setup_for_company=false'
+    refuse_forward import 'changed namespace settings after restart'
+    refuse_forward verify 'changed namespace settings after restart'
+    src -c 'UPDATE public.namespace_settings SET setup_for_company=NULL'
+    mkdir "$root/no-settings-proof"
+    for edit in 'del(.namespace_settings_default)' '.namespace_settings_default=false' \
+        'del(.project_settings_absent)' '.project_settings_absent=false'; do
+        jq "$edit" "$work/identity.json" > "$root/no-settings-proof/identity.json"
+        work=$root/no-settings-proof refuse_forward verify 'snapshot missing namespace settings proof'
+        work=$root/no-settings-proof refuse_forward import 'retry missing namespace settings proof'
+    done
+fi
+if [[ $expected_schema == 40[5-9] || $expected_schema == 410 ]]; then
     references=(snippets)
-    if [[ $expected_schema == 40[6-9] ]]; then references+=(project_group_links); fi
-    if [[ $expected_schema == 40[7-9] ]]; then references+=(integrations); fi
-    if [[ $expected_schema == 40[89] ]]; then references+=(issues); fi
+    if [[ $expected_schema == 40[6-9] || $expected_schema == 410 ]]; then references+=(project_group_links); fi
+    if [[ $expected_schema == 40[7-9] || $expected_schema == 410 ]]; then references+=(integrations); fi
+    if [[ $expected_schema == 40[89] || $expected_schema == 410 ]]; then references+=(issues); fi
     for table in "${references[@]}"; do
         src -c "ALTER TABLE public.$table DROP CONSTRAINT ${table}_project_id_fkey"
         refuse_forward verify "missing numeric $table project reference"
         src -c "ALTER TABLE public.$table ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE"
     done
 fi
-if [[ $expected_schema == 400 || $expected_schema == 40[3-9] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 410 ]]; then
     mkdir "$root/legacy"
     for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
         jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"

@@ -18,13 +18,14 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "466aa72c135393d252dda5ee4434308c9be3d7cd57157b0420f915d80fb1186a",
+    "reverse/schema.sh": "bc25dba1930c9d425add05fda291c98fba787f47c2d8ed5c8fc03e339c85579a",
+    "namespace-settings.sql": "6f2ea1b88294d564d126364fc5529020cd15d94e076b541103e0f54bd201cb96",
     "forward.sh": "9b33d7c50f1a503088f152d30a23445ec8deff31855ffdcd63bc34ab393e571a",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES
@@ -55,7 +56,21 @@ EMPTY = [
     (400, "namespaces", "*", "default_branch_name"),
     (404, "application_settings", "*", ""),
     (409, "feature_gates", "*", ""),
+    (410, "compliance_management_frameworks", "*", ""),
 ]
+# Match E8 namespace-settings.sql without requiring a fresh database to contain the five round-A namespaces.
+UNSUPPORTED_SETTINGS = """
+SELECT EXISTS (
+    SELECT FROM public.namespaces n FULL JOIN public.namespace_settings s ON s.namespace_id=n.id
+    WHERE n.id IS NULL OR s.namespace_id IS NULL
+       OR (n.kind IN ('user','group') AND NOT n.archived AND n.allow_mfa_for_subgroups) IS NOT TRUE
+       OR n.setup_for_company IS NOT NULL OR n.jobs_to_be_done IS NOT NULL
+       OR isfinite(s.created_at) IS NOT TRUE OR isfinite(s.updated_at) IS NOT TRUE
+       OR encode(sha256(convert_to((to_jsonb(s) - ARRAY['namespace_id','created_at','updated_at'])::text,
+                                   'UTF8')), 'hex') IS DISTINCT FROM
+          'a7ac93212d26e84044c6dd2ed6d5cc06005cf22158af88c17f2c3db264d8330f'
+) OR (SELECT count(*) FROM public.namespaces) <> (SELECT count(*) FROM public.namespace_settings)
+"""
 # Necessary but insufficient for reverse/shape.v1 and check_schema's wiki check.
 COUNTS = {"accounts": 4, "projects": 4, "wiki_commits": 1, "wiki_edits": 1}
 PHASES = ("direct_b", "direct_c", "migration_only", "converted_forward",
@@ -161,14 +176,20 @@ def d02_input(directory, metadata, rails, expected):
 
 def contents(query, end):
     populated = []
+
+    def check(version, table, key, sql):
+        value = query(sql).strip()
+        snapshot.require(value in (b"t", b"f"), "invalid content result")
+        if value == b"t":
+            populated.append(dict(version=version, table=table, column=key or None))
+
     for version, table, columns, key in EMPTY:
         if version > end:
             continue
         condition = " WHERE "+key+" IS NOT NULL" if key else ""
-        value = query(f"SELECT EXISTS (SELECT {columns} FROM public.{table}{condition})").strip()
-        snapshot.require(value in (b"t", b"f"), "invalid content result")
-        if value == b"t":
-            populated.append(dict(version=version, table=table, column=key or None))
+        check(version, table, key, f"SELECT EXISTS (SELECT {columns} FROM public.{table}{condition})")
+    if end >= 410:
+        check(410, "namespace_settings", None, UNSUPPORTED_SETTINGS)
     counts = {name: int(query(f"SELECT count(*) FROM public.{name}")) for name in COUNTS
               if end >= 319 or not name.startswith("wiki_")}
     extra = {}

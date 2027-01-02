@@ -5,9 +5,11 @@ DO $$
 DECLARE
     settings regclass := to_regclass('public.application_settings');
     gates regclass := to_regclass('public.feature_gates');
+    ns regclass := to_regclass('public.namespace_settings');
+    frameworks regclass := to_regclass('public.compliance_management_frameworks');
     columns_sha256 text;
 BEGIN
-    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 409) THEN
+    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 410) THEN
         IF settings IS NOT NULL THEN
             RAISE EXCEPTION 'Unexpected application_settings before SQLx 404';
         END IF;
@@ -38,7 +40,7 @@ BEGIN
                    AND c.confrelid='public.oauth_applications'::regclass)))<>4 THEN
         RAISE EXCEPTION 'Invalid SQLx 404 application_settings shape';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version)=409) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 410) THEN
         IF NOT EXISTS (SELECT FROM pg_class WHERE oid=gates AND relkind='r' AND NOT relrowsecurity)
            OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
                                ORDER BY attnum)
@@ -57,6 +59,39 @@ BEGIN
         END IF;
         IF EXISTS (SELECT FROM public.feature_gates) THEN
             RAISE EXCEPTION 'Cannot replay SQLx 409 populated feature_gates';
+        END IF;
+    END IF;
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version)=410) THEN
+        IF (SELECT count(*) FROM pg_class WHERE oid IN (ns,frameworks) AND relkind='r' AND NOT relrowsecurity)<>2
+           OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.namespaces'::regclass
+                          AND tgname='sync_namespace_settings' AND tgenabled IN ('O','A')
+                          AND tgfoid=to_regprocedure('public.forge_sync_namespace_settings()'))
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=ns AND contype='p' AND conkey=ARRAY[3]::smallint[])
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=ns AND contype='f' AND convalidated
+                          AND confrelid='public.namespaces'::regclass AND confdeltype='c'
+                          AND conkey=ARRAY[3]::smallint[] AND confkey=ARRAY[1]::smallint[])
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=ns AND contype='f' AND convalidated
+                          AND confrelid=frameworks AND confdeltype='n'
+                          AND conkey=ARRAY[25]::smallint[] AND confkey=ARRAY[1]::smallint[])
+           OR (SELECT count(*) FROM pg_index WHERE indrelid=ns AND indisvalid)<>7 THEN
+            RAISE EXCEPTION 'Invalid SQLx 410 namespace settings';
+        END IF;
+        IF EXISTS (
+            SELECT FROM pg_attribute WHERE attrelid IN (ns,frameworks) AND attnum>0 AND NOT attisdropped
+            GROUP BY attrelid
+            HAVING encode(sha256(convert_to(string_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),
+                   attnotnull,atthasdef),',' ORDER BY attnum),'UTF8')),'hex') IS DISTINCT FROM
+                   CASE attrelid WHEN ns THEN 'b570d2dc678a9aa14cc13444a8f0a80230c297af6d89a6385682b2eec4cfb070'
+                   ELSE '75b36b46e6cf913eb6399d2e56a48b5f691357a924a8bfd08165afb909af9d25' END
+        ) THEN
+            RAISE EXCEPTION 'Invalid SQLx 410 namespace settings';
+        END IF;
+        IF EXISTS (SELECT FROM public.namespaces n LEFT JOIN public.namespace_settings s ON s.namespace_id=n.id
+                   WHERE s.namespace_id IS NULL) THEN
+            RAISE EXCEPTION 'Missing SQLx 410 namespace settings';
+        END IF;
+        IF EXISTS (SELECT FROM public.compliance_management_frameworks) THEN
+            RAISE EXCEPTION 'Cannot replay SQLx 410 compliance frameworks';
         END IF;
     END IF;
 END $$;

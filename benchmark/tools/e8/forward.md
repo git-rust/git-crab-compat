@@ -2,24 +2,32 @@
 
 [Exchange](exchange.md) records two separate experiments. The [direct probe](direct.sh)
 expects GitCrab to reject the unconverted CE database before applying
-migrations. SQLx 403–409 use numeric `projects.id` values and a separate UUID
+migrations. SQLx 403–410 use numeric `projects.id` values and a separate UUID
 in `projects.storage_id`. The original CE table lacks that storage key.
 
-On SQLx 404–409 the converter requires an empty GitCrab `application_settings`
+On SQLx 404–410 the converter requires an empty GitCrab `application_settings`
 table. The CE source still uses its own settings for the supported lab
 profile. The converter does not transfer instance settings from CE.
 The [project reference check](project-references.sql) verifies four numeric
 project foreign keys on 405. SQLx 406 adds `project_group_links.project_id`
 and 407 adds the nullable `integrations.project_id` to that set. SQLx 408
 links `issues.project_id` and `issues.project_storage_id` to the same project.
-The converter joins UUID receipts through `forge_issues` on 408 and 409.
+The converter joins UUID receipts through `forge_issues` on 408–410.
 It restores the project's external wiki through the API. Project shares remain
 outside the fixture.
 
-On SQLx 409 the source and target `feature_gates` tables must be empty.
+On SQLx 409 and 410 the source and target `feature_gates` tables must be empty.
 The frozen CE snapshot records `feature_gates_empty: true` in `identity.json`.
 Retries and offline verification require this evidence and check the GitCrab
 table again. The converter does not transfer feature gate rows.
+
+On SQLx 410 the converter checks the [namespace settings](namespace-settings.sql)
+of the selected CE namespaces and the GitCrab target. The snapshot records
+`namespace_settings_default: true` and `project_settings_absent: true`
+only after both checks pass. Offline verification and retries require
+both proofs and recheck the target. The [fixture restrictions](exchange.md)
+exclude any project settings row, application-level group defaults that
+differ from SQL defaults, and compliance frameworks.
 
 Version 1 of [the offline converter](forward.sh) reads a disposable copy of the CE 19.6.2 checkpoint and creates a fresh Forge database. It covers the four benchmark users and their four private personal projects. The original instance had 758 other projects outside this scope. Do not use this script on a production backup or an untrusted archive.
 
