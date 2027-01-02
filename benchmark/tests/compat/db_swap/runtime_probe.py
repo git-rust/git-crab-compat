@@ -10,13 +10,27 @@ import subprocess
 import time
 
 import lab
+from compare import valid_project_identity
 
 SERVICES = {"gitaly", "gitlab-workhorse", "nginx", "postgresql", "puma", "redis", "sidekiq"}
 DATABASES = {"ce": lab.DB, "rust": "postgres"}
 # GitLab FOSS 19.6.2 doc/install/requirements.md (Main) and GitCrab's
 # PL/pgSQL migrations. pg_stat_statements is recommended, not required.
 EXTENSIONS = {"ce": {"amcheck", "btree_gist", "pg_trgm", "plpgsql"}, "rust": {"plpgsql"}}
-PROJECT_IDS = {"ce": "bigint", "rust": "uuid"}
+PROJECT = """
+    SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) AS id_type,
+           CASE WHEN s.attnotnull THEN pg_catalog.format_type(s.atttypid, s.atttypmod)
+                WHEN s.attnum IS NOT NULL THEN 'nullable' END AS storage_type
+    FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_attribute AS a ON a.attrelid=c.oid
+    LEFT JOIN pg_catalog.pg_attribute AS s ON s.attrelid=c.oid
+        AND s.attname='storage_id' AND s.attnum>0 AND NOT s.attisdropped
+    WHERE c.oid=to_regclass('public.projects') AND c.relkind IN ('r','p') AND c.relpersistence='p'
+      AND a.attname='id' AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
+"""
+CE_SUCCESS = "to_regclass('public._sqlx_migrations') IS NULL"
+NATIVE_SUCCESS = """to_regclass('public.schema_migrations') IS NULL
+    AND bool_and(success IS TRUE AND checksum IS NOT NULL AND octet_length(checksum)=48)
+    AND (max(version)<=400 OR array_agg(version ORDER BY version)=ARRAY[401,402,403]::bigint[])"""
 CLUSTER = """(SELECT encode(sha256(convert_to(system_identifier::text, 'UTF8')), 'hex')
               FROM pg_catalog.pg_control_system())"""
 QUERY = f"""
@@ -27,24 +41,20 @@ SELECT json_build_object(
     'encoding', current_setting('server_encoding'),
     'collate', datcollate, 'ctype', datctype, 'timezone', current_setting('TimeZone'),
     'projects', project.id_type IS NOT NULL, 'project_id_type', project.id_type,
+    'project_storage_id_type', project.storage_type,
     'extensions', (SELECT coalesce(json_object_agg(extname, extversion ORDER BY extname), '{{}}'::json)
                    FROM pg_catalog.pg_extension),
     'migrations', history.entries, 'latest', history.latest, 'successful', history.successful%s)
 FROM pg_catalog.pg_database CROSS JOIN (
     SELECT count(*) AS entries, max(version)::text AS latest, %s AS successful%s FROM public.%s
-) AS history LEFT JOIN (
-    SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) AS id_type
-    FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_attribute AS a ON a.attrelid=c.oid
-    WHERE c.oid=to_regclass('public.projects') AND c.relkind IN ('r','p') AND c.relpersistence='p'
-      AND a.attname='id' AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
-) AS project ON true WHERE datname=current_database()
+) AS history LEFT JOIN ({PROJECT}) AS project ON true WHERE datname=current_database()
 """
-CE_QUERY = QUERY % ("", "true", "", "schema_migrations")
+CE_QUERY = QUERY % ("", CE_SUCCESS, "", "schema_migrations")
 # One snapshot for history, status and fingerprint. Keep the same ordering and
 # delimiters as lab_driver.sqlx_digest. A gap in SQLx numbers can be intentional.
 NATIVE_QUERY = QUERY % (
     ", 'sqlx_sha256', history.sqlx_sha256",
-    "bool_and(success IS TRUE AND checksum IS NOT NULL AND octet_length(checksum)=48)",
+    NATIVE_SUCCESS,
     """, encode(sha256(convert_to(string_agg(version::text || ':' || encode(checksum,'hex'),
                                 chr(10) ORDER BY version), 'UTF8')), 'hex') AS sqlx_sha256""",
     "_sqlx_migrations",
@@ -65,7 +75,8 @@ def verify_catalog(pg, origin):
         raise ValueError("missing or invalid PostgreSQL extensions")
     if pg["encoding"] != "UTF8" or (origin == "rust" and (pg["collate"], pg["ctype"]) != ("C", "C")):
         raise ValueError("unexpected PostgreSQL encoding or locale")
-    if pg["projects"] is not True or pg.get("project_id_type") != PROJECT_IDS[origin]:
+    if pg["projects"] is not True or not valid_project_identity(
+            origin, pg.get("project_id_type"), pg.get("project_storage_id_type"), pg.get("migrations"), pg.get("latest")):
         raise ValueError("unexpected projects relation")
 
 

@@ -67,7 +67,7 @@ SELECT json_agg(json_build_object(
                 FROM ci_job_artifacts a WHERE a.job_id=j.id)
 ) ORDER BY r.source_id)
 FROM gitlab_ci_pipeline_imports r JOIN ci_pipelines p ON p.id=r.pipeline_id
-JOIN projects x ON x.id=p.project_id AND x.api_id=r.source_project AND x.ready
+JOIN {projects} x ON x.id=p.project_id AND x.api_id=r.source_project AND x.ready
 JOIN gitlab_account_imports u ON u.source_instance=r.source_instance AND u.username=p.actor AND NOT u.restricted
 JOIN ci_jobs j ON j.pipeline_id=p.id
 """
@@ -179,7 +179,8 @@ def read(env, rows=None, fault=None):
     counts = ledger.decode(lab.local.pg(env, COUNTS))
     exact(counts, objects+[ids, ids]+[0]*8+[False]*3, "unexpected CI or delivery side effect")
     if rows:
-        observed = ledger.decode(lab.local.pg(env, HISTORY))
+        projects = git.PROJECTS[git.project_profile(env)]
+        observed = ledger.decode(lab.local.pg(env, HISTORY.format(projects=projects)))
         for i, (actual, source) in enumerate(zip(observed, rows, strict=True), 1):
             verify_row(actual, source, i, fault)
 
@@ -243,8 +244,9 @@ def dispositions(rows, observed):
     return records
 
 
-def setup(home, env, binary):
+def setup(home, env, binary, profile):
     admin = lab.operator(env, binary)
+    exact(git.project_profile(env), profile, "project schema does not match candidate")
     tokens = {name: lab.local.create(env, binary, name) for name in ("owner", "reporter", "outsider")}
     tokens["operator"] = admin
     users, accounts, members = home/"users.tsv", home/"accounts", home/"members"
@@ -263,7 +265,7 @@ def setup(home, env, binary):
     migration.rows(members, [dict(id=200, source_id=42, user_id=22, source_type="Project",
                                   access_level=20, created_at=START)])
     migration.cli(env, binary, "import-project-members", *COMMON, "--users", users, "--source", members)
-    tips, = git.histories(home, env, [42]).values()
+    tips, = git.histories(home, env, [42], profile).values()
     return tokens, tips
 
 
@@ -412,7 +414,7 @@ def run(binary, digest, candidate, fault=None):
     profile, sources = candidate_sources(candidate)
     with lab.cluster() as (home, env):
         database = lab.local.verify_database(home, env)
-        tokens, tips = setup(home, env, binary)
+        tokens, tips = setup(home, env, binary, profile)
         rows, files = fixture(tips)
         args, inputs = import_history(home, env, binary, rows, files)
         totals = Counter()
@@ -431,7 +433,7 @@ def run(binary, digest, candidate, fault=None):
             records = observe(home, env, binary, tokens, rows, phase, totals)
             changes = [r["kind"] for r in records if r["disposition"] != "restored"]
             exact(changes, [phase]*2 if phase else [], "wrong observed change set")
-            current, = git.histories(home, env, [42]).values()
+            current, = git.histories(home, env, [42], profile).values()
             exact(current, tips, "repository changed")
             snapshot.require(all(path.read_bytes() == data for path, data in inputs.items()), "changed staging files")
         exact(totals, dict(api_starts=2, matched_retries=2, execution_denials=16, downloads=16, download_denials=32),

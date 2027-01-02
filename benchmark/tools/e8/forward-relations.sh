@@ -37,10 +37,10 @@ ce -c "SELECT json_build_object(
 jq -e --slurpfile m "$manifest" '.board.name=="Delivery" and .environment.name=="staging"
     and .subscription.subscribed==false and .last_iid==$m[0].marker.deleted' "$source/relations" >/dev/null
 
-target_db -v git="$git_id" -v ui="$ui_id" -v relations="$(<"$source/relations")" -v event="$(<"$source/event")" <<'SQL'
+target_db -v native_projects="$(native_project_relation target_db)" -v git="$git_id" -v ui="$ui_id" -v relations="$(<"$source/relations")" -v event="$(<"$source/event")" <<'SQL'
 BEGIN;
 CREATE TEMP TABLE transfer ON COMMIT DROP AS
-SELECT (SELECT id FROM projects WHERE api_id=:'git') AS git,(SELECT id FROM projects WHERE api_id=:'ui') AS ui,
+SELECT (SELECT id FROM :"native_projects" WHERE api_id=:'git') AS git,(SELECT id FROM :"native_projects" WHERE api_id=:'ui') AS ui,
     :'relations'::jsonb AS data, :'event'::jsonb AS event;
 INSERT INTO project_boards (id,project_id,name) OVERRIDING SYSTEM VALUE
 SELECT (data#>>'{board,id}')::bigint,ui,data#>>'{board,name}' FROM transfer;

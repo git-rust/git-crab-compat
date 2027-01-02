@@ -2,6 +2,7 @@
 \set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
+SELECT CASE WHEN max(version)=403 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 DO $$
 DECLARE
     schema_version bigint := (SELECT max(version) FROM public._sqlx_migrations WHERE success);
@@ -50,7 +51,7 @@ SELECT json_build_object(
     ) ORDER BY p.id)
 )
 FROM ci_pipelines p
-JOIN projects r ON r.id = p.project_id
+JOIN :"native_projects" r ON r.id = p.project_id
 CROSS JOIN LATERAL (
     SELECT json_agg(json_build_object(
         'id', j.id, 'name', j.name, 'stage', j.stage, 'index', j.stage_index,

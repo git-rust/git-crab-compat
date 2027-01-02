@@ -18,21 +18,14 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "c3e1a601bda431c8db535b4b586e1b572494114623b132406c6860e2884c33d9",
+    "reverse/schema.sh": "0c5416432403d545eb99c6a481cfdbf24220d0ab335dcd023a30cda13fa26c13",
     "forward.sh": "32977e414fc2cf482d4cf85523a4faf8e51ac5f157bdcaa782d18f28610ae4b9",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
 PINNED = (387, 395, 399, 400, 403)
-BASELINE_SOURCES = {
-    401: dict(source="migrations/0401_schema.sql",
-              sha384="acaf196cfe409a3327b29df8f16b34e253ce0f4c5a734d0b3226ab12c54e94046f6afe27fe085d0fb79407cc016b3f44"),
-    402: dict(source="migrations/0402_integrity.sql",
-              sha384="bf44b8c375662379159f293ac9d30d87128979f453e0f64768573f5912d1b256c8d82145f3aff31e1da2b24b066c6237"),
-    403: dict(source="migrations/0403_defaults.sql",
-              sha384="7401453f64fb1aeb28ccd0eafb10398e441e0e821b69132f92fdfcaeb9f407755e2bf6def03a3169f3c0b3c15f796cd4"),
-}
+BASELINE_SOURCES = schema.BASELINE_SOURCES
 # Only constant predicates. Select the same columns as check_schema so an
 # absent column also blocks the probe on an otherwise empty relation.
 EMPTY = [

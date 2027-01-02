@@ -25,6 +25,8 @@ INSERT INTO ce.snippets(project_id) VALUES(12);
 INSERT INTO forge.snippets(project_id) VALUES(17);
 SELECT setval('ce.snippets_id_seq',4);
 CREATE TABLE ce.projects (id bigserial primary key);
+CREATE TABLE forge._sqlx_migrations(version bigint, success boolean);
+INSERT INTO forge._sqlx_migrations VALUES(400,true);
 CREATE TABLE forge.projects (api_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
 SELECT setval('ce.projects_id_seq',5);
 ALTER SEQUENCE forge.projects_api_id_seq RESTART WITH 5;
@@ -40,7 +42,10 @@ for origin in ce forge; do
         dest=forge high=4 seq=projects_api_id_seq
     else
         dest=ce high=7 seq=projects_id_seq
-        sql -c "SELECT setval('forge.snippets_id_seq',7);SELECT setval('forge.projects_api_id_seq',8)"
+        sql -c 'UPDATE forge._sqlx_migrations SET version=403;
+                ALTER TABLE forge.projects RENAME COLUMN api_id TO id;
+                ALTER SEQUENCE forge.projects_api_id_seq RENAME TO projects_id_seq'
+        sql -c "SELECT setval('forge.snippets_id_seq',7);SELECT setval('forge.projects_id_seq',8)"
     fi
     for _ in 1 2; do
         restore_snippet_sequence snapshot_sql writer_sql "$dir/snippet"
@@ -66,3 +71,6 @@ done
 # Never wind back a destination already ahead of the source.
 restore_project_sequence snapshot_sql "$origin" writer_sql "$dest" "$dir/project"
 [[ $(<"$dir/project") == 9 ]]
+origin=ce dest=forge
+restore_project_sequence snapshot_sql "$origin" writer_sql "$dest" "$dir/project"
+[[ $(writer_sql -c "SELECT nextval('projects_id_seq')") == 10 ]]

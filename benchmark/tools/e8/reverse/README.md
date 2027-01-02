@@ -12,6 +12,10 @@ contain exactly `0401_schema.sql`, `0402_integrity.sql` and
 converter compares each applied SHA-384 checksum with its source file and
 checks the pinned digest of the ordered version and checksum pairs.
 An old history, a partial baseline or a mixture of the two blocks replay.
+For 403, the converter reads repository UUIDs and paths through
+`forge_projects`. It checks them against `projects.storage_id` and
+`projects.path` and verifies the numeric project and issue author IDs.
+The high-water mark comes from `projects_id_seq`.
 
 For historical candidates, the converter accepts complete SQLx histories
 ending at 284–311 or 315–320. It also checks the exact migration trees

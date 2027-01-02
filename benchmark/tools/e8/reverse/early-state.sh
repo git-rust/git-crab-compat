@@ -3,6 +3,8 @@
 check_early_state() {
     local version=$1 i rejected query='SELECT NULL::integer WHERE false'
     (( version >= 321 )) || return 0
+    local native_projects=projects
+    if [[ $version == 403 ]]; then native_projects=forge_projects; fi
     local -a unsupported=(
         # CE stores integer counts. Keep the comparison in bigint until insertion.
         [321]="SELECT 1 WHERE pg_typeof((SELECT fetches FROM public.project_daily_fetches LIMIT 0))<>'bigint'::regtype
@@ -11,7 +13,7 @@ check_early_state() {
                WHERE f.fetches IS NULL OR f.fetches NOT BETWEEN 1 AND 2147483647
                   OR f.day IS NULL OR NOT isfinite(f.day)
                   OR f.day > (now() AT TIME ZONE 'UTC')::date
-                  OR NOT EXISTS (SELECT FROM public.projects p WHERE p.id=f.project_id)"
+                  OR NOT EXISTS (SELECT FROM public.$native_projects p WHERE p.id=f.project_id)"
         [322]='SELECT source_id, invited_id, group_access, expires_at FROM public.group_group_links'
         # E7 creates its comment after 323. A legacy GraphQL alias cannot be
         # represented by the single REST ID recorded by reviews.sh.
@@ -61,7 +63,7 @@ capture_daily_fetches() {
     source_sql -v label="$E7_LABEL" >"$file.new" <<'SQL' || return 1
 WITH scoped AS (
     SELECT p.id AS uuid,p.api_id,p.namespace_id AS namespace,r.full_path AS path
-    FROM public.projects p
+    FROM public.:"native_projects" p
     JOIN public.namespaces n ON n.id=p.namespace_id AND n.kind='user'
         AND n.personal_owner=p.owner AND n.full_path=p.owner
     JOIN public.namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name

@@ -21,6 +21,7 @@ import ledger
 import mail_effects as mail
 import mail_effects_smtp as smtp
 import rest_local
+import schema
 import snapshot
 
 QUERY = """
@@ -29,7 +30,7 @@ SELECT row_to_json(q) FROM (
  d.issue_iid AS iid, d.issue_note_id AS note, d.event, d.mentioned, d.attempts,
  d.sent_at IS NOT NULL AS sent, d.next_attempt IS NOT NULL AS pending, e.state,
  e.object_id, e.object_kind AS target, encode(e.payload_sha256,'hex') AS digest
- FROM notification_deliveries d JOIN projects p ON d.project_id=p.id
+ FROM notification_deliveries d JOIN {projects} p ON d.project_id=p.id
  LEFT JOIN delivery_effects e ON e.queue_id=d.id AND e.destination='mail'
  ORDER BY d.id) q
 """
@@ -37,6 +38,10 @@ SELECT row_to_json(q) FROM (
 
 def sql(env, query):
     return snapshot.invoke(env, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", query).splitlines()
+
+
+def notification_query(env):
+    return QUERY.format(projects=schema.project_relation(env))
 
 
 def start():
@@ -138,8 +143,9 @@ class Run:
                 self.records.append(self.items.get(timeout=12))
             except Empty as exc:
                 raise TimeoutError("no local delivery") from exc
+        query = notification_query(self.env)
         for _ in range(45):
-            rows = [ledger.decode(row) for row in sql(self.env, QUERY)]
+            rows = [ledger.decode(row) for row in sql(self.env, query)]
             if len(rows) == 1 + len(self.notes) and all(row["attempts"] > 0 for row in rows):
                 if retry or rows[0]["state"] != "retry":
                     break

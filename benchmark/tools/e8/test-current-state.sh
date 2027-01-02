@@ -24,6 +24,20 @@ export PGDATABASE=$copy
 source_inventory | cmp - "$root/current.counts"
 [[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 [[ $(source_sql -c "SELECT updated_at=created_at+interval '1 microsecond' FROM accounts WHERE username='reader'") == t ]]
+if [[ $fixture_version == 403 ]]; then
+    source_sql <<'SQL'
+UPDATE forge_projects SET display_name='Different display name' WHERE name='e7aabbccdd-git';
+SELECT true AS identity_checked FROM projects p
+JOIN forge_projects f ON f.api_id=p.id AND f.id=p.storage_id
+JOIN issues i ON i.project_id=p.storage_id
+JOIN accounts a ON a.username=i.author AND a.api_id=i.author_id
+WHERE p.path=f.name AND p.path='e7aabbccdd-git' AND p.name='Different display name'
+  AND p.name=f.display_name AND pg_typeof(p.id)='bigint'::regtype
+  AND pg_get_serial_sequence('public.projects','id')='public.projects_id_seq'
+  AND (SELECT reloptions @> ARRAY['security_invoker=true'] FROM pg_class WHERE oid='public.forge_projects'::regclass)
+\gset
+SQL
+fi
 source_sql -f tools/e8/reverse-ci.sql |
     jq -e '.unsupported==false and .pipelines==1 and .jobs==1 and .history[0].builds[0].name=="probe"' >/dev/null
 
@@ -99,6 +113,12 @@ for field in projects.remove_source_branch_after_merge namespaces.request_access
         "ALTER TABLE $table RENAME COLUMN absent TO $column"
 done
 if [[ $fixture_version == 403 ]]; then
+    deny_current '403 project identity' 'ALTER VIEW forge_projects SET (security_invoker=false)' \
+        'ALTER VIEW forge_projects SET (security_invoker=true)'
+    deny_current '403 project identity' 'ALTER TABLE issues DROP CONSTRAINT issues_project_id_fkey' \
+        'ALTER TABLE issues ADD CONSTRAINT issues_project_id_fkey FOREIGN KEY(project_id) REFERENCES projects(storage_id) ON DELETE CASCADE'
+    deny_current 'author_id' 'ALTER TABLE issues RENAME COLUMN author_id TO absent' \
+        'ALTER TABLE issues RENAME COLUMN absent TO author_id'
     failed=402
     missing=401
     gap=400

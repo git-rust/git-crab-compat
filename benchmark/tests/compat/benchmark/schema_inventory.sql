@@ -6,7 +6,7 @@ WITH namespaces AS (
   SELECT oid, nspname::text AS ns FROM pg_namespace
   WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
 ), relations AS MATERIALIZED (
-  SELECT r.oid, n.ns, r.relname::text AS rel, r.relkind, r.relispartition, r.relpartbound
+  SELECT r.oid, n.ns, r.relname::text AS rel, r.relkind, r.relispartition, r.relpartbound, r.reloptions
   FROM pg_class r JOIN namespaces n ON n.oid=r.relnamespace
   WHERE r.relkind IN ('r','p','f','v','m','S')
     AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass
@@ -26,7 +26,10 @@ WITH namespaces AS (
                FROM pg_inherits i WHERE i.inhrelid=r.oid))
   FROM relations r WHERE relkind IN ('r','p','f')
   UNION ALL
-  SELECT 'view', ns, rel, '', jsonb_build_object('kind',relkind,'definition',pg_get_viewdef(oid))
+  SELECT 'view', ns, rel, '', jsonb_build_object('kind',relkind,'definition',pg_get_viewdef(oid),
+    'security_invoker',coalesce((SELECT option_value::boolean FROM pg_options_to_table(reloptions)
+                                 WHERE option_name='security_invoker'),false),
+    'updatable',pg_relation_is_updatable(oid,false))
   FROM relations WHERE relkind IN ('v','m')
   UNION ALL
   SELECT CASE WHEN r.relkind IN ('v','m') THEN 'view_column' ELSE 'column' END,

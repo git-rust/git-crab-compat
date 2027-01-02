@@ -77,7 +77,7 @@ class Conversion(unittest.TestCase):
         rows = [[n, True, entry["sha384"]] for n, entry in sorted(expected.items())]
         checksums = "".join(f"{n} {sha}\n" for n, _, sha in rows).encode()
         self.assertEqual(snapshot.digest(checksums),
-                         "762a03174eb6ebd62cd4a435ae141f2f1798ed975cfdc644638cd50555a15bfe")
+                         "b401787677da964f9ba24fa33981a0edfab038b8acfc237c6a5e9d1830af25a0")
         self.assertEqual(conversion.boundaries(expected), [
             dict(version=n, source_present=True, version_allowed=n == 403,
                  prefix=True if n == 403 else None) for n in (401, 402, 403)])
@@ -89,6 +89,12 @@ class Conversion(unittest.TestCase):
             with self.assertRaisesRegex(snapshot.CheckpointError, "unreviewed SQLx baseline"):
                 conversion.boundaries(sources)
 
+        reject_pair(expected | {
+            401: dict(expected[401], sha384="acaf196cfe409a3327b29df8f16b34e253ce0f4c5a734d0b"
+                                            "3226ab12c54e94046f6afe27fe085d0fb79407cc016b3f44"),
+            402: dict(expected[402], sha384="bf44b8c375662379159f293ac9d30d87128979f453e0f647"
+                                            "68573f5912d1b256c8d82145f3aff31e1da2b24b066c6237"),
+        })
         reject_pair(records(400)[0] | expected)
         reject_pair(expected | {404: {"sha384": "e"*96}})
         for n in (401, 402, 403):

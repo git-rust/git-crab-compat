@@ -63,6 +63,9 @@ older candidates. `baseline_401_403` binds all three files, including the
 CI history table in 401, its constraints in 402 and instance defaults in
 403. Their paths and SHA-384 hashes must match the [reviewed baseline](conversion.py)
 exactly. A partial or mixed baseline stops the probe before it opens a lab.
+The probe checks the applied history and project column types against this
+profile. On 401–403 it reads numeric project IDs from `public.projects.id`
+and joins pipeline and repository records by the UUID `storage_id`.
 
 ## Counterexamples and limits
 

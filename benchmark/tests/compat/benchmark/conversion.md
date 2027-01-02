@@ -30,6 +30,12 @@ or a coordinated change to the SQL and its applied digest fails the check.
 The same content checks as at 400 apply, including the refusal of a
 non-null `namespaces.default_branch_name`.
 
+The reviewed 403 tree stores the numeric project ID in `projects.id`,
+the slug in `path`, the optional title in `name` and the repository UUID
+in `storage_id`. The UUID still links `issues.project_id` to its project.
+`issues.author_id` is a bigint. A different 403 tree with UUID project IDs
+fails the source check even if its applied checksums match its own files.
+
 ## Local check
 
 Follow the [D02 setup](schema.md) and keep its private report directory. Use

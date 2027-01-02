@@ -37,7 +37,7 @@ WITH people AS (
       AND (NOT a.sign_ins_tracked_from_creation OR a.current_sign_in_at IS NULL OR a.last_sign_in_at IS NOT NULL)
 ), repos AS (
     SELECT p.id,p.name,a.parent,(r.target->>'id')::bigint AS pid,(r.target->>'project_namespace')::bigint AS own
-    FROM projects p JOIN people a ON a.username=p.owner AND a.namespace=p.namespace_id
+    FROM :"native_projects" p JOIN people a ON a.username=p.owner AND a.namespace=p.namespace_id
     JOIN jsonb_to_recordset(:'links'::jsonb->'projects') r(source jsonb,target jsonb)
         ON r.source->>'uuid'=p.id::text AND (r.source->>'namespace')::bigint=p.namespace_id
         AND r.source->>'path'=p.owner||'/'||p.name AND r.target->>'path'=r.source->>'path'
@@ -87,7 +87,7 @@ fi
 fresh=false
 receipt=late-identity.sha256
 if [[ ! -e $receipt ]]; then
-    [[ $1 == import && ! -e ci-import.json && ! -e late-identity.started ]]
+    [[ $1 == import && ! -e ci-import.json && ! -e late-identity.started ]] || exit 1
     (set -o noclobber; : > late-identity.started)
     fresh=true
 fi

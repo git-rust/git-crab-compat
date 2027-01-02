@@ -10,6 +10,7 @@ import direct_b
 import ledger
 import schema
 import schema_receiver as receiver
+from snapshot import CheckpointError
 
 
 def catalog(native):
@@ -29,7 +30,8 @@ class Receiver(unittest.TestCase):
                             sqlx_applied=[[1, True, "a"*96]])
         empty = dict(present=False, rows=0, success=0, sha256=None)
         self.ce, rows = receiver.catalog(catalog(False), empty)
-        self.rust, _ = receiver.catalog(catalog(True), receiver.history(self.archive, self.expected, {}))
+        self.rust, native = receiver.catalog(catalog(True), receiver.history(self.archive, self.expected, {}))
+        self.mappings = schema.map_fields(rows, native)
         self.plan = direct_b.data_plan(rows)
         data = direct_b.data_summary(self.plan, self.plan)
         origin = dict(schema=self.ce, data=data)
@@ -206,6 +208,21 @@ class Receiver(unittest.TestCase):
         with self.assertRaises(ValueError):
             receiver.prepare(comparison)
 
+    def test_project_shapes_follow_pinned_history_not_the_report(self):
+        self.assertFalse(schema.project_baseline({399: {}, 400: {}}))
+        self.assertTrue(schema.project_baseline({401: {}, 402: {}, 403: {}}))
+        for versions in ((400, 401, 402, 403), (401, 403)):
+            with self.assertRaises(CheckpointError):
+                schema.project_baseline(dict.fromkeys(versions))
+        probes = {side: dict.fromkeys(schema.PROBES, "prepared") for side in ("ce", "rust")}
+        comparison = dict(sql_shapes=schema.PROJECT_PROBES, read_only_prepare=probes)
+        probes["ce"]["B.projects.uuid"] = "42P01"
+        self.assertEqual(receiver.prepare(comparison, baseline=True), {"B.projects.uuid": "42P01"})
+        with self.assertRaises(ValueError):
+            receiver.prepare(comparison)
+        with self.assertRaises(ValueError):
+            receiver.prepare(comparison | dict(sql_shapes=schema.PROBES), baseline=True)
+
     def metadata(self):
         base = dict(ce=schema.CE, structure_sha256=schema.STRUCTURE, version="19.6.2",
                     candidate="1"*40, binary_sha256="b"*64, driver_clean=True, driver="2"*40)
@@ -225,6 +242,7 @@ class Receiver(unittest.TestCase):
 
     def test_return_only_validated_attempt_fields_in_target_order(self):
         comparison, self.report["metadata"] = self.metadata()
+        comparison.update(mapping_version=1, mappings=self.mappings)
         comparison.update(sql_shapes=schema.PROBES, read_only_prepare={
             side: dict.fromkeys(schema.PROBES, "prepared") for side in ("rust", "ce")})
         self.report["attempts"][0]["private"] = "local-only.invalid"
@@ -248,6 +266,10 @@ class Receiver(unittest.TestCase):
                 *(dict(target=target, state="ready_empty_list" if ready else "exited", startup_ns=i,
                        empty_list_read_ns=2 if ready else None) for i, target in enumerate(direct_b.COPIES, 2))])
             self.assertNotIn(b"local-only.invalid", ledger.encode(verified))
+        comparison["mappings"][0]["rust_nullable"] = False
+        files["comparison.json"] = ledger.encode(comparison)
+        with self.assertRaisesRegex(ValueError, "physical field mapping"):
+            receiver.check(args)
 
     def test_receipt_pins_all_five_files(self):
         with tempfile.TemporaryDirectory() as name:

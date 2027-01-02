@@ -6,8 +6,8 @@ pushes=$(source_sql -c 'SELECT json_agg(e ORDER BY id) FROM push_events e')
 schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
 visits=$(visit_table "$schema")
 visit=$(source_sql -c "SELECT json_agg(v ORDER BY username, project_id, visited_at) FROM $visits v")
-ci=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-ci'")
-git_id=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-git'")
+ci=$(source_sql -v name="$E7_LABEL-ci" <<<"SELECT id FROM public.:\"native_projects\" WHERE name=:'name'")
+git_id=$(source_sql -v name="$E7_LABEL-git" <<<"SELECT id FROM public.:\"native_projects\" WHERE name=:'name'")
 target_sql -v project_map="$(<"$MAP")" -v pushes="$pushes" -v visit="$visit" \
     -v ci="$(project_id "$ci")" -v git_id="$(project_id "$git_id")" -v owner="$(<owner.id)" < "$base/activity.sql" |
     jq -ce --argjson count "$(jq length <<<"$pushes")" 'select(length==$count and

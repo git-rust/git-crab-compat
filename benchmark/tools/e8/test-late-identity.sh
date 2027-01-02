@@ -54,7 +54,8 @@ bash "$driver" verify
 src -c 'UPDATE _sqlx_migrations SET version=388'
 reject import 'future schema'
 legacy=true
-if [[ -f migrations/0403_defaults.sql ]]; then legacy=false; fi
+native_projects=projects
+if [[ -f migrations/0403_defaults.sql ]]; then legacy=false; native_projects=forge_projects; fi
 src -v legacy="$legacy" <<'SQL'
 UPDATE _sqlx_migrations SET version=387;
 \if :legacy
@@ -91,7 +92,11 @@ ALTER TABLE accounts ALTER COLUMN token_digest SET DEFAULT 'token',
 CREATE TABLE fixture.namespaces (LIKE public.namespaces INCLUDING DEFAULTS);
 ALTER TABLE namespaces ALTER COLUMN path SET DEFAULT 'fixture', ALTER COLUMN name SET DEFAULT 'Fixture',
     ALTER COLUMN traversal_ids SET DEFAULT '{}';
+SELECT pg_get_viewdef('public.forge_projects'::regclass) AS projection \gset
 CREATE TABLE fixture.projects (LIKE public.projects INCLUDING DEFAULTS);
+CREATE VIEW fixture.forge_projects WITH (security_invoker=true) AS :projection
+ALTER TABLE fixture.projects RENAME TO project_rows;
+CREATE VIEW fixture.projects AS TABLE fixture.forge_projects;
 CREATE TABLE fixture.members (LIKE public.members INCLUDING DEFAULTS);
 CREATE TABLE fixture.membership_requests (LIKE public.membership_requests INCLUDING DEFAULTS INCLUDING IDENTITY);
 CREATE TABLE fixture.gitlab_account_imports (LIKE public.gitlab_account_imports INCLUDING DEFAULTS);
@@ -449,7 +454,7 @@ forward_identity import
     '2026-03-03 00:00:00.123456+00|2026-03-01 00:01:02+00|2025-11-12 08:55:22.765432+00|2026-03-03|7' ]]
 [[ $(src -c 'SELECT last_sign_in_at,account_confirmed_at FROM accounts WHERE api_id=2') == '|2026-10-24 00:00:00+00' ]]
 [[ $(src -c 'SELECT account_confirmed_at,last_activity_on FROM accounts WHERE api_id=4') == '|' ]]
-[[ $(src -c "SELECT created_by_id,role FROM members m JOIN projects p ON p.id=m.project_id WHERE username='reporter' AND p.api_id=201") == '2|reader' ]]
+[[ $(src -c "SELECT created_by_id,role FROM members m JOIN $native_projects p ON p.id=m.project_id WHERE username='reporter' AND p.api_id=201") == '2|reader' ]]
 [[ $(src -c "SELECT count(*) FROM accounts WHERE password_hash IS NULL AND NOT blocked AND NOT instance_admin AND NOT resource_bot") == 4 ]]
 unset E7_CE_CREDS
 pg_ctl -D "$root/db" -m fast -w restart -l "$root/log" >/dev/null
@@ -472,7 +477,7 @@ fi
 src -c 'UPDATE members SET created_by_id=NULL WHERE created_by_id=2'
 refuse_forward import 'lost creator on replay'
 refuse_forward verify 'lost creator after restart'
-src -c "UPDATE members SET created_by_id=2 WHERE project_id=(SELECT id FROM projects WHERE api_id=201) AND username='reporter'"
+src -c "UPDATE members SET created_by_id=2 WHERE project_id=(SELECT id FROM $native_projects WHERE api_id=201) AND username='reporter'"
 src -c 'UPDATE gitlab_member_imports SET source_created_at=NULL'
 refuse_forward verify 'missing membership date receipt'
 src -c 'UPDATE gitlab_member_imports i SET source_created_at=m.created_at FROM members m WHERE m.project_id=i.project_id AND m.username=i.username'

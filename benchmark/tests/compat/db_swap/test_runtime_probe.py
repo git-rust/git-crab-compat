@@ -7,6 +7,7 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
+import exchange
 import runtime_probe as probe
 
 
@@ -425,6 +426,44 @@ class Runtime(unittest.TestCase):
             item["postgres"]["project_id_type"] = wrong
             with self.assertRaises(ValueError):
                 probe.verify(item, origin)
+
+    def test_numeric_gitcrab_ids_need_uuid_storage_and_complete_baseline(self):
+        item = receipt("rust")
+        db = item["postgres"]
+        db.update(project_id_type="bigint", project_storage_id_type="uuid", latest="403", migrations=3)
+        probe.verify(item, "rust")
+        for change in (dict(project_storage_id_type=None), dict(project_storage_id_type="bigint"),
+                       dict(project_id_type="uuid"), dict(latest="400"), dict(latest="20261112221109"),
+                       dict(migrations=2), dict(migrations=3.0), dict(successful=False)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                probe.verify(item | {"postgres": db | change}, "rust")
+        del db["project_storage_id_type"]
+        with self.assertRaises(ValueError):
+            probe.verify(item, "rust")
+
+    def test_rails_and_legacy_sqlx_histories_cannot_change_sides(self):
+        for origin, count, latest, wrong in (("ce", 2071, "20261112221109", "403"), ("rust", 348, "400", "403")):
+            item = receipt(origin)
+            db = item["postgres"]
+            db.update(project_storage_id_type=None, latest=latest, migrations=count)
+            probe.verify(item, origin)
+            for change in (dict(project_storage_id_type="uuid"), dict(latest=wrong), dict(latest="0")):
+                with self.subTest(origin=origin, change=change), self.assertRaises(ValueError):
+                    probe.verify(item | {"postgres": db | change}, origin)
+
+    def test_ambiguous_copy_is_rejected_even_when_both_sides_match(self):
+        self.ce.cid = "disposable"
+        row = dict(project_id_type="bigint", project_storage_id_type=None,
+                   sqlx_table_before=False, rails_table_before=True, migration_count=2071,
+                   migration_latest="20261112221109", migration_successful=True)
+        with patch.object(exchange, "docker"), patch.object(exchange, "check_storage", return_value={}):
+            self.ce.pg.return_value = json.dumps(row)
+            self.assertEqual(exchange.copy_ce(self.ce, "repos"), row)
+            for change in (dict(sqlx_table_before=True), dict(rails_table_before=False),
+                           dict(migration_successful=1), dict(project_storage_id_type="uuid")):
+                self.ce.pg.return_value = json.dumps(row | change)
+                with self.subTest(change=change), self.assertRaises(RuntimeError):
+                    exchange.copy_ce(self.ce, "repos")
 
     def test_encoding_and_controlled_native_locale(self):
         for origin in ("ce", "rust"):

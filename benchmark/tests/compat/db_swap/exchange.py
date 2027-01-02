@@ -7,6 +7,8 @@ import subprocess
 import threading
 import time
 
+import runtime_probe
+from compare import valid_project_identity
 from lab import DB, PG, REPOS, SOCKET, docker, readiness_timer
 
 
@@ -66,20 +68,34 @@ def fence(lab):
     lab.pg("CREATE DATABASE swap_b WITH TEMPLATE gitlabhq_production", "postgres")
 
 
-WITNESS = """
+_WITNESS = f"""
 SELECT json_build_object(
  'postgres',current_setting('server_version_num'),
- 'project_id_type', (SELECT format_type(atttypid, atttypmod) FROM pg_attribute
-    WHERE attrelid='public.projects'::regclass AND attname='id'),
+ 'project_id_type',project.id_type, 'project_storage_id_type',project.storage_type,
  'sqlx_table_before',to_regclass('public._sqlx_migrations') IS NOT NULL,
+ 'rails_table_before',to_regclass('public.schema_migrations') IS NOT NULL,
+ 'migration_count',history.entries,'migration_latest',history.latest,'migration_successful',history.successful,
  'projects',(SELECT count(*) FROM public.projects),
  'issues',(SELECT count(*) FROM public.issues),
- 'merge_requests',(SELECT count(*) FROM public.merge_requests),
+ 'merge_requests',(SELECT count(*) FROM public.%s),
  'tables',(SELECT count(*) FROM pg_tables WHERE schemaname='public'))
+FROM (
+    SELECT count(*) AS entries, max(version)::text AS latest, %s AS successful FROM public.%s
+) AS history LEFT JOIN ({runtime_probe.PROJECT}) AS project ON true
 """
+WITNESS = _WITNESS % ("merge_requests", runtime_probe.CE_SUCCESS, "schema_migrations")
+RUST_WITNESS = _WITNESS % ("reviews", runtime_probe.NATIVE_SUCCESS, "_sqlx_migrations")
 
 
-RUST_WITNESS = WITNESS.replace("public.merge_requests", "public.reviews")
+def read_witness(raw, origin):
+    row = json.loads(raw)
+    if (row.get("sqlx_table_before") is not (origin == "rust")
+            or row.get("rails_table_before") is not (origin == "ce")
+            or row.get("migration_successful") is not True or "project_storage_id_type" not in row
+            or not valid_project_identity(origin, row.get("project_id_type"), row["project_storage_id_type"],
+                                          row.get("migration_count"), row.get("migration_latest"))):
+        raise RuntimeError("unexpected project storage or migration history")
+    return row
 
 
 # Compare every regular file in both cold trees. No file names, digests,
@@ -107,8 +123,8 @@ def check_storage(lab, path):
 def copy_ce(lab, dest):
     lab.verify()
     docker("cp", lab.cid+":"+REPOS, str(dest))
-    witness = json.loads(lab.pg(WITNESS, "swap_b"))
-    if witness != json.loads(lab.pg(WITNESS)):
+    witness = read_witness(lab.pg(WITNESS, "swap_b"), "ce")
+    if witness != read_witness(lab.pg(WITNESS), "ce"):
         raise RuntimeError("CE copy mismatch")
     witness.update(check_storage(lab, dest))
     return witness
@@ -116,15 +132,15 @@ def copy_ce(lab, dest):
 
 def copy_rust(lab, root, dsn, env):
     lab.verify()
-    witness = json.loads(subprocess.check_output(
-        ["psql", "-XAtq", dsn, "-c", RUST_WITNESS], env=env, stderr=subprocess.PIPE, timeout=30))
+    witness = read_witness(subprocess.check_output(
+        ["psql", "-XAtq", dsn, "-c", RUST_WITNESS], env=env, stderr=subprocess.PIPE, timeout=30), "rust")
     dump = subprocess.check_output(["pg_dump", "--no-owner", "--no-acl", dsn], env=env,
                                    stderr=subprocess.PIPE, timeout=150)
     lab.pg("ALTER DATABASE gitlabhq_production RENAME TO swap_ce_source", "postgres")
     lab.pg("CREATE DATABASE gitlabhq_production OWNER gitlab TEMPLATE template0", "postgres")
     lab.cmd(PG+"psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-h", SOCKET, "-d", DB,
             user="gitlab-psql", stdin=b"SET ROLE gitlab;\n"+dump)
-    copied = json.loads(lab.pg(RUST_WITNESS))
+    copied = read_witness(lab.pg(RUST_WITNESS), "rust")
     if any(witness[k] != copied[k] for k in witness if k != "postgres"):
         raise RuntimeError("Rust copy mismatch")
     lab.cmd("mv", REPOS, REPOS+".ce-source")

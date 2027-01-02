@@ -53,8 +53,10 @@ else
     db=(psql -XAtq -v ON_ERROR_STOP=1 -U bench -p 18452 -d postgres)
     [[ $dir =~ ^/[a-zA-Z0-9._/-]+$ && -O $dir/db && ! -L $dir/db ]]
     [[ $("${db[@]}" -c 'SHOW data_directory') == "$dir/db" ]]
+    source tools/e8/project-sequence.sh
+    native_projects=$(native_project_relation "${db[@]}")
     [[ $("${db[@]}" -c "SELECT count(*)=4 AND NOT bool_or(instance_admin)
-       AND (SELECT count(*) FROM projects WHERE owner='$owner' AND name LIKE '$E7_LABEL-%')=4 FROM accounts") == t ]]
+       AND (SELECT count(*) FROM $native_projects WHERE owner='$owner' AND name LIKE '$E7_LABEL-%')=4 FROM accounts") == t ]]
 fi
 
 with_admin() (

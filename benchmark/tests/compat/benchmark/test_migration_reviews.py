@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import ledger
 import migration
@@ -26,6 +27,16 @@ class Histories(unittest.TestCase):
         if details is None:
             details = [record["metadata"] for record in state["versions"]]
         return reviews.reconcile(self.row, self.expected, state, details)
+
+    def test_review_history_joins_storage_id_and_reports_numeric_id(self):
+        counts = [1]*6+[2, 2, 0, 3, [1, True], [1, True], [88, False]]
+        with (patch.object(reviews.migration_ci, "read"),
+              patch("conversion_grants.project_profile", return_value="baseline_401_403"),
+              patch.object(reviews.lab.local, "pg", side_effect=[ledger.encode(counts), b"{}"]) as query):
+            reviews.read(self.env)
+        history = query.call_args.args[1]
+        self.assertIn("storage_id AS id,id AS api_id", history)
+        self.assertIn("p.id=r.project_id", history)
 
     def test_imported_history_includes_the_earlier_head_twice_and_no_target_commit(self):
         versions = self.row["inline_diffs"]

@@ -4,8 +4,10 @@ from pathlib import Path
 from queue import Queue
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import contributor
+import contributor_mail
 import inventory
 import ledger
 import mail_effects as mail
@@ -50,6 +52,14 @@ def simulate(index, address=smtp.MEMBER):
 
 
 class MailEffects(unittest.TestCase):
+    def test_contributor_joins_mail_by_storage_id_and_reports_the_public_id(self):
+        for relation in ("public.projects", "public.forge_projects"):
+            with (patch.object(local.schema, "project_relation", return_value=relation),
+                  patch.object(local, "sql", return_value=[ledger.encode(row())]) as sql):
+                self.assertEqual(contributor_mail.Observer({}, None, {}, None).rows(), [row()])
+                self.assertIn(f"JOIN {relation} p ON d.project_id=p.id", sql.call_args.args[1])
+                self.assertIn("p.api_id AS pid", sql.call_args.args[1])
+
     def test_inventory(self):
         self.assertLessEqual(set(mail.ROUTES.values()), set(inventory.catalogs({})[0]["rest"]))
 

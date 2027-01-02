@@ -51,7 +51,7 @@ SELECT json_build_object(
      'blob',encode(sha256(d.blob),'hex'),'fingerprint',encode(d.fingerprint,'hex'),'metadata',d.metadata)
      ORDER BY v.id) FROM review_diff_versions v JOIN gitlab_review_external_diffs d ON d.version_id=v.id
      WHERE v.review_id=r.id))
-FROM reviews r JOIN projects p ON p.id=r.project_id
+FROM reviews r JOIN {projects} p ON p.id=r.project_id
 JOIN gitlab_review_imports x ON x.target_project=p.id AND x.review_id=r.id
 JOIN gitlab_review_note_imports n USING (target_project,source_project,source_review)
 JOIN review_comments c ON c.review_id=r.id AND c.id=n.comment_id
@@ -184,7 +184,7 @@ def read(env, imported=True):
         exact(counts[:9], [0]*9, "unexpected imported history")
         return counts
     exact(counts, [1]*6+[2, 2, 0, 3, [1, True], [1, True], [88, False]], "wrong totals or sequence")
-    return ledger.decode(lab.local.pg(env, HISTORY))
+    return ledger.decode(lab.local.pg(env, migration.project_query(env, HISTORY)))
 
 
 def receipt(output, *, replay=False, preview=False):

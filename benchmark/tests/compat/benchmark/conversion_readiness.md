@@ -152,6 +152,12 @@ object to a foreign UUID, changing just the project's link or supplying
 valid replacement commits for a different payload must fail before import,
 even after refreshing the outer hashes.
 
+For GitCrab at SQLx 403, the probe matches the API ID to `projects.id`,
+the registry slug to `projects.path` and the repository UUID to
+`projects.storage_id`. The display title may differ from the slug.
+Earlier snapshots use `api_id`, `name` and `id` respectively. The probe
+rejects mixed column layouts.
+
 Only the single initial SHA-1 commit with four loose objects or one
 version 2 pack of four small, non-delta objects is supported. The probe
 checks lengths before asking Git to regenerate the pack index and run

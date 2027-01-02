@@ -86,6 +86,27 @@ class History(unittest.TestCase):
             with self.subTest(versions=sorted(invalid)), self.assertRaises(ValueError):
                 pins(invalid)
 
+    def test_ci_history_matches_numeric_source_and_repository_uuid_for_each_profile(self):
+        ids = [2, True]
+        counts = [2, 2, 4, 2, 18, ids, ids] + [0]*8 + [False]*3
+        observed = [ci.expected(row, i) for i, row in enumerate(self.rows, 1)]
+        empty = [0]*4 + [None, [1, False], [1, False]] + [0]*8 + [False]*3
+        with patch.object(ci.lab.local, "pg", return_value=ledger.encode(empty)) as pg:
+            ci.read({})
+            pg.assert_called_once_with({}, ci.COUNTS)
+        for profile in ("legacy_0239", "baseline_401_403"):
+            with (patch.object(ci.git, "project_profile", return_value=profile),
+                  patch.object(ci.lab.local, "pg", side_effect=[ledger.encode(counts), ledger.encode(observed)]) as pg):
+                ci.read({}, self.rows)
+            query = pg.call_args.args[1]
+            self.assertIn("x.id=p.project_id AND x.api_id=r.source_project AND x.ready", query)
+            self.assertIn("public.projects", query)
+            if profile == "baseline_401_403":
+                self.assertIn("storage_id AS id", query)
+                self.assertIn("id AS api_id", query)
+            else:
+                self.assertNotIn("storage_id", query)
+
     def test_sql_projection_includes_history_actor_git_and_receipt(self):
         row = ci.expected(self.rows[0], 1)
         for group, items in row.items():

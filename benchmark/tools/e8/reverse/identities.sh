@@ -98,7 +98,7 @@ for kind in git registry ui ci; do
     project=$(source_sql -v path="$E7_LABEL-$kind" <<'SQL'
 SELECT json_build_object('name',name,'display',coalesce(display_name,name),'uuid',id,'owner',owner,
     'description',description,'api_id',api_id,'visibility',visibility,'branch',default_branch)
-FROM projects WHERE name=:'path' AND ready AND NOT archived AND deletion_marked_at IS NULL
+FROM :"native_projects" WHERE name=:'path' AND ready AND NOT archived AND deletion_marked_at IS NULL
 SQL
     )
     path=$(jq -er --slurpfile users "$CE_REVERSE_CREDS" 'select(.visibility=="private" and
