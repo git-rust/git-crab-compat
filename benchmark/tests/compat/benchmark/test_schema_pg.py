@@ -149,6 +149,26 @@ class PostgreSQL(unittest.TestCase):
             self.assertIsNone(schema.baseline_profile(sources))
             return
         tables = ("badges", "deploy_tokens", "pages_deployments", "snippets")
+        deltas = {
+            405: [("column", t, "project_id", ["type"]) for t in tables] +
+                 [("foreign_key", t, t + "_project_id_fkey", ["definition"]) for t in tables],
+            406: [
+                ("column", "project_group_links", "project_id", ["ordinal", "type"]),
+                ("foreign_key", "project_group_links", "project_group_links_project_id_fkey", ["definition"]),
+                ("function", "", "forge_project_member_expiry(pid uuid, who text, inherited boolean)",
+                 ["definition_sha256"]),
+                ("function", "", "forge_unshare_project()", ["definition_sha256"]),
+                ("view", "project_grants", "", ["definition"]),
+            ],
+            407: [
+                ("column", "integrations", "project_id", ["type"]),
+                ("foreign_key", "integrations", "integrations_project_id_fkey", ["definition"]),
+                ("function", "", "clear_integration_deliveries()", ["definition_sha256"]),
+                ("function", "", "integration_sources(target uuid, owner_group bigint)", ["definition_sha256"]),
+                ("function", "", "invalidate_integration_hook_logs()", ["definition_sha256"]),
+                ("function", "", "invalidate_mattermost_command_accounts()", ["definition_sha256"]),
+            ],
+        }
         previous = {}
         applied = {}
         for version, source in sorted(sources.items()):
@@ -159,27 +179,16 @@ class PostgreSQL(unittest.TestCase):
                 continue
             rows = schema.inventory(db)
             schema.check_catalog(applied, rows)
-            if version == 405:
-                delta = schema.compare(previous, rows)["changes"]
-                self.assertEqual([(r["kind"], r["relation"], r["object"], r["fields"]) for r in delta],
-                                 [("column", t, "project_id", ["type"]) for t in tables] +
-                                 [("foreign_key", t, t + "_project_id_fkey", ["definition"]) for t in tables])
-            if version == 406:
-                delta = schema.compare(previous, rows)["changes"]
-                self.assertEqual([(r["kind"], r["relation"], r["object"], r["fields"]) for r in delta], [
-                    ("column", "project_group_links", "project_id", ["ordinal", "type"]),
-                    ("foreign_key", "project_group_links", "project_group_links_project_id_fkey", ["definition"]),
-                    ("function", "", "forge_project_member_expiry(pid uuid, who text, inherited boolean)",
-                     ["definition_sha256"]),
-                    ("function", "", "forge_unshare_project()", ["definition_sha256"]),
-                    ("view", "project_grants", "", ["definition"]),
-                ])
+            if version in deltas:
+                delta = [(r["kind"], r["relation"], r["object"], r["fields"])
+                         for r in schema.compare(previous, rows)["changes"]]
+                self.assertEqual(delta, deltas[version])
             previous = rows
             for other in schema.PROJECT_PROFILES.values():
-                if (applied.keys() ^ other.keys()) & {405, 406}:
+                if (applied.keys() ^ other.keys()) & deltas.keys():
                     with self.assertRaisesRegex(CheckpointError, "project_id"):
                         schema.check_catalog(other, rows)
-            for table in (*tables, "project_group_links"):
+            for table in (*tables, "project_group_links", "integrations"):
                 key = ("foreign_key", "public", table, table + "_project_id_fkey")
                 column = ("column", "public", table, "project_id")
                 for item, change in ((column, dict(type="text")), (column, dict(nullable=not rows[column]["nullable"])),

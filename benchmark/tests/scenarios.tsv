@@ -586,7 +586,7 @@ compat.benchmark.lab_measurements	tests/compat/benchmark/lab_measurements.py	man
 compat.benchmark.test_lab_measurements	tests/compat/benchmark/test_lab_measurements.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.swap_samples	tests/compat/benchmark/swap_samples.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.benchmark.test_swap_samples	tests/compat/benchmark/test_swap_samples.py	pr	10	database-exchange	fixture	python	-	-
-compat.benchmark.test_lab_checkpoints	tests/compat/benchmark/test_lab_checkpoints.py	pr	17	database-exchange	fixture	python	-	-
+compat.benchmark.test_lab_checkpoints	tests/compat/benchmark/test_lab_checkpoints.py	pr	18	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_interruption	tests/compat/benchmark/test_lab_interruption.py	pr	4	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	44	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_build	tests/compat/benchmark/test_lab_build.py	pr	11	database-exchange	fixture	git,python	-	-

@@ -305,7 +305,7 @@ elif [[ $legacy == false ]]; then
     expected_schema=403
     src -c 'UPDATE _sqlx_migrations SET version=403'
     bash "$driver" verify
-    for step in 0404_application_settings 0405_project_references 0406_project_group_links; do
+    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id; do
         [[ -f migrations/$step.sql ]] || break
         expected_schema=${step:1:3}
         src -1 -f "migrations/$step.sql" -c "UPDATE _sqlx_migrations SET version=$expected_schema"
@@ -414,7 +414,7 @@ refuse_forward() {
 }
 refuse_forward verify 'no input'
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
-if [[ $expected_schema == 400 || $expected_schema == 40[3-6] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-7] ]]; then
     capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
     ce -c "INSERT INTO namespace_settings VALUES(55,'release')"
     refuse_forward import 'unsupported CE group default branch'
@@ -469,23 +469,23 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
-if [[ $expected_schema == 40[4-6] ]]; then
+if [[ $expected_schema == 40[4-7] ]]; then
     src -c 'INSERT INTO public.application_settings(id, signup_enabled) VALUES (9,false)'
     refuse_forward verify 'populated target application settings'
     refuse_forward import 'populated target application settings on retry'
     src -c 'DELETE FROM public.application_settings'
 fi
-if [[ $expected_schema == 40[56] ]]; then
-    src -c 'ALTER TABLE public.snippets DROP CONSTRAINT snippets_project_id_fkey'
-    refuse_forward verify 'missing numeric snippet project reference'
-    src -c 'ALTER TABLE public.snippets ADD CONSTRAINT snippets_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE'
+if [[ $expected_schema == 40[5-7] ]]; then
+    references=(snippets)
+    if [[ $expected_schema == 40[67] ]]; then references+=(project_group_links); fi
+    if [[ $expected_schema == 407 ]]; then references+=(integrations); fi
+    for table in "${references[@]}"; do
+        src -c "ALTER TABLE public.$table DROP CONSTRAINT ${table}_project_id_fkey"
+        refuse_forward verify "missing numeric $table project reference"
+        src -c "ALTER TABLE public.$table ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE"
+    done
 fi
-if [[ $expected_schema == 406 ]]; then
-    src -c 'ALTER TABLE public.project_group_links DROP CONSTRAINT project_group_links_project_id_fkey'
-    refuse_forward verify 'missing numeric project share reference'
-    src -c 'ALTER TABLE public.project_group_links ADD CONSTRAINT project_group_links_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE'
-fi
-if [[ $expected_schema == 400 || $expected_schema == 40[3-6] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-7] ]]; then
     mkdir "$root/legacy"
     for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
         jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"

@@ -22,8 +22,9 @@ def catalog(native, *, end=0):
         rows.append(["table", "public", "_sqlx_migrations", "", {"kind": "r"}])
         if end:
             rows.append(["column", "public", "projects", "storage_id", {"type": "uuid", "nullable": False}])
-            for name in ("badges", "deploy_tokens", "pages_deployments", "snippets", "project_group_links"):
-                numeric = end >= (406 if name == "project_group_links" else 405)
+            for name, since in (("badges", 405), ("deploy_tokens", 405), ("pages_deployments", 405),
+                                ("snippets", 405), ("project_group_links", 406), ("integrations", 407)):
+                numeric = end >= since
                 parent = "id" if numeric else "storage_id"
                 rows.append(["table", "public", name, "", {"kind": "r", "persistence": "p"}])
                 rows.append(["column", "public", name, "project_id",
@@ -251,7 +252,7 @@ class Receiver(unittest.TestCase):
         self.enterContext(patch.object(receiver, "evidence", return_value=files))
         self.enterContext(patch.object(schema, "git", return_value=b"3"*40))
         for expected in schema.PROJECT_PROFILES.values():
-            files["rust.jsonl"] = catalog(True, end=405 if 406 in expected else 403)
+            files["rust.jsonl"] = catalog(True, end=max(403, max(expected)-1))
             archive = dict(rails_source={}, sqlx_errors=[], sqlx_expected={str(n): r for n, r in expected.items()},
                            sqlx_applied=[[n, True, row["sha384"]] for n, row in expected.items()])
             self.report["control"]["after"], native = receiver.catalog(
@@ -263,14 +264,10 @@ class Receiver(unittest.TestCase):
             files["comparison.json"] = ledger.encode(comparison)
             files["direct_b.json"] = ledger.encode(self.report)
             with patch.object(schema, "sources", return_value=(None, {}, expected)):
-                if 406 in expected:
-                    with self.assertRaisesRegex(CheckpointError, "project_group_links.project_id"):
-                        receiver.check(args)
-                elif 405 in expected:
-                    with self.assertRaisesRegex(CheckpointError, "project_id"):
-                        receiver.check(args)
-                elif 404 in expected:
-                    with self.assertRaisesRegex(CheckpointError, "application_settings"):
+                if 404 in expected:
+                    mismatch = {404: "application_settings", 405: "badges.project_id",
+                                406: "project_group_links.project_id", 407: "integrations.project_id"}
+                    with self.assertRaisesRegex(CheckpointError, mismatch[max(expected)]):
                         receiver.check(args)
                 else:
                     self.assertEqual(receiver.check(args)["source_end"], 403)

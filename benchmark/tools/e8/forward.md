@@ -2,15 +2,17 @@
 
 [Exchange](exchange.md) records two separate experiments. The [direct probe](direct.sh)
 expects GitCrab to reject the unconverted CE database before applying
-migrations. SQLx 403–406 use numeric `projects.id` values and a separate UUID
+migrations. SQLx 403–407 use numeric `projects.id` values and a separate UUID
 in `projects.storage_id`. The original CE table lacks that storage key.
 
-On SQLx 404–406 the converter requires an empty GitCrab `application_settings`
+On SQLx 404–407 the converter requires an empty GitCrab `application_settings`
 table. The CE source still uses its own settings for the supported lab
 profile. The converter does not transfer instance settings from CE.
 The [project reference check](project-references.sql) verifies four numeric
-project foreign keys on 405. On 406 it also requires a numeric
-`project_group_links.project_id`. Project shares remain outside the fixture.
+project foreign keys on 405. SQLx 406 adds `project_group_links.project_id`
+and 407 adds the nullable `integrations.project_id` to that set. The converter
+restores the project's external wiki through the API. Project shares remain
+outside the fixture.
 
 Version 1 of [the offline converter](forward.sh) reads a disposable copy of the CE 19.6.2 checkpoint and creates a fresh Forge database. It covers the four benchmark users and their four private personal projects. The original instance had 758 other projects outside this scope. Do not use this script on a production backup or an untrusted archive.
 

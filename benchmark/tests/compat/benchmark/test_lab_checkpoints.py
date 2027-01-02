@@ -120,6 +120,9 @@ class Checkpoints(fixture.Laboratory):
     def test_changed_creator_after_moving_repos_blocks_installing_the_406_copy(self):
         self.check_creator_after_move(6, "406")
 
+    def test_changed_creator_after_moving_repos_blocks_installing_the_407_copy(self):
+        self.check_creator_after_move(7, "407")
+
     def check_creator_after_move(self, count, latest):
         def command(name, *args, **kwargs):
             if name == "mv":

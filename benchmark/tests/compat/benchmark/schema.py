@@ -46,8 +46,12 @@ GROUP_LINK_SOURCES = REFERENCE_SOURCES | {
     406: dict(source="migrations/0406_project_group_links.sql",
               sha384="99f607c4602e3b1a646c1d145ebafd7a8caa379158b6a75e5dddf6cf478c36c1e8a6390fd6f4c36e54bb18788383b1b1"),
 }
+INTEGRATION_SOURCES = GROUP_LINK_SOURCES | {
+    407: dict(source="migrations/0407_integration_project_id.sql",
+              sha384="82607ed2021f1aa27aed3d7088a6389ccfe4dcb38866e994e07892062d5d47862878fbc185ad8d804a04af3fa21047a0"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
-                    (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES)}
+                    (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES, INTEGRATION_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -237,7 +241,7 @@ def check_catalog(expected, rows):
     if 401 in expected:
         for name, version, nullable in (("badges", 405, True), ("deploy_tokens", 405, True),
                                         ("pages_deployments", 405, False), ("snippets", 405, True),
-                                        ("project_group_links", 406, False)):
+                                        ("project_group_links", 406, False), ("integrations", 407, True)):
             kind, parent = ("bigint", "id") if version in expected else ("uuid", "storage_id")
             definition = f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"
             table = rows.get(("table", "public", name, ""), {})
