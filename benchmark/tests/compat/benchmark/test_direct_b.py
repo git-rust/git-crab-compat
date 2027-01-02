@@ -10,6 +10,9 @@ from unittest.mock import patch
 import direct_b
 from snapshot import CheckpointError
 
+LEGACY = "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+CURRENT = LEGACY + " storage_id and a verified migration history"
+
 
 class DirectBoot(unittest.TestCase):
     def setUp(self):
@@ -46,6 +49,13 @@ class DirectBoot(unittest.TestCase):
                 b"Error: incompatible schema: projects.id is bigint, GitCrab requires UUID")
         with self.subTest(ledgers="both empty"):
             self.assertEqual(self.verdict(), ("refusal_with_changes", "reproduced", 1))
+        copies = deepcopy(self.attempts)
+        copies[1]["failure"] = direct_b.failure(CURRENT)
+        with self.subTest(ledgers="both empty", refusals="different"):
+            self.assertEqual(direct_b.verdict(self.control, copies, True), ("inconsistent_failure", "inconclusive", 2))
+        copies[0]["failure"] = direct_b.failure(("Error: " + CURRENT + "\r\n").encode())
+        with self.subTest(ledgers="both empty", refusals="both storage"):
+            self.assertEqual(direct_b.verdict(self.control, copies, True), ("refusal_with_changes", "reproduced", 1))
         self.attempts[1]["after"]["sqlx"].update(rows=1, success=1)
         with self.subTest(ledgers="one populated"):
             self.assertEqual(self.verdict(), ("refusal_with_changes", "inconclusive", 1))
@@ -137,6 +147,15 @@ class DirectBoot(unittest.TestCase):
         self.assertEqual(direct_b.failure(b"opaque error")["category"], "unclassified")
         guard = direct_b.failure(b"Error: incompatible schema: projects.id is bigint, GitCrab requires UUID")
         self.assertEqual((guard["relation"], guard["column"], guard["sqlstate"]), ("projects", "id", None))
+        self.assertEqual(guard["category"], "incompatible_project_id")
+        with self.subTest(guard="storage"):
+            current = direct_b.failure(("Error: " + CURRENT + "\n" + LEGACY).encode())
+            self.assertEqual(current, dict(stage="schema_prepare", category="project_storage_and_history_required",
+                                           relation="projects", column="storage_id", required="uuid", sqlstate=None))
+        for line in (LEGACY + " PrivateText", CURRENT + " PrivateText", CURRENT.replace("projects.id", "projectsXid")):
+            with self.subTest(line=line):
+                self.assertEqual(direct_b.failure(line)["category"], "unclassified")
+                self.assertEqual(direct_b.failure(line + "\n" + LEGACY), guard)
 
     def test_readiness_checks_database_storage_and_actual_empty_project_read(self):
         healthy = 200, dict(database=True, storage=True)

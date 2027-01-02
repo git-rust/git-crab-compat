@@ -25,21 +25,29 @@ COPIES = ("ce_copy_one", "ce_copy_two")
 PROFILE = "ce-ddl-empty-git-v2"
 STEPS = ("existing_entities", "relationships", "historical_deletions", "protected_reads",
          "repository_bytes", "pending_effects", "writes", "git_push", "restart")
+LEGACY_PROJECT_ERROR = "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+PROJECT_STORAGE_ERROR = LEGACY_PROJECT_ERROR + " storage_id and a verified migration history"
 
 
 def failure(raw):
     """Classify the first recognized diagnostic in log order. Never return arbitrary text."""
     for line in raw.splitlines():
-        hits = exchange.signatures(line)
+        # Older exchange parsers return the same UUID prefix for both refusals.
+        text = line.decode(errors="replace") if isinstance(line, bytes) else line
+        message = text.strip().removeprefix("Error: ")
+        if message == LEGACY_PROJECT_ERROR:
+            return dict(stage="schema_prepare", category="incompatible_project_id", sqlstate=None,
+                        relation="projects", column="id", observed="bigint", required="uuid")
+        if message == PROJECT_STORAGE_ERROR:
+            return dict(stage="schema_prepare", category="project_storage_and_history_required", sqlstate=None,
+                        relation="projects", column="storage_id", required="uuid")
+        hits = [hit for hit in exchange.signatures(text) if not hit.startswith("incompatible schema: projects")]
         if not hits:
             continue
         result = dict(stage="startup", category="unclassified", sqlstate=None)
         for hit in hits:
             if hit.startswith("SQLSTATE"):
                 result["sqlstate"] = hit[-5:]
-            elif hit.startswith("incompatible schema: projects.id"):
-                result.update(stage="schema_prepare", category="incompatible_project_id",
-                              relation="projects", column="id", observed="bigint", required="uuid")
             elif "constraint" in hit and "violates" in hit:
                 result["category"] = "constraint_violation"
             elif "column" in hit and "does not exist" in hit:
