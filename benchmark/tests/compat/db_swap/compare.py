@@ -12,7 +12,7 @@ TARGETS = {
     "C": "CE on GitCrab data",
 }
 PAIRS = {"seed": ("ce", "rust"), "replay": ("B", "C")}
-MAX_NATIVE_VERSION = 413
+MAX_NATIVE_VERSION = 415
 SETTINGS_VERSIONS = tuple(str(v) for v in range(410, MAX_NATIVE_VERSION + 1))
 SETTINGS_COUNTS = ("namespace_settings", "compliance_management_frameworks")
 DETAILS_VERSIONS = tuple(str(v) for v in range(412, MAX_NATIVE_VERSION + 1))

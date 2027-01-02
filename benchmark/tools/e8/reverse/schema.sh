@@ -2,14 +2,14 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399|400|40[3-9]|41[0-3]) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399|400|40[3-9]|41[0-5]) ;;
         *)
             if [[ $version =~ ^[0-9]+$ ]]; then
                 echo "Unsupported SQLx migration $version" >&2
             else
                 echo 'No valid SQLx migration version found.' >&2
             fi
-            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412 or 413.' >&2
+            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414 or 415.' >&2
             return 1 ;;
     esac
 }
@@ -49,6 +49,8 @@ check_candidate_schema() {
             411:2ca1b5cc25c16656393f9994d40f5ae7c2e62f7f) ;;
             412:40ad21b61498a74a0638ad953facac65d03185a7) ;;
             413:8bc5588684e35d4dfe7450502793a1c19d34acd1) ;;
+            414:12c322df7120804769ee2ad1c75f28f19ffe4c06) ;;
+            415:0666ccd293902eb9553d5ab124f0a80b3ad08476) ;;
             *) echo "Unexpected SQLx $version migration tree" >&2; return 1 ;;
         esac
     fi
@@ -60,8 +62,8 @@ check_candidate_schema() {
 
 check_sqlx_prefix() {
     local version=$1
-    if [[ $version == 40[3-9] || $version == 41[0-3] ]]; then
-        awk -v end="$version" '$1 !~ /^(40[1-9]|41[0-3])$/ || $1 != 400 + NR { bad=1 }
+    if [[ $version == 40[3-9] || $version == 41[0-5] ]]; then
+        awk -v end="$version" '$1 !~ /^(40[1-9]|41[0-5])$/ || $1 != 400 + NR { bad=1 }
              END { if (bad || NR != end-400) {
                  printf "Expected SQLx migrations 401"
                  for (n=402; n<=end; ++n) printf ", %d", n
@@ -181,11 +183,11 @@ SQL
     if (( version > 320 )); then
         check_early_state "$version" || return 1
         check_late_state || return 1
-        if [[ $version == 395 || $version == 399 || $version == 400 || $version == 40[3-9] || $version == 41[0-3] ]]; then
+        if [[ $version == 395 || $version == 399 || $version == 400 || $version == 40[3-9] || $version == 41[0-5] ]]; then
             check_current_state || return 1
         fi
     fi
-    if [[ $version == 400 || $version == 40[3-9] || $version == 41[0-3] ]]; then
+    if [[ $version == 400 || $version == 40[3-9] || $version == 41[0-5] ]]; then
         local valid
         valid=$(source_sql <<'SQL'
 SELECT EXISTS (
@@ -208,13 +210,13 @@ SQL
 # Every recorded migration counts, including failures above the last success.
 check_sqlx_history() {
     local dir=$1 version=$2 expected actual
-    if [[ $version == 40[3-9] || $version == 41[0-3] ]]; then
+    if [[ $version == 40[3-9] || $version == 41[0-5] ]]; then
         local file files=("$dir"/*.sql)
         local names=(0401_schema.sql 0402_integrity.sql 0403_defaults.sql
                      0404_application_settings.sql 0405_project_references.sql 0406_project_group_links.sql
                      0407_integration_project_id.sql 0408_issue_projects.sql 0409_feature_gates.sql
                      0410_namespace_settings.sql 0411_group_archived.sql 0412_namespace_details.sql
-                     0413_project_namespaces.sql)
+                     0413_project_namespaces.sql 0414_features.sql 0415_issue_namespaces.sql)
         [[ ${#files[@]} == "$((version-400))" ]] || return 1
         for file in "${names[@]:0:version-400}"; do
             [[ -f $dir/$file && ! -L $dir/$file ]] || return 1
@@ -231,7 +233,7 @@ check_sqlx_history() {
         echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     fi
-    if [[ $version == 387 || $version == 395 || $version == 399 || $version == 400 || $version == 40[3-9] || $version == 41[0-3] ]]; then
+    if [[ $version == 387 || $version == 395 || $version == 399 || $version == 400 || $version == 40[3-9] || $version == 41[0-5] ]]; then
         local digest
         digest=$(sha256sum <<<"$expected") || return 1
         case "$version:${digest%% *}" in
@@ -250,6 +252,8 @@ check_sqlx_history() {
             411:bcbefc10db53803190b7bfc2722d27596257b012b151f03eceea1596b75848c2) ;;
             412:d176c739e2dda920ab9bd4f431138b9dece30a7dbc8eb081791fb4c69131876e) ;;
             413:8fc305c80c7cc2cdd5680dbbb2aaeade5783259c98d5add591413dec7fde333a) ;;
+            414:55e7d6f1392f1c224ac72f65542f2fa6a373a87604df39e969c1a8a74aeb3fdc) ;;
+            415:2d694a7c35f95771aa95f37cbc5999eedd2846c8e82e9990f2ce6a954fde4ea6) ;;
             *) echo "Unexpected SQLx $version checksums" >&2; return 1 ;;
         esac
     fi

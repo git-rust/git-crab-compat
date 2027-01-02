@@ -21,6 +21,7 @@ STRUCTURE = "3d3c22e67ba3c734aa181f7de0c762aff8cae0ee8279f3fd268dcbd619ae0aa8"
 SETTINGS_COLUMNS = "593038073f837d66c4ed04874366e7e8537f8b924ff2ae7ad83b28beb85456c8"
 # CE 19.6.2 inventory of the table, six columns, owned sequence, primary key and both indexes.
 GATE_CATALOG = "76e15d7deffc2db3493f28b96c78a1d94506c7b06ea5f6c22bef251ad7feb8b2"
+FEATURE_CATALOG = "60b8430ec83ace2ef71ead469cdc7679b63ccc552960b7e3bf11af2cb3c08c79"
 NAMESPACE_CATALOG = "b30a68e5d469f5aa88dde49864e2d1c26d76ec35bd6519456abf14cf1d85527e"
 FRAMEWORK_CATALOG = "919adca097e4b45a0e10f1c0a8df4d86d21c748f4c5c6e51adb95b4587e9724c"
 DETAILS_CATALOG = "7d945fb29f63c7d65fe41a855b14818182c4d0bef877710524081693044a4ddb"
@@ -69,6 +70,23 @@ SELECT NOT EXISTS (
            OR r.full_path IS DISTINCT FROM n.full_path OR r.namespace_id IS NOT NULL
            OR EXISTS (SELECT FROM public.namespace_routes route WHERE route.namespace_id=n.id)
        ))
+)"""
+ISSUE_NAMESPACE_CATALOG = "1d86dc32de1f00921e626d164b2644283b5d26f91c9fd8c619496113ddf350a8"
+ISSUE_NAMESPACE_KEYS = (
+    ("column", "public", "issues", "namespace_id"),
+    ("constraint", "public", "issues", "check_c33362cd43"),
+    ("foreign_key", "public", "issues", "fk_c78fbacd64"),
+    ("index", "public", "issues", "index_issues_on_namespace_id_iid_unique"),
+    ("function", "public", "", "issue_project_pair()"),
+    ("trigger", "public", "issues", "assign_issue_namespace_guard"),
+    ("trigger", "public", "issues", "assign_issue_project"),
+)
+ISSUE_NAMESPACES_VALID = """
+SELECT NOT EXISTS (
+    SELECT FROM public.issues i
+    LEFT JOIN public.projects p ON p.id=i.project_id AND p.storage_id=i.project_storage_id
+                              AND p.project_namespace_id=i.namespace_id
+    WHERE p.id IS NULL
 )"""
 ARCHIVE_410 = "4a51f056ecc5a427d4372b3699be5457dd10b509333b70c2ae136c9818d9cb73"
 ARCHIVE_411 = "cd7e9e32d0b1b60c500a952385a89d8321c8170e8ee569714d196b039a0bffd1"
@@ -127,10 +145,18 @@ PROJECT_NAMESPACE_SOURCES = DETAILS_SOURCES | {
     413: dict(source="migrations/0413_project_namespaces.sql",
               sha384="492cc0b409fe77000d8a6520796bbc894e9c38a6390aef60c81a80a1375d95d29ce8fe6b1380a976d3b7c3be0d98ed7d"),
 }
+FEATURE_SOURCES = PROJECT_NAMESPACE_SOURCES | {
+    414: dict(source="migrations/0414_features.sql",
+              sha384="d6ec4f3ac6868299f1e3995378cc531834b0a6c607862812c570df7d382214ef3219be0eeeb4f806a544e281d0d1289f"),
+}
+ISSUE_NAMESPACE_SOURCES = FEATURE_SOURCES | {
+    415: dict(source="migrations/0415_issue_namespaces.sql",
+              sha384="a39bb65713580c9316edd61a76fb538eb2f5ce842ebc8dec00c4c805115a8c8818fc4bb2d6593a9e195c4c0f981648bf"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
                     (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES,
                      INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES, NAMESPACE_SOURCES, ARCHIVE_SOURCES,
-                     DETAILS_SOURCES, PROJECT_NAMESPACE_SOURCES)}
+                     DETAILS_SOURCES, PROJECT_NAMESPACE_SOURCES, FEATURE_SOURCES, ISSUE_NAMESPACE_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -386,6 +412,12 @@ def check_catalog(expected, rows):
         else:
             require(("column", "public", "projects", "project_namespace_id") not in rows,
                     "unexpected projects.project_namespace_id")
+        check_relation(rows, "features", FEATURE_CATALOG if 414 in expected else None)
+        if 415 in expected:
+            entries = [(key, rows.get(key)) for key in ISSUE_NAMESPACE_KEYS]
+            require(catalog_digest(entries) == ISSUE_NAMESPACE_CATALOG, "issues.namespace_id catalog mismatch")
+        else:
+            require(("column", "public", "issues", "namespace_id") not in rows, "unexpected issues.namespace_id")
     check_settings(expected, rows)
 
 
@@ -393,9 +425,18 @@ def check_project_namespaces(env):
     require(sql(env, PROJECT_NAMESPACES_VALID).strip() == b"t", "projects.project_namespace_id integrity mismatch")
 
 
+def check_issue_namespaces(env):
+    require(sql(env, ISSUE_NAMESPACES_VALID).strip() == b"t", "issues.namespace_id integrity mismatch")
+
+
 def check_empty_feature_gates(env):
     require(sql(env, "SELECT EXISTS (SELECT FROM public.feature_gates)").strip() == b"f",
             "feature_gates populated on fresh bootstrap")
+
+
+def check_empty_features(env):
+    require(sql(env, "SELECT EXISTS (SELECT FROM public.features)").strip() == b"f",
+            "features populated on fresh bootstrap")
 
 
 def compare(ce, rust):
@@ -704,9 +745,13 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
         check_catalog(expected, catalogs[1])
         if 413 in expected:
             check_project_namespaces(rust)
+        if 415 in expected:
+            check_issue_namespaces(rust)
         if 409 in expected:
             for item in (ce, rust):
                 check_empty_feature_gates(item)
+                if 414 in expected:
+                    check_empty_features(item)
         parent = ("id", "storage_id") if 408 in expected else "storage_id"
         native = scope(rust, "id", parent=parent) if baseline else scope(rust, "api_id")
         integrity = dict(ce=scope(ce, "id"), rust=native)

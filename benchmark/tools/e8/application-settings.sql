@@ -5,13 +5,18 @@ DO $$
 DECLARE
     settings regclass := to_regclass('public.application_settings');
     gates regclass := to_regclass('public.feature_gates');
+    features regclass := to_regclass('public.features');
     ns regclass := to_regclass('public.namespace_settings');
     frameworks regclass := to_regclass('public.compliance_management_frameworks');
     details regclass := to_regclass('public.namespace_details');
     columns_sha256 text;
-    project_namespaces boolean := (SELECT max(version)=413 FROM public._sqlx_migrations WHERE success);
+    latest bigint := (SELECT max(version) FROM public._sqlx_migrations WHERE success);
+    project_namespaces boolean := latest BETWEEN 413 AND 415;
 BEGIN
-    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 413) THEN
+    IF (latest IS NULL OR latest NOT IN (414,415)) AND features IS NOT NULL THEN
+        RAISE EXCEPTION 'Unexpected features before SQLx 414';
+    END IF;
+    IF latest IS NULL OR latest NOT BETWEEN 404 AND 415 THEN
         IF settings IS NOT NULL THEN
             RAISE EXCEPTION 'Unexpected application_settings before SQLx 404';
         END IF;
@@ -42,7 +47,7 @@ BEGIN
                    AND c.confrelid='public.oauth_applications'::regclass)))<>4 THEN
         RAISE EXCEPTION 'Invalid SQLx 404 application_settings shape';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 413) THEN
+    IF latest BETWEEN 409 AND 415 THEN
         IF NOT EXISTS (SELECT FROM pg_class WHERE oid=gates AND relkind='r' AND NOT relrowsecurity)
            OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
                                ORDER BY attnum)
@@ -63,7 +68,30 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 409 populated feature_gates';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 410 AND 413) THEN
+    IF latest IN (414,415) THEN
+        IF NOT EXISTS (SELECT FROM pg_class WHERE oid=features AND relkind='r' AND NOT relrowsecurity)
+           OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
+                               ORDER BY attnum)
+               FROM pg_attribute WHERE attrelid=features AND attnum>0 AND NOT attisdropped)
+               IS DISTINCT FROM ARRAY['id:bigint:t:t','key:character varying:t:f',
+                   'created_at:timestamp without time zone:t:f','updated_at:timestamp without time zone:t:f']
+           OR pg_get_serial_sequence('public.features','id') IS DISTINCT FROM 'public.features_id_seq'
+           OR (SELECT pg_get_expr(adbin,adrelid) FROM pg_attrdef WHERE adrelid=features AND adnum=1)
+               IS DISTINCT FROM 'nextval(''features_id_seq''::regclass)'
+           OR NOT EXISTS (SELECT FROM pg_sequence WHERE seqrelid=to_regclass('public.features_id_seq')
+                          AND seqtypid='bigint'::regtype AND seqstart=1 AND seqincrement=1 AND seqmin=1
+                          AND seqmax=9223372036854775807 AND seqcache=1 AND NOT seqcycle)
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=features AND contype='p' AND conkey=ARRAY[1]::smallint[])
+           OR NOT EXISTS (SELECT FROM pg_index WHERE indrelid=features AND indisvalid AND indisunique
+                          AND indexrelid=to_regclass('public.index_features_on_key')
+                          AND indkey='2'::int2vector AND indnkeyatts=1 AND indpred IS NULL) THEN
+            RAISE EXCEPTION 'Invalid SQLx 414 features shape';
+        END IF;
+        IF EXISTS (SELECT FROM public.features) THEN
+            RAISE EXCEPTION 'Cannot replay SQLx 414 populated features';
+        END IF;
+    END IF;
+    IF latest BETWEEN 410 AND 415 THEN
         IF (SELECT count(*) FROM pg_class WHERE oid IN (ns,frameworks) AND relkind='r' AND NOT relrowsecurity)<>2
            OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.namespaces'::regclass
                           AND tgname='sync_namespace_settings' AND tgenabled IN ('O','A')
@@ -96,7 +124,7 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 410 compliance frameworks';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 411 AND 413)
+    IF latest BETWEEN 411 AND 415
        AND NOT EXISTS (
            SELECT FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
            WHERE p.oid=to_regprocedure('public.forge_group_archived(bigint)')
@@ -108,7 +136,7 @@ BEGIN
        ) THEN
         RAISE EXCEPTION 'Invalid SQLx 411 group archive function';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 412 AND 413) THEN
+    IF latest BETWEEN 412 AND 415 THEN
         SELECT encode(sha256(convert_to(string_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),
                       attnotnull,atthasdef),',' ORDER BY attnum),'UTF8')),'hex')
         INTO columns_sha256 FROM pg_attribute WHERE attrelid=details AND attnum>0 AND NOT attisdropped;
@@ -177,6 +205,46 @@ BEGIN
     ELSIF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.projects'::regclass
                     AND attname='project_namespace_id' AND NOT attisdropped) THEN
         RAISE EXCEPTION 'Unexpected project namespaces before SQLx 413';
+    END IF;
+    IF latest=415 THEN
+        IF NOT EXISTS (
+            SELECT FROM pg_attribute a
+            JOIN pg_constraint c ON c.conrelid=a.attrelid AND c.conkey=ARRAY[a.attnum]
+            JOIN pg_index i ON i.indrelid=a.attrelid
+            JOIN pg_attribute iid ON iid.attrelid=a.attrelid AND iid.attname='iid'
+            WHERE a.attrelid='public.issues'::regclass AND a.attname='namespace_id'
+              AND a.atttypid='bigint'::regtype AND NOT a.attnotnull AND NOT a.atthasdef
+              AND c.conname='fk_c78fbacd64' AND c.contype='f' AND c.convalidated
+              AND c.confrelid='public.namespaces'::regclass AND c.confdeltype='c'
+              AND c.confkey=ARRAY[1]::smallint[] AND NOT c.condeferrable
+              AND i.indexrelid=to_regclass('public.index_issues_on_namespace_id_iid_unique')
+              AND i.indisvalid AND i.indisunique AND i.indnkeyatts=2 AND i.indpred IS NULL
+              AND i.indkey[0]=a.attnum AND i.indkey[1]=iid.attnum
+        ) OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.issues'::regclass
+            AND conname='check_c33362cd43' AND contype='c' AND convalidated
+            AND pg_get_constraintdef(oid)='CHECK ((namespace_id IS NOT NULL))')
+        OR (SELECT count(*) FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+            WHERE t.tgrelid='public.issues'::regclass AND t.tgenabled IN ('O','A')
+              AND p.oid=to_regprocedure('public.issue_project_pair()')
+              AND encode(sha256(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8')),'hex')
+                  ='87be74f8b279abe829cb8c9b6264767cb068f189dc0869d2bd4efd33504bfd3d'
+              AND pg_get_triggerdef(t.oid) IN (
+                  'CREATE TRIGGER assign_issue_namespace_guard BEFORE UPDATE OF namespace_id ON public.issues '
+                  'FOR EACH ROW WHEN (((new.namespace_id = old.namespace_id) AND (new.project_id <> old.project_id))) '
+                  'EXECUTE FUNCTION issue_project_pair(''mismatch'')',
+                  'CREATE TRIGGER assign_issue_project BEFORE INSERT OR UPDATE OF project_id, project_storage_id, '
+                  'namespace_id ON public.issues FOR EACH ROW EXECUTE FUNCTION issue_project_pair()'
+              ))<>2 THEN
+            RAISE EXCEPTION 'Invalid SQLx 415 issue namespaces';
+        END IF;
+        IF EXISTS (SELECT FROM public.issues i LEFT JOIN public.projects p
+                   ON p.id=i.project_id AND p.storage_id=i.project_storage_id
+                   WHERE p.project_namespace_id IS NULL OR i.namespace_id IS DISTINCT FROM p.project_namespace_id) THEN
+            RAISE EXCEPTION 'Inconsistent SQLx 415 issue namespace';
+        END IF;
+    ELSIF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.issues'::regclass
+                    AND attname='namespace_id' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'Unexpected issue namespaces before SQLx 415';
     END IF;
 END $$;
 ROLLBACK;

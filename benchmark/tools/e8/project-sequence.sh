@@ -1,10 +1,16 @@
 # shellcheck shell=bash
-# On 403–413, GitCrab writes the UUID and path through an invoker view.
+source "$(dirname "${BASH_SOURCE[0]}")/reverse/schema.sh"
+
+# Historical UUID layouts also serve forward-only fixtures outside the reverse replay set.
 native_project_relation() {
     local version
     version=$("$@" -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $version =~ ^[0-9]+$ ]] || return 1
-    if [[ $version == 40[3-9] || $version == 41[0-3] ]]; then echo forge_projects; else echo projects; fi
+    if [[ $version =~ ^[1-9][0-9]{0,2}$ ]] && (( version <= 400 )); then
+        echo projects
+    else
+        check_schema_version "$version" || return 1
+        echo forge_projects
+    fi
 }
 
 # Reserve deleted IDs across conversion so bookmarks cannot point to new objects.

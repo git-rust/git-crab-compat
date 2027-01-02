@@ -44,7 +44,7 @@ SELECT CASE
    OR EXISTS (SELECT FROM public.ci_pipelines WHERE trigger_id IS NOT NULL OR source='trigger')
    THEN '385 trigger history'
  WHEN EXISTS (SELECT FROM public.namespaces WHERE (parent_id IS NOT NULL
-              AND (kind IS DISTINCT FROM 'project' OR (SELECT max(version) FROM public._sqlx_migrations) IS DISTINCT FROM 413))
+              AND (kind IS DISTINCT FROM 'project' OR NOT EXISTS (SELECT FROM public._sqlx_migrations HAVING max(version) BETWEEN 413 AND 415)))
               OR shared_runners_enabled IS NOT TRUE OR allow_descendants_override_disabled_shared_runners IS NOT FALSE)
    THEN '386 group runner policy'
  WHEN EXISTS (SELECT FROM public.projects p WHERE p.shared_runners_enabled IS NOT TRUE
@@ -64,7 +64,7 @@ check_current_state() {
     dir=$(dirname "${BASH_SOURCE[0]}")/..
     source_sql -f "$dir/application-settings.sql" -f "$dir/project-references.sql" || return 1
     problem=$(source_sql <<'SQL'
-SELECT max(version) BETWEEN 403 AND 413 AS baseline, max(version)<408 AS uuid_issues
+SELECT max(version) BETWEEN 403 AND 415 AS baseline, max(version)<408 AS uuid_issues
 FROM public._sqlx_migrations WHERE success \gset
 SELECT CASE
 \if :baseline

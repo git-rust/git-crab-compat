@@ -26,7 +26,8 @@ jq -e --slurpfile c "$E7_CE_CREDS" --argjson git "$git_id" --argjson ui "$ui_id"
       [$c[0].reporter.username,$git],[$c[0].developer.username,$git],
       (if $ci!=null then [$c[0].owner.username,$ci] else empty end)
     ] | sort)' "$source/visits" >/dev/null
-target_db -v native_projects="$(native_project_relation target_db)" -v visits="$(<"$source/visits")" <<'SQL'
+native_projects=$(native_project_relation target_db) || return 1
+target_db -v native_projects="$native_projects" -v visits="$(<"$source/visits")" <<'SQL'
 INSERT INTO navigation_namespace_visits(username, project_id, visited_at)
 SELECT v.username,p.id,v.visited_at
 FROM json_to_recordset(:'visits'::json) v(username text, project bigint, visited_at timestamptz)

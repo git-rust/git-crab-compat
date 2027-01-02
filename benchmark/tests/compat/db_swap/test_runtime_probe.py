@@ -274,7 +274,7 @@ class Workers(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
-    baselines = [(version - 400, str(version)) for version in range(403, 414)]
+    baselines = [(version - 400, str(version)) for version in range(403, 416)]
 
     def setUp(self):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
@@ -314,7 +314,7 @@ class Runtime(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertIn("local", args[0])
         self.assertIn("public._sqlx_migrations", args[0][-1])
-        self.assertIn("max(version) BETWEEN 403 AND 413", args[0][-1])
+        self.assertIn("max(version) BETWEEN 403 AND 415", args[0][-1])
         for query in (args[0][-1], probe.CE_QUERY, exchange.WITNESS, exchange.RUST_WITNESS):
             self.assertIn("to_regclass('public.namespace_details')", query)
             self.assertIn("attname='project_namespace_id'", query)
@@ -450,7 +450,7 @@ class Runtime(unittest.TestCase):
                            dict(migrations=2), dict(migrations=float(count)),
                            *(dict(migrations=wrong) for wrong, _ in self.baselines if wrong != count),
                            dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
-                           dict(latest="414", migrations=14)):
+                           dict(latest="416", migrations=16)):
                 with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                     probe.verify(item | {"postgres": db | change}, "rust")
             del db["project_storage_id_type"]
@@ -472,6 +472,10 @@ class Runtime(unittest.TestCase):
                 settings.update(namespaces=4, namespace_details=4)
             if latest >= 413:
                 settings.update(project_namespaces=2, project_links_sha256="a"*64)
+            if latest >= 414:
+                settings["features_sha256"] = "c"*64
+            if latest >= 415:
+                settings["issue_links_sha256"] = "e"*64
             return settings
 
         for source in versions:
@@ -488,6 +492,8 @@ class Runtime(unittest.TestCase):
                         result = exchange.copy_rust(self.ce, Path("fixture"), "local", {})
                         expected = dest | {"source_postgres": source["postgres"]}
                         settings.pop("project_links_sha256", None)
+                        settings.pop("features_sha256", None)
+                        settings.pop("issue_links_sha256", None)
                         self.assertEqual(result, expected | settings)
                     else:
                         with self.assertRaisesRegex(RuntimeError, "Rust copy mismatch"):
@@ -503,6 +509,10 @@ class Runtime(unittest.TestCase):
                 changes.append({"namespace_details": 3, "namespaces": 3})
             if "project_namespaces" in settings:
                 changes.append({"project_links_sha256": "b"*64})
+            if "features_sha256" in settings:
+                changes.append({"features_sha256": "d"*64})
+            if "issue_links_sha256" in settings:
+                changes.append({"issue_links_sha256": "f"*64})
             for change in changes:
                 with (self.subTest(version=source["migration_latest"], change=change),
                       patch.object(exchange.subprocess, "check_output",
@@ -513,6 +523,55 @@ class Runtime(unittest.TestCase):
                         exchange.copy_rust(self.ce, Path("fixture"), "local", {})
                     docker.assert_not_called()
 
+    def test_issue_namespace_links_checked_on_ce_and_native_415_only(self):
+        for sql in (probe.NATIVE_QUERY, probe.CE_QUERY, exchange.WITNESS, exchange.RUST_WITNESS):
+            self.assertIn("to_regclass('public.issues')", sql)
+            self.assertIn("attname='namespace_id'", sql)
+        self.assertIn("max(version)<415", probe.NATIVE_QUERY)
+        native = dict(project_id_type="bigint", project_storage_id_type="uuid", projects=2,
+                      sqlx_table_before=True, rails_table_before=False, migration_successful=True,
+                      migration_count=15, migration_latest="415")
+        ce = dict(native, project_storage_id_type=None, sqlx_table_before=False, rails_table_before=True,
+                  migration_count=2071, migration_latest="20261112221109")
+        settings = dict(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True,
+                        namespace_details=4, namespaces=4, project_namespaces=2,
+                        project_links_sha256="a"*64, features_sha256="c"*64)
+        prior = dict(native, migration_count=14, migration_latest="414")
+        query = Mock(side_effect=[json.dumps(prior), json.dumps(settings)])
+        self.assertEqual(exchange.read_witness(query, "rust"), prior | settings)
+        self.assertNotIn("FROM public.issues", query.call_args.args[0])
+        for origin, row in (("ce", ce), ("rust", native)):
+            for change in ({}, dict(issue_links_sha256=None), dict(issue_links_sha256="invalid")):
+                query.side_effect = [json.dumps(row), json.dumps(settings | change)]
+                with self.subTest(origin=origin, change=change), self.assertRaisesRegex(RuntimeError, "issue_links"):
+                    exchange.read_witness(query, origin)
+            sql = query.call_args.args[0]
+            self.assertIn("LEFT JOIN public.projects p ON p.id=i.project_id", sql)
+            self.assertIn("i.namespace_id=p.project_namespace_id", sql)
+            self.assertIn("IS NOT TRUE)=0", sql)
+            self.assertEqual("i.project_id IS NULL" in sql, origin == "ce")
+            self.assertEqual("n.type='Group'" in sql, origin == "ce")
+            self.assertEqual("i.project_storage_id=p.storage_id" in sql, origin == "rust")
+
+    def test_feature_tables_and_private_copy_check_on_ce_and_native_414(self):
+        for sql in (probe.NATIVE_QUERY, probe.CE_QUERY, exchange.WITNESS, exchange.RUST_WITNESS):
+            self.assertIn("to_regclass('public.features')", sql)
+            self.assertIn("to_regclass('public.feature_gates')", sql)
+        self.assertIn("max(version)<414", probe.NATIVE_QUERY)
+        native = dict(project_id_type="bigint", project_storage_id_type="uuid", projects=2,
+                      sqlx_table_before=True, rails_table_before=False, migration_successful=True,
+                      migration_count=14, migration_latest="414")
+        ce = dict(native, project_storage_id_type=None, sqlx_table_before=False, rails_table_before=True,
+                  migration_count=2071, migration_latest="20261112221109")
+        settings = dict(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True,
+                        namespace_details=4, namespaces=4, project_namespaces=2, project_links_sha256="a"*64)
+        for origin, row in (("ce", ce), ("rust", native)):
+            for change in ({}, dict(features_sha256=None), dict(features_sha256="invalid")):
+                query = Mock(side_effect=[json.dumps(row), json.dumps(settings | change)])
+                with self.subTest(origin=origin, change=change), self.assertRaisesRegex(RuntimeError, "features"):
+                    exchange.read_witness(query, origin)
+                self.assertIn("FROM public.features", query.call_args.args[0])
+
     def test_project_namespace_links_checked_on_ce_and_native_413(self):
         native = dict(project_id_type="bigint", project_storage_id_type="uuid", projects=2,
                       sqlx_table_before=True, rails_table_before=False, migration_successful=True,
@@ -522,15 +581,17 @@ class Runtime(unittest.TestCase):
         settings = dict(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True,
                         namespace_details=4, namespaces=4, project_namespaces=2, project_links_sha256="a"*64)
         for origin, row, kind in (("ce", ce, "n.type='Project'"), ("rust", native, "n.kind='project'")):
-            query = Mock(side_effect=[json.dumps(row), json.dumps(settings)])
-            self.assertEqual(exchange.read_witness(query, origin), row | settings)
+            counts = dict(settings, features_sha256="c"*64, issue_links_sha256="e"*64) if origin == "ce" else settings
+            query = Mock(side_effect=[json.dumps(row), json.dumps(counts)])
+            self.assertEqual(exchange.read_witness(query, origin), row | counts)
             sql = query.call_args.args[0]
+            self.assertEqual("FROM public.features" in sql, origin == "ce")
             for clause in ("count(DISTINCT n.id)", "n.id=p.project_namespace_id", "n.parent_id=p.namespace_id",
                            "parent.id=p.namespace_id", kind):
                 self.assertIn(clause, sql)
             for change in (dict(project_namespaces=1), dict(project_namespaces=True),
                            dict(project_links_sha256=None), dict(project_links_sha256="invalid")):
-                query.side_effect = [json.dumps(row), json.dumps(settings | change)]
+                query.side_effect = [json.dumps(row), json.dumps(counts | change)]
                 with self.subTest(origin=origin, change=change), self.assertRaises(RuntimeError):
                     exchange.read_witness(query, origin)
 
@@ -545,7 +606,8 @@ class Runtime(unittest.TestCase):
         for origin, row in (("rust", native), ("ce", ce)):
             counts = {"namespaces": 5, "namespace_details": 4 if origin == "ce" else 5}
             if origin == "ce":
-                counts.update(project_namespaces=2, project_links_sha256="a"*64)
+                counts.update(project_namespaces=2, project_links_sha256="a"*64, features_sha256="c"*64,
+                              issue_links_sha256="e"*64)
             query = Mock(side_effect=[json.dumps(row), json.dumps(settings | counts)])
             self.assertEqual(exchange.read_witness(query, origin), row | settings | counts)
             self.assertIn("public.namespace_details", query.call_args.args[0])
@@ -583,13 +645,13 @@ class Runtime(unittest.TestCase):
         with patch.object(exchange, "docker"), patch.object(exchange, "check_storage", return_value={}):
             settings = dict(namespace_settings=2, compliance_management_frameworks=1, pg_trgm=True,
                             namespace_details=4, namespaces=6, project_namespaces=2)
-            private = dict(settings, project_links_sha256="a"*64)
+            private = dict(settings, project_links_sha256="a"*64, features_sha256="c"*64, issue_links_sha256="e"*64)
             pair = [json.dumps(row), json.dumps(private)]
             self.ce.pg.side_effect = pair * 2
             self.assertEqual(exchange.copy_ce(self.ce, "repos"), row | settings)
             for change in (dict(namespace_settings=1), dict(compliance_management_frameworks=0),
                            dict(pg_trgm=False), {"namespace_details": 3}, {"namespaces": 5},
-                           dict(project_links_sha256="b"*64)):
+                           dict(project_links_sha256="b"*64), dict(features_sha256="d"*64), dict(issue_links_sha256="f"*64)):
                 self.ce.pg.side_effect = [*pair, json.dumps(row), json.dumps(private | change)]
                 with self.subTest(change=change), self.assertRaises(RuntimeError):
                     exchange.copy_ce(self.ce, "repos")

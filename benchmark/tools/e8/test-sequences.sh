@@ -75,7 +75,20 @@ sql -c 'UPDATE forge._sqlx_migrations SET version=404'
 origin=ce dest=forge
 restore_project_sequence snapshot_sql "$origin" writer_sql "$dest" "$dir/project"
 [[ $(writer_sql -c "SELECT nextval('projects_id_seq')") == 10 ]]
-for version in 405 406 407 408 409 410 411 412 413; do
+for version in 405 406 407 408 409 410 411 412 413 414 415; do
     sql -c "UPDATE forge._sqlx_migrations SET version=$version"
     [[ $(project_sequence writer_sql forge) == 10 ]]
+done
+for version in 284 311 315 320 321 383 387 395 399 400; do
+    sql -c "UPDATE forge._sqlx_migrations SET version=$version"
+    [[ $(native_project_relation writer_sql) == projects ]]
+done
+for version in 401 402 416; do
+    sql -c "UPDATE forge._sqlx_migrations SET version=$version"
+    if native_project_relation writer_sql 2>"$dir/error" ||
+        project_sequence_name forge project writer_sql 2>"$dir/error"; then
+        echo "Unexpected project mapping for SQLx $version" >&2
+        exit 1
+    fi
+    grep -Fxq "Unsupported SQLx migration $version" "$dir/error"
 done

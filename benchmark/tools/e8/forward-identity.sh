@@ -5,7 +5,7 @@ capture_forward_identity() {
     users=$(jq -ce '[.[]|{id,username}]|select(length==4)' "$E7_CE_CREDS") || return 1
     projects=$(jq -ce '.projects' "$manifest") || return 1
     ce -v users="$users" -v projects="$projects" -v g="$(<"$source/group")" -v label="$E7_LABEL" \
-        -v project_namespaces="${4:-false}" -v current="$1" -v branches="${2:-false}" -v gates="${3:-false}" <<'SQL'
+        -v features="${5:-false}" -v project_namespaces="${4:-false}" -v current="$1" -v branches="${2:-false}" -v gates="${3:-false}" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
 \if :gates
@@ -60,6 +60,9 @@ SELECT jsonb_build_object('users',(SELECT jsonb_agg(u ORDER BY id) FROM people u
 \if :gates
     || jsonb_build_object('feature_gates_empty', NOT EXISTS (SELECT FROM public.feature_gates))
 \endif
+\if :features
+    || jsonb_build_object('features_empty', NOT EXISTS (SELECT FROM public.features))
+\endif
 FROM namespaces n WHERE n.type='Group' AND n.parent_id IS NULL AND n.state=2 AND n.id=(:'g'::jsonb->>'id')::bigint
   AND n.path=:'g'::jsonb->>'full_path' AND n.path=:'label'||'-team-deletion_scheduled-'||n.id
   AND n.shared_runners_enabled AND NOT n.allow_descendants_override_disabled_shared_runners
@@ -81,7 +84,7 @@ SQL
 check_forward_receipts() {
     local schema
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[0-3] ]] || return 0
+    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[0-5] ]] || return 0
     [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
        $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
         echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
@@ -91,7 +94,7 @@ check_forward_receipts() {
 
 forward_identity() {
     local native_projects=projects project_namespaces=false mapping
-    local schema snapshot current branches=false gates=false fresh=false file=${work:?}/identity.json
+    local schema snapshot current branches=false gates=false features=false fresh=false file=${work:?}/identity.json
     [[ $# == 1 && ( $1 == import || $1 == verify ) ]] || return 2
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
     case $schema in
@@ -99,20 +102,21 @@ forward_identity() {
         387) current=false ;;
         395|399) current=true ;;
         400) current=true; branches=true ;;
-        40[3-9]|41[0-3]) current=true; branches=true; native_projects=forge_projects ;;
+        40[3-9]|41[0-5]) current=true; branches=true; native_projects=forge_projects ;;
         *) echo 'Unsupported target schema for CE identity recovery.' >&2; return 1 ;;
     esac
-    if [[ $schema == 40[3-9] || $schema == 41[0-3] ]]; then
+    if [[ $schema == 40[3-9] || $schema == 41[0-5] ]]; then
         target_db -f tools/e8/application-settings.sql -f tools/e8/project-references.sql || return 1
     fi
-    if [[ $schema == 409 || $schema == 41[0-3] ]]; then gates=true; fi
-    if [[ $schema == 413 ]]; then project_namespaces=true; fi
+    if [[ $schema == 409 || $schema == 41[0-5] ]]; then gates=true; fi
+    if [[ $schema == 41[3-5] ]]; then project_namespaces=true; fi
+    if [[ $schema == 41[45] ]]; then features=true; fi
     if [[ -e $file ]]; then
         [[ -s $file ]] || return 1
         snapshot=$(<"$file")
     else
         [[ $1 == import && ! -e $work/SHA256SUMS ]] || return 1
-        snapshot=$(capture_forward_identity "$current" "$branches" "$gates" "$project_namespaces") || return 1
+        snapshot=$(capture_forward_identity "$current" "$branches" "$gates" "$project_namespaces" "$features") || return 1
         [[ -n $snapshot ]] || { echo 'Missing CE identity or unsupported source policy.' >&2; return 1; }
         fresh=true
     fi
@@ -128,14 +132,24 @@ forward_identity() {
             return 1
         }
     fi
-    if [[ $schema == 41[0-3] ]]; then
+    if [[ $features == true ]]; then
+        jq -e '.features_empty == true' <<<"$snapshot" >/dev/null || {
+            echo 'Missing proof of empty CE features.' >&2
+            return 1
+        }
+    fi
+    if [[ $schema == 41[0-5] ]]; then
         target_db -v schema="$schema" -v ce=false <tools/e8/namespace-settings.sql || return 1
         if [[ $fresh == true ]]; then
             ce -v schema="$schema" -v ce=true -v snapshot="$snapshot" <tools/e8/namespace-settings.sql || return 1
             snapshot=$(jq -ce --arg version "$schema" '.namespace_settings_default=true | .project_settings_absent=true
-                | if $version=="412" or $version=="413" then .namespace_details_checked=true else . end' <<<"$snapshot") || return 1
+                | if $version>="412" then .namespace_details_checked=true else . end
+                | if $version=="415" then .issue_namespaces_checked=true else . end' <<<"$snapshot") || return 1
         fi
-        if [[ $schema == 41[23] ]]; then
+        if [[ $schema == 415 ]]; then
+            jq -e '.issue_namespaces_checked == true' <<<"$snapshot" >/dev/null || return 1
+        fi
+        if [[ $schema == 41[2-5] ]]; then
             jq -e '.namespace_details_checked == true and (.users | length) == 4 and (.projects | length) == 4
                 and ([.group, .users[].parent, .projects[].own] |
                     all(.[]; type == "number" and . > 0 and . == floor and . <= 9223372036854775807)
