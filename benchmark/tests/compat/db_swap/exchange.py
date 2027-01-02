@@ -8,7 +8,7 @@ import threading
 import time
 
 import runtime_probe
-from compare import valid_project_identity
+from compare import LEGACY_PROJECT_ERROR, PROJECT_STORAGE_ERROR, valid_project_identity
 from lab import DB, PG, REPOS, SOCKET, docker, readiness_timer
 
 
@@ -158,7 +158,6 @@ def signatures(log):
         r'(?:ActiveRecord|PG|ActiveModel|ActiveSupport|ActionController|Rack|Redis)::[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*',
         r'(?:while executing migration \d+: )?(?:error returned from database: )?(?:(?<!of )relation|column|type|schema|table|constraint|index) "[a-zA-Z0-9_.]+" (?:already exists|does not exist)',
         r'column [a-zA-Z0-9_.]+ does not exist',
-        r'incompatible schema: projects.id is bigint, GitCrab requires UUID',
         r"unknown attribute '[a-z_0-9]+' for SwapIssue",
         r'(?:SQLSTATE[ =:]*)[A-Z0-9]{5}\b',
         r'(?:serde_json|JSON::ParserError|SerializationFailure|SerializationError|DecodeError|ColumnDecode|deserialization error|error decoding column|invalid input syntax for type [a-z]+)',
@@ -166,6 +165,10 @@ def signatures(log):
     text = log.decode(errors="replace") if isinstance(log, bytes) else log
     text = text.replace('\\"', '"')
     hits = {hit for p in patterns for hit in re.findall(p, text)}
+    for line in text.splitlines():
+        error = line.strip().removeprefix("Error: ")
+        if error in (LEGACY_PROJECT_ERROR, PROJECT_STORAGE_ERROR):
+            hits.add(error)
     hits = {hit for hit in hits if not any(other != hit and other.endswith(hit) for other in hits)}
 
     # Add these after suffix deduplication so a separate missing-table error

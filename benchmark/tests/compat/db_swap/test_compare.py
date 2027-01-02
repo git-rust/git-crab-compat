@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from compare import ci_summary, normalize, report
+from exchange import signatures
 
 
 def copy_witness(label):
@@ -116,6 +117,27 @@ class Comparison(unittest.TestCase):
         self.assertNotIn(marker, json.dumps(summary))
         for label in ("B", "C"):
             self.assertNotIn("codes", summary["runs"][label])
+
+    def test_ci_summary_distinguishes_project_schema_refusals(self):
+        legacy = "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+        current = legacy + " storage_id and a verified migration history"
+        marker = "synthetic-private-marker"
+        for reason, code in ((current, "project_storage_and_history_required"), (legacy, "projects_id_bigint")):
+            with self.subTest(code=code):
+                errors = signatures(f"{marker}\nError: {reason}\r\n".encode())
+                self.assertEqual(errors, [reason])
+                self.runs["B"] = dict(started=False, errors=errors)
+                summary = ci_summary(self.evaluate())
+                self.assertFalse(summary["passed"])
+                self.assertEqual(summary["runs"]["B"]["startup"], "startup failed")
+                self.assertEqual(summary["runs"]["B"]["codes"], [code])
+                self.assertNotIn(marker, json.dumps(summary))
+        unknown = [legacy + " " + marker, current + marker, current.replace("projects.id", "projectsXid")]
+        self.assertEqual(signatures("\n".join(unknown)), [])
+        self.runs["B"] = dict(started=False, errors=unknown)
+        summary = ci_summary(self.evaluate())
+        self.assertNotIn("codes", summary["runs"]["B"])
+        self.assertNotIn(marker, json.dumps(summary))
 
     def test_ci_summary_lists_only_known_seed_fields_without_values_or_indices(self):
         marker = "synthetic-private-marker"

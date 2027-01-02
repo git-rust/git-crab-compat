@@ -592,11 +592,14 @@ def report(data, outdir):
     return result
 
 
+LEGACY_PROJECT_ERROR = "incompatible schema: projects.id is bigint, GitCrab requires UUID"
+PROJECT_STORAGE_ERROR = LEGACY_PROJECT_ERROR + " storage_id and a verified migration history"
 _CI_SIGNATURES = {
     "B": (
         ("errors", 'while executing migration 1: error returned from database: relation "projects" already exists',
          "projects_already_exists"),
-        ("errors", "incompatible schema: projects.id is bigint, GitCrab requires UUID", "projects_id_bigint"),
+        ("errors", LEGACY_PROJECT_ERROR, "projects_id_bigint"),
+        ("errors", PROJECT_STORAGE_ERROR, "project_storage_and_history_required"),
     ),
     "C": (
         ("errors", "Rails unavailable, last HTTP status 502", "rails_502"),
