@@ -180,8 +180,10 @@ def signatures(log):
     """Emit exception classes, SQLSTATE and identifier-only diagnostics, never SQL or values."""
     patterns = [
         r'(?:ActiveRecord|PG|ActiveModel|ActiveSupport|ActionController|Rack|Redis)::[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*',
-        r'\b(?:while executing migration \d+: )?(?:error returned from database: )?'
-        r'(?:(?<!of )relation|column|type|schema|table|constraint|index) "[a-zA-Z0-9_.]+" (?:already exists|does not exist)\b',
+        (
+            r'\b(?:while executing migration \d+: )?(?:error returned from database: )?'
+            r'(?:(?<!of )relation|column|type|schema|table|constraint|index) "[a-zA-Z0-9_.]+" (?:already exists|does not exist)\b'
+        ),
         r'column [a-zA-Z0-9_.]+ does not exist',
         r"unknown attribute '[a-z_0-9]+' for SwapIssue",
         r'(?:SQLSTATE[ =:]*)[A-Z0-9]{5}\b',
