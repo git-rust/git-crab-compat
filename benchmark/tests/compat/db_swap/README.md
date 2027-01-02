@@ -47,8 +47,8 @@ and QA inventory sizes are context only. They do not measure executed scenarios 
 
 The copy witness checks the project keys and migration history before replay. B requires CE's Rails history, a bigint `projects.id` and no `storage_id` or SQLx ledger before startup.
 C requires successful SQLx history and no Rails ledger. GitCrab through migration 400 uses a UUID project key.
-Schemas ending at 403 through 409 use a bigint project key and a separate UUID `storage_id`. Each requires every SQLx version from 401 to the recorded endpoint exactly once.
-The 409 profile requires nine migrations ending with `0409_feature_gates.sql`. A 408 receipt covers only its original eight migrations. The history check alone cannot verify the transfer of feature gate data or CE startup.
+Schemas ending at 403 through 410 use a bigint project key and a separate UUID `storage_id`. Each requires every SQLx version from 401 to the recorded endpoint exactly once.
+The 410 profile adds `0410_namespace_settings.sql` and requires `pg_trgm`. For CE and GitCrab 410, the driver checks the extension and compares row counts in `namespace_settings` and `compliance_management_frameworks` before and after each copy. A missing table or a failed query blocks the transfer. Earlier GitCrab profiles omit these counts. Matching counts alone cannot verify individual values or CE startup.
 For these schemas the managed driver checks the migration paths and SHA-384 checksums against the reviewed files before computing the candidate digest.
 When the seed runtime is recorded, the migration count and latest version in the copy must match that runtime.
 Older reports without any history fields retain the original B bigint and C UUID checks. A partial set of history fields blocks replay credit.

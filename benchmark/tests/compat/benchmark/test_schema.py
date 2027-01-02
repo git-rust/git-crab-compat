@@ -13,7 +13,7 @@ from snapshot import CheckpointError
 class SchemaTests(unittest.TestCase):
     def test_project_profile_distinguishes_exact_histories(self):
         histories = tuple(schema.PROJECT_PROFILES.values())
-        self.assertEqual([max(history) for history in histories], [403, 404, 405, 406, 407, 408, 409])
+        self.assertEqual([max(history) for history in histories], [403, 404, 405, 406, 407, 408, 409, 410])
         for end, expected in enumerate(histories, 403):
             self.assertEqual(list(expected), list(range(401, end+1)))
             self.assertEqual({k: histories[-1][k] for k in expected}, expected)

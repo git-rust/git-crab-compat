@@ -89,6 +89,8 @@ class PostgreSQL(unittest.TestCase):
         values = ",".join(f"({v},true,decode('{expected[v]['sha384']}','hex'))" for v in sorted(expected, reverse=True))
         sql(self.env, "CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);"
             + "INSERT INTO _sqlx_migrations VALUES " + values)
+        if 410 in expected:
+            sql(self.env, "CREATE EXTENSION pg_trgm WITH SCHEMA public")
         if schema.project_baseline(expected):
             sql(self.env, "ALTER TABLE projects ADD COLUMN storage_id uuid DEFAULT gen_random_uuid() UNIQUE")
             with self.assertRaises(ValueError):
@@ -101,6 +103,10 @@ class PostgreSQL(unittest.TestCase):
         pg = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         runtime_probe.verify_catalog(pg, "rust")
         self.assertEqual(pg["sqlx_sha256"], pin)
+        if 410 in expected:
+            sql(self.env, "DROP EXTENSION pg_trgm")
+            with self.assertRaisesRegex(ValueError, "PostgreSQL extensions"):
+                runtime_probe.verify_catalog(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY)), "rust")
         first = min(expected)
         sql(self.env, f"UPDATE _sqlx_migrations SET checksum=decode(repeat('ff',48),'hex') WHERE version={first}")
         changed = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
@@ -220,11 +226,13 @@ class PostgreSQL(unittest.TestCase):
                 delta = [(r["kind"], r["relation"], r["object"], r["fields"])
                          for r in schema.compare(previous, rows)["changes"]]
                 self.assertEqual(delta, deltas[version])
+            if version == 410:
+                self.check_namespace_settings(db, applied, previous, rows)
             previous = rows
             for other in schema.PROJECT_PROFILES.values():
-                changes = (applied.keys() ^ other.keys()) & deltas.keys()
+                changes = (applied.keys() ^ other.keys()) & (deltas.keys() | {410})
                 if changes:
-                    reason = "feature_gates" if changes == {409} else "project_id"
+                    reason = {409: "feature_gates", 410: "namespace_settings"}.get(min(changes), "project_id")
                     with self.assertRaisesRegex(CheckpointError, reason):
                         schema.check_catalog(other, rows)
             for table in (*tables, "project_group_links", "integrations", "issues"):
@@ -260,6 +268,27 @@ class PostgreSQL(unittest.TestCase):
 
             if version == 409:
                 self.check_feature_gates(db, applied, rows)
+
+    def check_namespace_settings(self, db, applied, previous, rows):
+        changes = schema.compare(previous, rows)["changes"]
+        self.assertEqual(len(changes), 171)
+        self.assertTrue(all(change["status"] == "rust_only" for change in changes))
+        for table, count in (("namespace_settings", 142), ("compliance_management_frameworks", 25),
+                             ("feature_gates", 11)):
+            entries = [key for key in rows if key[1] == "public" and key[2] in (table, table + "_id_seq")]
+            self.assertEqual(len(entries), count)
+            for key in entries:
+                with self.subTest(key=key, missing=True), self.assertRaisesRegex(CheckpointError, table):
+                    schema.check_catalog(applied, {k: v for k, v in rows.items() if k != key})
+                with self.subTest(key=key, missing=False), self.assertRaisesRegex(CheckpointError, table):
+                    schema.check_catalog(applied, rows | {key: {}})
+        extension = ("extension", "public", "", "pg_trgm")
+        with self.assertRaisesRegex(CheckpointError, "pg_trgm"):
+            schema.check_catalog(applied, {k: v for k, v in rows.items() if k != extension})
+        sql(db, "INSERT INTO accounts(username, token_digest) VALUES('probe', sha256('probe'))")
+        self.assertEqual(sql(db, "SELECT count(*) FROM namespace_settings s JOIN namespaces n ON n.id=s.namespace_id "
+                             "WHERE n.personal_owner='probe'").strip(), b"1")
+        schema.check_catalog(applied, schema.inventory(db))
 
     def check_feature_gates(self, db, applied, rows):
         frozen = dict(db, PGOPTIONS="-c default_transaction_read_only=on")
