@@ -64,10 +64,11 @@ CI history table in 401, its constraints in 402 and instance defaults in
 403. `baseline_401_404` also requires `0404_application_settings.sql`.
 `baseline_401_405` requires all four files plus `0405_project_references.sql`.
 `baseline_401_406` adds `0406_project_group_links.sql` to those five files.
+`baseline_401_407` requires all six plus `0407_integration_project_id.sql`.
 Each file path and SHA-384 must match the [reviewed profile](schema.py)
 exactly. A partial or mixed baseline stops the probe before it opens a lab.
 The probe checks the applied history and project column types against the
-candidate profile at setup and after each start. All four baseline profiles read
+candidate profile at setup and after each start. All baseline profiles read
 numeric IDs from `public.projects.id` and join pipeline and repository
 records by the UUID `storage_id`.
 

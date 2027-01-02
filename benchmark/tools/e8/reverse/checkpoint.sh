@@ -31,7 +31,7 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 failed_migrations=$(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success')
 [[ $failed_migrations == 0 ]]
 standalone_required=0
-if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-6] ]]; then
+if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-7] ]]; then
     standalone_required=1
     (cd "$CHECKPOINT" && grep -E '^[0-9a-f]{64}  forge-deliveries[.]json$' SHA256SUMS | sha256sum --quiet -c -)
 fi

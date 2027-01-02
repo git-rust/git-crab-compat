@@ -274,7 +274,7 @@ class Workers(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
-    baselines = ((3, "403"), (4, "404"), (5, "405"), (6, "406"))
+    baselines = ((3, "403"), (4, "404"), (5, "405"), (6, "406"), (7, "407"))
 
     def setUp(self):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
@@ -441,7 +441,7 @@ class Runtime(unittest.TestCase):
                            dict(migrations=2), dict(migrations=float(count)),
                            *(dict(migrations=wrong) for wrong, _ in self.baselines if wrong != count),
                            dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
-                           dict(latest="407", migrations=7)):
+                           dict(latest="408", migrations=8)):
                 with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                     probe.verify(item | {"postgres": db | change}, "rust")
             del db["project_storage_id_type"]

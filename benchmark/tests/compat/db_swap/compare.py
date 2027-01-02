@@ -12,7 +12,7 @@ TARGETS = {
     "C": "CE on GitCrab data",
 }
 PAIRS = {"seed": ("ce", "rust"), "replay": ("B", "C")}
-MAX_NATIVE_VERSION = 406
+MAX_NATIVE_VERSION = 407
 REST_CASES = frozenset(json.loads(Path(__file__).with_name("rest-cases.json").read_text()))
 PRIVATE = re.compile(
     r"(^|_)(emails?|password|passwd|secret|tokens?|credentials?|cookie|authorization|"

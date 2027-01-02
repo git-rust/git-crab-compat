@@ -81,12 +81,13 @@ class History(unittest.TestCase):
         fresh = conversion.BASELINE_SOURCES
         paths = ("migrations/0401_schema.sql", "migrations/0402_integrity.sql", "migrations/0403_defaults.sql",
                  "migrations/0404_application_settings.sql", "migrations/0405_project_references.sql",
-                 "migrations/0406_project_group_links.sql")
-        for end in (403, 404, 405, 406):
+                 "migrations/0406_project_group_links.sql", "migrations/0407_integration_project_id.sql")
+        for count in range(3, len(paths) + 1):
+            end = 400 + count
             profile = f"baseline_401_{end}"
             manifest = ci.schema.PROJECT_PROFILES[profile]
             self.assertEqual(pins(manifest), (profile, {
-                path: ledger.digest(f"{candidate}:{path}".encode()) for path in paths[:end-400]}))
+                path: ledger.digest(f"{candidate}:{path}".encode()) for path in paths[:count]}))
             for version in manifest:
                 with self.subTest(end=end, changed=version), self.assertRaises(ValueError):
                     pins(manifest | {version: dict(manifest[version], sha384="0"*96)})

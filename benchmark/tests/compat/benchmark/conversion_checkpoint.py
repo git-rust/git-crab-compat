@@ -163,9 +163,10 @@ def classify(result, version, count):
                          "missing E8 evidence")
         return "accepted"
     snapshot.require(result.returncode == 1 and not result.stdout, "reverse gate failed")
+    pinned = ", ".join(map(str, conversion.PINNED[:-1]))
     messages = {
         f"Unsupported SQLx migration {version}\nReverse conversion requires a complete SQLx history "
-        "ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405 or 406.": "unsupported",
+        f"ending at 284-311 or 315-320, or a pinned tree at {pinned} or {conversion.PINNED[-1]}.": "unsupported",
         f"SQLx migration history does not match the supported GitCrab schema through {version}.": "history",
         "Cannot replay unexpected wiki page on CE": "wiki",
         "Cannot replay migration state on CE": "migration_runs",
