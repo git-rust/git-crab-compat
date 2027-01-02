@@ -57,10 +57,10 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411):
+        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412):
             self.assertIn(end, conversion.PINNED)
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 412):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 413):
             self.assertNotIn(end, conversion.PINNED)
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
@@ -138,7 +138,10 @@ class Conversion(unittest.TestCase):
         archive = namespaces | {411: dict(source="migrations/0411_group_archived.sql",
                                           sha384="a801f986db0db70d3c38cc75780a9fc9309dfc9f1f52ef6d"
                                                  "34499130a8eb46b24ea8c1b43bf63b6fff54776daee77aaa")}
-        extensions = (settings, references, links, integrations, issues, gates, namespaces, archive)
+        details = archive | {412: dict(source="migrations/0412_namespace_details.sql",
+                                       sha384="9f9593f2e98cb4d273f94c250c1bbff37025339af8b6af13"
+                                              "18269aff9339efb3440c214018e4ffc6e0cc91386a87fcc6")}
+        extensions = (settings, references, links, integrations, issues, gates, namespaces, archive, details)
         for manifest in extensions:
             end = max(manifest)
             with self.subTest(end=end):
@@ -215,7 +218,7 @@ class Conversion(unittest.TestCase):
             return b"t" if any(marker in sql for marker in (
                 "resource_group_id IS NOT NULL", "migration_runs", "FROM public.application_settings",
                 "FROM public.feature_gates", "public.namespace_settings", "public.compliance_management_frameworks",
-                "FROM public.namespaces WHERE default_branch_name IS NOT NULL")) else b"f"
+                "public.namespace_details", "FROM public.namespaces WHERE default_branch_name IS NOT NULL")) else b"f"
 
         old = conversion.contents(query, 301)
         self.assertEqual(old["nonreplayable"], [])
@@ -238,11 +241,13 @@ class Conversion(unittest.TestCase):
             dict(version=410, table="compliance_management_frameworks", column=None),
             dict(version=410, table="namespace_settings", column=None)])
         self.assertEqual(conversion.contents(query, 411), conversion.contents(query, 410))
-        for end in (410, 411):
+        self.assertEqual(conversion.contents(query, 412)["nonreplayable"], [
+            *conversion.contents(query, 411)["nonreplayable"], dict(version=412, table="namespace_details", column=None)])
+        for end in (410, 411, 412):
             clean = conversion.contents(lambda sql: b"0" if sql.startswith("SELECT count") else b"f", end)
             self.assertEqual(clean["nonreplayable"], [])
             self.assertEqual(clean["complete_shape"], "not_checked")
-        for end in (406, 407, 408, 409, 410, 411):
+        for end in (406, 407, 408, 409, 410, 411, 412):
             self.assertIn(dict(version=398, table="project_group_links", column=None),
                           conversion.contents(lambda sql: b"t" if "project_group_links" in sql else query(sql),
                                               end)["nonreplayable"])

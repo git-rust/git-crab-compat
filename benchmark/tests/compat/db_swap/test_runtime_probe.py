@@ -274,7 +274,7 @@ class Workers(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
-    baselines = [(version - 400, str(version)) for version in range(403, 412)]
+    baselines = [(version - 400, str(version)) for version in range(403, 413)]
 
     def setUp(self):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
@@ -314,7 +314,10 @@ class Runtime(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertIn("local", args[0])
         self.assertIn("public._sqlx_migrations", args[0][-1])
-        self.assertIn("max(version) BETWEEN 403 AND 411", args[0][-1])
+        self.assertIn("max(version) BETWEEN 403 AND 412", args[0][-1])
+        for query in (args[0][-1], probe.CE_QUERY, exchange.WITNESS, exchange.RUST_WITNESS):
+            self.assertIn("to_regclass('public.namespace_details')", query)
+            self.assertIn("relkind IN ('r','p') AND relpersistence='p'", query)
         self.assertEqual(kwargs["env"], env)
         self.assertEqual(kwargs["timeout"], 20)
 
@@ -446,7 +449,7 @@ class Runtime(unittest.TestCase):
                            dict(migrations=2), dict(migrations=float(count)),
                            *(dict(migrations=wrong) for wrong, _ in self.baselines if wrong != count),
                            dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
-                           dict(latest="412", migrations=12)):
+                           dict(latest="413", migrations=13)):
                 with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                     probe.verify(item | {"postgres": db | change}, "rust")
             del db["project_storage_id_type"]
@@ -458,14 +461,25 @@ class Runtime(unittest.TestCase):
         row = dict(postgres="160016", project_id_type="bigint", project_storage_id_type="uuid",
                    sqlx_table_before=True, rails_table_before=False, migration_successful=True)
         versions = [dict(row, migration_count=count, migration_latest=latest) for count, latest in self.baselines]
-        settings = dict(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True)
+
+        def settings_for(version):
+            latest = int(version["migration_latest"])
+            if latest < 410:
+                return {}
+            settings = {"namespace_settings": 3, "compliance_management_frameworks": 0, "pg_trgm": True}
+            if latest >= 412:
+                settings.update(namespaces=4, namespace_details=4)
+            return settings
+
         for source in versions:
-            extra = [json.dumps(settings)] if int(source["migration_latest"]) >= 410 else []
+            settings = settings_for(source)
+            extra = [json.dumps(settings)] if settings else []
             for dest in versions:
                 with (self.subTest(source=source["migration_latest"], dest=dest["migration_latest"]),
                       patch.object(exchange.subprocess, "check_output", side_effect=[json.dumps(source), *extra, b"dump"]),
                       patch.object(exchange, "docker") as docker, patch.object(exchange, "check_storage", return_value={})):
-                    restored = [json.dumps(settings)] if int(dest["migration_latest"]) >= 410 else []
+                    copied = settings_for(dest)
+                    restored = [json.dumps(copied)] if copied else []
                     self.ce.pg.side_effect = [None, None, json.dumps(dest), *restored]
                     if source == dest:
                         result = exchange.copy_rust(self.ce, Path("fixture"), "local", {})
@@ -477,17 +491,47 @@ class Runtime(unittest.TestCase):
                         docker.assert_not_called()
 
         for source in versions:
-            if int(source["migration_latest"]) < 410:
+            settings = settings_for(source)
+            if not settings:
                 continue
-            for field in ("namespace_settings", "compliance_management_frameworks"):
-                with (self.subTest(version=source["migration_latest"], field=field),
+            changes = [{"namespace_settings": 2}, {"compliance_management_frameworks": 2}]
+            if "namespace_details" in settings:
+                changes.append({"namespace_details": 3, "namespaces": 3})
+            for change in changes:
+                with (self.subTest(version=source["migration_latest"], change=change),
                       patch.object(exchange.subprocess, "check_output",
                                    side_effect=[json.dumps(source), json.dumps(settings), b"dump"]),
                       patch.object(exchange, "docker") as docker):
-                    self.ce.pg.side_effect = [None, None, json.dumps(source), json.dumps(settings | {field: 2})]
+                    self.ce.pg.side_effect = [None, None, json.dumps(source), json.dumps(settings | change)]
                     with self.assertRaisesRegex(RuntimeError, "Rust copy mismatch"):
                         exchange.copy_rust(self.ce, Path("fixture"), "local", {})
                     docker.assert_not_called()
+
+    def test_namespace_details_checked_only_for_ce_and_native_412(self):
+        native = {"project_id_type": "bigint", "project_storage_id_type": "uuid", "sqlx_table_before": True,
+                  "rails_table_before": False, "migration_count": 12, "migration_latest": "412",
+                  "migration_successful": True}
+        ce = native | {"project_storage_id_type": None, "sqlx_table_before": False, "rails_table_before": True,
+                       "migration_count": 2071, "migration_latest": "20261112221109"}
+        settings = {"namespace_settings": 3, "compliance_management_frameworks": 0, "pg_trgm": True}
+        for origin, row in (("rust", native), ("ce", ce)):
+            counts = {"namespaces": 5, "namespace_details": 4 if origin == "ce" else 5}
+            query = Mock(side_effect=[json.dumps(row), json.dumps(settings | counts)])
+            self.assertEqual(exchange.read_witness(query, origin), row | settings | counts)
+            self.assertIn("public.namespace_details", query.call_args.args[0])
+            invalid = [{}, {"namespaces": 5}, {"namespace_details": 5},
+                       counts | {"namespace_details": 0}, counts | {"namespaces": True}]
+            if origin == "rust":
+                invalid.append(counts | {"namespace_details": 4})
+            for change in invalid:
+                query.side_effect = [json.dumps(row), json.dumps(settings | change)]
+                with self.subTest(origin=origin, change=change), self.assertRaises(RuntimeError):
+                    exchange.read_witness(query, origin)
+        for latest in (410, 411):
+            row = native | {"migration_count": latest - 400, "migration_latest": str(latest)}
+            query.side_effect = [json.dumps(row), json.dumps(settings)]
+            self.assertEqual(exchange.read_witness(query, "rust"), row | settings)
+            self.assertNotIn("public.namespace_details", query.call_args.args[0])
 
     def test_rails_and_legacy_sqlx_histories_cannot_change_sides(self):
         for origin, count, latest, wrong in (("ce", 2071, "20261112221109", "403"), ("rust", 347, "399", "403"),
@@ -506,11 +550,13 @@ class Runtime(unittest.TestCase):
                    sqlx_table_before=False, rails_table_before=True, migration_count=2071,
                    migration_latest="20261112221109", migration_successful=True)
         with patch.object(exchange, "docker"), patch.object(exchange, "check_storage", return_value={}):
-            settings = dict(namespace_settings=2, compliance_management_frameworks=1, pg_trgm=True)
+            settings = dict(namespace_settings=2, compliance_management_frameworks=1, pg_trgm=True,
+                            namespace_details=4, namespaces=6)
             pair = [json.dumps(row), json.dumps(settings)]
             self.ce.pg.side_effect = pair * 2
             self.assertEqual(exchange.copy_ce(self.ce, "repos"), row | settings)
-            for change in (dict(namespace_settings=1), dict(compliance_management_frameworks=0), dict(pg_trgm=False)):
+            for change in (dict(namespace_settings=1), dict(compliance_management_frameworks=0),
+                           dict(pg_trgm=False), {"namespace_details": 3}, {"namespaces": 5}):
                 self.ce.pg.side_effect = [*pair, json.dumps(row), json.dumps(settings | change)]
                 with self.subTest(change=change), self.assertRaises(RuntimeError):
                     exchange.copy_ce(self.ce, "repos")

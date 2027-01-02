@@ -92,13 +92,13 @@ for badges, deploy tokens, Pages deployments and snippets. SQLx 406 adds
 `0406_project_group_links.sql` for project shares. SQLx 407 adds
 `0407_integration_project_id.sql` for integrations. SQLx 408 adds
 `0408_issue_projects.sql` for issue project references. Keep the GitCrab
-`application_settings` table empty throughout the exchange on 404–411.
+`application_settings` table empty throughout the exchange on 404–412.
 SQLx 409 adds `0409_feature_gates.sql`. Both sides must have empty
 `feature_gates` tables because the converters cannot transfer those rows.
 SQLx 410 adds `0410_namespace_settings.sql`. SQLx 411 changes only the
-group archive lookup in `0411_group_archived.sql`. Both versions apply
-the same [namespace settings
-check](namespace-settings.sql), which restricts the fixture to SQL defaults.
+group archive lookup in `0411_group_archived.sql`. SQLx 412 adds
+`0412_namespace_details.sql`. On 410–412 the [namespace settings
+check](namespace-settings.sql) restricts the fixture to SQL defaults.
 Both sides need settings for the four personal namespaces and the group.
 The four CE project namespaces must have no settings rows. A row with
 all SQL defaults still represents state the converter cannot preserve.
@@ -110,15 +110,21 @@ Both differ from the SQL defaults (`false` and `NULL`, respectively). Either
 value blocks this profile until the converter can preserve the setting.
 The synthetic SQL checks do not establish that a CE-created group passes.
 
+SQLx 412 also requires one `namespace_details` row for each of the five
+GitCrab and nine selected CE namespaces, including the four CE projects.
+Both converters [check these rows](namespace-settings.sql)
+without copying custom details. Forward recovery requires the original
+`identity.json` with `namespace_details_checked` set to `true`.
+
 Use a local checkout of the candidate revision for both startup paths. The [reverse converter](reverse/README.md)
 checks the selected migration tree and every SHA-384 checksum before replay.
 
 For historical candidates, complete histories ending at 284–311 or
 315–320 remain eligible. The exact trees at 387, 395, 399 and 400
 require 336, 343, 347 and 348 checksums respectively. There is no
-migration 393. Keep these histories separate from 403–411.
+migration 393. Keep these histories separate from 403–412.
 
-For SQLx 400 and 403–411, leave the CE fixture group's default branch unset. Every
+For SQLx 400 and 403–412, leave the CE fixture group's default branch unset. Every
 GitCrab `namespaces.default_branch_name` value must be `NULL` in both
 conversion directions. Even an empty string blocks conversion.
 

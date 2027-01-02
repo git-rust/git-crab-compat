@@ -23,6 +23,10 @@ SETTINGS_COLUMNS = "593038073f837d66c4ed04874366e7e8537f8b924ff2ae7ad83b28beb854
 GATE_CATALOG = "76e15d7deffc2db3493f28b96c78a1d94506c7b06ea5f6c22bef251ad7feb8b2"
 NAMESPACE_CATALOG = "b30a68e5d469f5aa88dde49864e2d1c26d76ec35bd6519456abf14cf1d85527e"
 FRAMEWORK_CATALOG = "919adca097e4b45a0e10f1c0a8df4d86d21c748f4c5c6e51adb95b4587e9724c"
+DETAILS_CATALOG = "7d945fb29f63c7d65fe41a855b14818182c4d0bef877710524081693044a4ddb"
+DETAILS_SYNC = "ff7235e3c6bc5eebf74d32371fd15b13979546a1e113f773e89d68af98929141"
+DETAILS_TRIGGER = ("CREATE TRIGGER sync_namespace_details AFTER INSERT OR UPDATE OF description, deletion_marked_at "
+                   "ON public.namespaces FOR EACH ROW EXECUTE FUNCTION forge_sync_namespace_details()")
 ARCHIVE_410 = "4a51f056ecc5a427d4372b3699be5457dd10b509333b70c2ae136c9818d9cb73"
 ARCHIVE_411 = "cd7e9e32d0b1b60c500a952385a89d8321c8170e8ee569714d196b039a0bffd1"
 BACKGROUND = {
@@ -72,9 +76,14 @@ ARCHIVE_SOURCES = NAMESPACE_SOURCES | {
     411: dict(source="migrations/0411_group_archived.sql",
               sha384="a801f986db0db70d3c38cc75780a9fc9309dfc9f1f52ef6d34499130a8eb46b24ea8c1b43bf63b6fff54776daee77aaa"),
 }
+DETAILS_SOURCES = ARCHIVE_SOURCES | {
+    412: dict(source="migrations/0412_namespace_details.sql",
+              sha384="9f9593f2e98cb4d273f94c250c1bbff37025339af8b6af1318269aff9339efb3440c214018e4ffc6e0cc91386a87fcc6"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
                     (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES,
-                     INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES, NAMESPACE_SOURCES, ARCHIVE_SOURCES)}
+                     INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES, NAMESPACE_SOURCES, ARCHIVE_SOURCES,
+                     DETAILS_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -314,6 +323,13 @@ def check_catalog(expected, rows):
             require(archive == dict(kind="f", result="boolean",
                                     definition_sha256=ARCHIVE_411 if 411 in expected else ARCHIVE_410),
                     "forge_group_archived definition mismatch")
+        check_relation(rows, "namespace_details", DETAILS_CATALOG if 412 in expected else None)
+        if 412 in expected:
+            sync = rows.get(("function", "public", "", "forge_sync_namespace_details()"))
+            require(sync == dict(kind="f", result="trigger", definition_sha256=DETAILS_SYNC),
+                    "forge_sync_namespace_details definition mismatch")
+            trigger = rows.get(("trigger", "public", "namespaces", "sync_namespace_details"))
+            require(trigger == dict(enabled="O", definition=DETAILS_TRIGGER), "sync_namespace_details trigger mismatch")
     check_settings(expected, rows)
 
 

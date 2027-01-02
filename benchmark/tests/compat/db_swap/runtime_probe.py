@@ -27,8 +27,11 @@ PROJECT = """
     WHERE c.oid=to_regclass('public.projects') AND c.relkind IN ('r','p') AND c.relpersistence='p'
       AND a.attname='id' AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
 """
-CE_SUCCESS = "to_regclass('public._sqlx_migrations') IS NULL"
+DETAILS_TABLE = """EXISTS (SELECT FROM pg_catalog.pg_class
+    WHERE oid=to_regclass('public.namespace_details') AND relkind IN ('r','p') AND relpersistence='p')"""
+CE_SUCCESS = f"to_regclass('public._sqlx_migrations') IS NULL AND {DETAILS_TABLE}"
 NATIVE_SUCCESS = f"""to_regclass('public.schema_migrations') IS NULL
+    AND (max(version)<412 OR {DETAILS_TABLE})
     AND bool_and(success IS TRUE AND checksum IS NOT NULL AND octet_length(checksum)=48)
     AND (max(version)<=400 OR (
         min(version)=401 AND max(version) BETWEEN 403 AND {MAX_NATIVE_VERSION}
