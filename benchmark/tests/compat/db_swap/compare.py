@@ -606,7 +606,12 @@ _CI_SIGNATURES = {
         ("errors", "Rails unavailable, last HTTP status 502", "rails_502"),
         ("errors", "ActiveRecord::StatementInvalid", "statement_invalid"),
         ("errors", "PG::UndefinedTable", "undefined_table"),
-        ("errors", 'relation "application_settings" does not exist', "missing_application_settings"),
+        *(("errors", f'relation "{table}" does not exist', f"missing_{table}") for table in (
+            "application_settings", "application_setting_terms", "appearances", "schema_migrations",
+            "ar_internal_metadata", "features", "feature_gates", "users", "user_preferences",
+            "organizations", "organization_settings", "organization_users", "organization_isolations",
+            "namespaces", "namespace_settings", "routes", "redirect_routes", "plans", "gitlab_subscriptions",
+        )),
         ("read", "column projects.path does not exist", "missing_projects_path"),
         ("write", "unknown attribute 'author_id' for SwapIssue", "unknown_issue_author"),
     ),

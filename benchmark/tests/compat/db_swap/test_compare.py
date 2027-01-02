@@ -118,6 +118,36 @@ class Comparison(unittest.TestCase):
         for label in ("B", "C"):
             self.assertNotIn("codes", summary["runs"][label])
 
+    def test_ci_summary_classifies_only_known_rails_relations_on_target_c(self):
+        self.runs["C"] = dict(started=False, errors=[])
+        result = self.evaluate()
+        marker = "synthetic_private_42"
+        for table in ("users", "application_setting_terms", "schema_migrations", "organizations",
+                      "organization_isolations", "namespaces", "routes", "feature_gates"):
+            errors = signatures('ActiveRecord::StatementInvalid: PG::UndefinedTable: '
+                                f'relation "{table}" does not exist\n{marker}')
+            result["runs"]["C"]["errors"] = errors + errors
+            summary = ci_summary(result)
+            self.assertEqual(summary["runs"]["C"]["codes"],
+                             [f"missing_{table}", "statement_invalid", "undefined_table"])
+            self.assertFalse(summary["passed"])
+            self.assertNotIn(marker, json.dumps(summary))
+
+        known = 'relation "users" does not exist'
+        result["runs"]["C"]["errors"] = signatures(f'PG::UndefinedTable: ({known}).')
+        self.assertEqual(ci_summary(result)["runs"]["C"]["codes"], ["missing_users", "undefined_table"])
+        result["runs"]["B"]["errors"] = [known]
+        result["runs"]["C"]["probes"] = {"read": [known]}
+        result["runs"]["C"]["errors"] = signatures(
+            f'PG::UndefinedTable: relation "{marker}" does not exist\n'
+            f'relation "{marker}.users" does not exist\nrelation "users_{marker}" does not exist\n'
+            f'{marker}{known}\n{known}{marker}'
+        ) + [known + marker, marker + known]
+        summary = ci_summary(result)
+        self.assertNotIn("codes", summary["runs"]["B"])
+        self.assertEqual(summary["runs"]["C"]["codes"], ["undefined_table"])
+        self.assertNotIn(marker, json.dumps(summary))
+
     def test_ci_summary_distinguishes_project_schema_refusals(self):
         legacy = "incompatible schema: projects.id is bigint, GitCrab requires UUID"
         current = legacy + " storage_id and a verified migration history"
