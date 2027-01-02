@@ -163,16 +163,22 @@ if [[ $fixture_version == 40[3-6] ]]; then
                 "ALTER TABLE $table ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE"
         done
     fi
+    change='ALTER TABLE project_group_links DROP CONSTRAINT project_group_links_project_id_fkey,
+        ADD CONSTRAINT project_group_links_project_id_fkey FOREIGN KEY(project_id) REFERENCES'
+    parent='projects(storage_id)'
     if [[ $fixture_version == 406 ]]; then
+        parent='projects(id)'
         deny_current 'Invalid SQLx 406 project references' \
             'ALTER TABLE project_group_links ALTER COLUMN project_id DROP NOT NULL' \
             'ALTER TABLE project_group_links ALTER COLUMN project_id SET NOT NULL'
-        change='ALTER TABLE project_group_links DROP CONSTRAINT project_group_links_project_id_fkey,
-            ADD CONSTRAINT project_group_links_project_id_fkey FOREIGN KEY(project_id) REFERENCES'
-        for target in 'projects(id)' 'projects(id) ON DELETE CASCADE NOT VALID' 'namespaces(id) ON DELETE CASCADE'; do
-            deny_current 'Invalid SQLx 406 project references' "$change $target" "$change projects(id) ON DELETE CASCADE"
-        done
+        deny_current 'Invalid SQLx 406 project references' \
+            "$change namespaces(id) ON DELETE CASCADE" "$change $parent ON DELETE CASCADE"
     fi
+    for clause in '' 'ON DELETE CASCADE NOT VALID' 'ON UPDATE CASCADE ON DELETE CASCADE' \
+                  'ON DELETE CASCADE DEFERRABLE' 'MATCH FULL ON DELETE CASCADE'; do
+        deny_current "Invalid SQLx $fixture_version project references" \
+            "$change $parent $clause" "$change $parent ON DELETE CASCADE"
+    done
     future=407
 else
     failed=388

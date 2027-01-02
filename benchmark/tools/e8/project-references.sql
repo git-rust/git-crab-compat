@@ -20,6 +20,7 @@ BEGIN
         WHERE t.relnamespace='public'::regnamespace
           AND c.conname=t.relname||'_project_id_fkey'
           AND c.contype='f' AND c.convalidated AND c.confdeltype='c'
+          AND c.confupdtype='a' AND NOT c.condeferrable AND c.confmatchtype='s'
           AND a.attname='project_id' AND a.attnotnull=spec.required
           AND c.confrelid='public.projects'::regclass
           AND p.attname=CASE WHEN version>=spec.numeric_since THEN 'id' ELSE 'storage_id' END
