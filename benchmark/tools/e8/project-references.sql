@@ -1,14 +1,16 @@
 -- Resolve numeric references to the storage UUID used by the E8 map.
-SELECT CASE WHEN max(version) BETWEEN 403 AND 407 THEN 'forge_projects' ELSE 'projects' END AS native_projects,
-       CASE WHEN max(version) BETWEEN 405 AND 407 THEN 'api_id' ELSE 'id' END AS snippet_ref,
-       CASE WHEN max(version)=407 THEN 'api_id' ELSE 'id' END AS integration_ref
+SELECT CASE WHEN max(version) BETWEEN 403 AND 408 THEN 'forge_projects' ELSE 'projects' END AS native_projects,
+       CASE WHEN max(version) BETWEEN 405 AND 408 THEN 'api_id' ELSE 'id' END AS snippet_ref,
+       CASE WHEN max(version) BETWEEN 407 AND 408 THEN 'api_id' ELSE 'id' END AS integration_ref,
+       CASE WHEN max(version)=408 THEN 'api_id' ELSE 'id' END AS issue_ref,
+       CASE WHEN max(version)=408 THEN 'forge_issues' ELSE 'issues' END AS native_issues
 FROM public._sqlx_migrations WHERE success \gset
 
 DO $$
 DECLARE
     version bigint := (SELECT max(version) FROM public._sqlx_migrations WHERE success);
 BEGIN
-    IF version BETWEEN 403 AND 407 AND (
+    IF version BETWEEN 403 AND 408 AND (
         SELECT count(*)
         FROM pg_catalog.pg_constraint c
         JOIN pg_catalog.pg_class t ON t.oid=c.conrelid
@@ -28,6 +30,29 @@ BEGIN
           AND a.atttypid=CASE WHEN version>=spec.numeric_since THEN 'bigint'::regtype ELSE 'uuid'::regtype END
           AND p.atttypid=a.atttypid
     ) <> 6 THEN
+        RAISE EXCEPTION 'Invalid SQLx % project references', version;
+    END IF;
+    IF version=408 AND (
+        NOT EXISTS (SELECT FROM pg_catalog.pg_class v JOIN pg_catalog.pg_attribute a ON a.attrelid=v.oid
+                    WHERE v.oid=to_regclass('public.forge_issues') AND v.relkind='v'
+                      AND v.reloptions @> ARRAY['security_invoker=true']
+                      AND a.attname='project_id' AND a.atttypid='uuid'::regtype)
+        OR (SELECT count(*) FROM pg_catalog.pg_constraint c
+            JOIN pg_catalog.pg_attribute i ON i.attrelid=c.conrelid AND i.attname='project_id'
+            JOIN pg_catalog.pg_attribute s ON s.attrelid=c.conrelid AND s.attname='project_storage_id'
+            JOIN pg_catalog.pg_attribute p ON p.attrelid=c.confrelid AND p.attname='id'
+            JOIN pg_catalog.pg_attribute u ON u.attrelid=c.confrelid AND u.attname='storage_id'
+            WHERE c.conrelid=to_regclass('public.issues') AND c.confrelid=to_regclass('public.projects')
+              AND i.attnotnull AND s.attnotnull AND i.atttypid='bigint'::regtype AND s.atttypid='uuid'::regtype
+              AND p.atttypid=i.atttypid AND u.atttypid=s.atttypid
+              AND c.contype='f' AND c.convalidated AND c.confdeltype='c'
+              AND c.confupdtype='a' AND NOT c.condeferrable AND c.confmatchtype='s'
+              AND (c.conname,c.conkey,c.confkey) IN (
+                ('issues_project_id_fkey',ARRAY[i.attnum],ARRAY[p.attnum]),
+                ('issues_project_storage_id_fkey',ARRAY[s.attnum],ARRAY[u.attnum]),
+                ('issues_project_pair_fkey',ARRAY[i.attnum,s.attnum],ARRAY[p.attnum,u.attnum])))
+           <> 3
+    ) THEN
         RAISE EXCEPTION 'Invalid SQLx % project references', version;
     END IF;
 END $$;

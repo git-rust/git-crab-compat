@@ -90,17 +90,18 @@ override. Start with a fresh GitCrab database. SQLx 403 requires exactly
 adds `0404_application_settings.sql`. SQLx 405 adds `0405_project_references.sql`
 for badges, deploy tokens, Pages deployments and snippets. SQLx 406 adds
 `0406_project_group_links.sql` for project shares. SQLx 407 adds
-`0407_integration_project_id.sql` for integrations. Keep the GitCrab
-`application_settings` table empty throughout the exchange on 404–407.
+`0407_integration_project_id.sql` for integrations. SQLx 408 adds
+`0408_issue_projects.sql` for issue project references. Keep the GitCrab
+`application_settings` table empty throughout the exchange on 404–408.
 Use a local checkout of the candidate revision for both startup paths. The [reverse converter](reverse/README.md)
 checks the selected migration tree and every SHA-384 checksum before replay.
 
 For historical candidates, complete histories ending at 284–311 or
 315–320 remain eligible. The exact trees at 387, 395, 399 and 400
 require 336, 343, 347 and 348 checksums respectively. There is no
-migration 393. Keep these histories separate from 403–407.
+migration 393. Keep these histories separate from 403–408.
 
-For SQLx 400 and 403–407, leave the CE fixture group's default branch unset. Every
+For SQLx 400 and 403–408, leave the CE fixture group's default branch unset. Every
 GitCrab `namespaces.default_branch_name` value must be `NULL` in both
 conversion directions. Even an empty string blocks conversion.
 

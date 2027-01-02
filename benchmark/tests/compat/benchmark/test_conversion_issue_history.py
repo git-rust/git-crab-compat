@@ -48,6 +48,7 @@ class ImportHistory(unittest.TestCase):
         self.folder = folder/"ce"
         self.accounts = keys.expected(self.folder, self.raw)
         self.item = history.plan(self.folder, self.raw, self.accounts)
+        self.profile = self.enterContext(patch("conversion_grants.project_profile", return_value="baseline_401_408"))
         self.before = stored(self.item)
         self.after = closed(self.before)
 
@@ -86,6 +87,12 @@ class ImportHistory(unittest.TestCase):
             pg.return_value = ledger.encode(moved)
             history.control(self.home, {}, self.item, self.before)
             self.assertIn("ROLLBACK", pg.call_args.args[-1])
+            self.assertIn("p.id=i.project_storage_id AND p.api_id=i.project_id", pg.call_args.args[-1])
+            self.profile.return_value = "baseline_401_407"
+            history.control(self.home, {}, self.item, self.before)
+            self.assertIn("p.id=i.project_id", pg.call_args.args[-1])
+            self.assertIn("storage_id AS id,id AS api_id", pg.call_args.args[-1])
+            self.assertNotIn("project_storage_id", pg.call_args.args[-1])
             with patch.object(history, "reconcile"), self.assertRaisesRegex(ValueError, "undetected"):
                 history.control(self.home, {}, self.item, self.before)
             for wrong in (self.before, closed(moved)):
@@ -137,7 +144,7 @@ class ImportHistory(unittest.TestCase):
         mapping = b"synthetic mapping"
         (self.home/"mapped-users.tsv").write_bytes(mapping)
         self.enterContext(patch.object(history.local, "verify_database"))
-        self.enterContext(patch.object(history.local, "pg", side_effect=map(ledger.encode, snapshots)))
+        self.pg = self.enterContext(patch.object(history.local, "pg", side_effect=map(ledger.encode, snapshots)))
         self.cli = self.enterContext(patch.object(history.snapshot, "invoke"))
         start = self.enterContext(patch.object(history.readers, "prepare"))
         start.return_value = lambda: nullcontext(tuple())
@@ -159,6 +166,9 @@ class ImportHistory(unittest.TestCase):
     def test_retry_and_restart_keep_target_identity_without_reporting_private_history(self):
         result = self.run_history(self.snapshots())
         self.assertEqual(self.cli.call_count, 3)
+        for call in self.pg.call_args_list:
+            self.assertIn("p.id=i.project_storage_id AND p.api_id=i.project_id", call.args[-1])
+            self.assertIn("m.target_project=p.id AND m.source_project=p.api_id", call.args[-1])
         for call in self.cli.call_args_list:
             self.assertIn("import-issues", call.args)
             self.assertIn(self.folder/"issues", call.args)

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import conversion_grants as grants
 import conversion_keys as keys
 import conversion_upload as uploads
 import ledger
@@ -165,8 +166,10 @@ class Attachment(unittest.TestCase):
         with self.assertRaises(ValueError):
             uploads.reconcile(row | dict(target=None), deleted)
 
-    def replay(self, rejection):
-        (self.home/"mapped-users.tsv").write_bytes(self.mapping)
+    def replay(self, rejection, profile):
+        home = self.home/profile
+        home.mkdir()
+        (home/"mapped-users.tsv").write_bytes(self.mapping)
         regular = uploads.expected(self.item) | dict(target=21)
         changed = uploads.expected(self.item, altered=True) | dict(target=21)
         removed = uploads.expected(self.item, removed=True) | dict(target=None)
@@ -176,24 +179,32 @@ class Attachment(unittest.TestCase):
         results.insert(2, rejection)
 
         def read(env, query):
-            return ledger.encode(observations.pop(0)) if query == uploads.READBACK else b"1"
+            if query in (uploads.FLIP, uploads.REMOVE):
+                return b"1"
+            relation = "public.projects" if profile == "legacy_0239" else grants.BASELINE_PROJECTS
+            self.assertIn(f"JOIN {relation} p ON p.id=m.project_id", query)
+            return ledger.encode(observations.pop(0))
 
-        with (patch.object(uploads.lab.local, "verify_database"),
+        with (patch.object(grants, "project_profile", return_value=profile),
+              patch.object(uploads.lab.local, "verify_database"),
               patch.object(uploads.lab.local, "pg", side_effect=read),
               patch.object(uploads.snapshot, "invoke", side_effect=results) as run):
-            summary = uploads.exercise(self.home, {}, self.home/"candidate", self.item, self.mapping)
+            summary = uploads.exercise(home, {}, home/"candidate", self.item, self.mapping)
         self.assertEqual(len(observations), 0)
         self.assertEqual(run.call_count, 4)
         self.assertNotIn(SECRET, str(run.call_args_list))
         return summary
 
     def test_corruption_control_and_local_removal_without_private_data(self):
-        result = self.replay(SimpleNamespace(returncode=1, stderr=b"stored upload bytes differ from the export"))
-        self.assertIs(result["corruption_refused"], True)
-        self.assertIs(result["removal_preserved"], True)
-        for private in (SECRET, self.item.owner, DATA.decode().strip(), ledger.digest(DATA)):
-            self.assertNotIn(private, str(result))
+        rejection = SimpleNamespace(returncode=1, stderr=b"stored upload bytes differ from the export")
+        for profile in grants.PROJECTS:
+            with self.subTest(profile=profile):
+                result = self.replay(rejection, profile)
+                self.assertIs(result["corruption_refused"], True)
+                self.assertIs(result["removal_preserved"], True)
+                for private in (SECRET, self.item.owner, DATA.decode().strip(), ledger.digest(DATA)):
+                    self.assertNotIn(private, str(result))
 
     def test_unrelated_failure_cannot_stand_in_for_corrupt_content(self):
         with self.assertRaises(ValueError):
-            self.replay(SimpleNamespace(returncode=1, stderr=b"database unavailable"))
+            self.replay(SimpleNamespace(returncode=1, stderr=b"database unavailable"), "legacy_0239")

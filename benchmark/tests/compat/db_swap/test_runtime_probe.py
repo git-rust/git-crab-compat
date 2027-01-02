@@ -274,7 +274,7 @@ class Workers(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
-    baselines = ((3, "403"), (4, "404"), (5, "405"), (6, "406"), (7, "407"))
+    baselines = ((3, "403"), (4, "404"), (5, "405"), (6, "406"), (7, "407"), (8, "408"))
 
     def setUp(self):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
@@ -314,6 +314,7 @@ class Runtime(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertIn("local", args[0])
         self.assertIn("public._sqlx_migrations", args[0][-1])
+        self.assertIn("max(version) BETWEEN 403 AND 408", args[0][-1])
         self.assertEqual(kwargs["env"], env)
         self.assertEqual(kwargs["timeout"], 20)
 
@@ -441,7 +442,7 @@ class Runtime(unittest.TestCase):
                            dict(migrations=2), dict(migrations=float(count)),
                            *(dict(migrations=wrong) for wrong, _ in self.baselines if wrong != count),
                            dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
-                           dict(latest="408", migrations=8)):
+                           dict(latest="409", migrations=9)):
                 with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                     probe.verify(item | {"postgres": db | change}, "rust")
             del db["project_storage_id_type"]

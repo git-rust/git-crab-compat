@@ -58,9 +58,9 @@ maximum raises `2200H`. The serial controls also replace, remove and redirect
 the default while retaining ownership. A separate control damages two
 API IDs without changing project counts, the maximum or UUID joins.
 
-The baselines starting at 401 separate the numeric allocator from the UUID used by
-issues. A restricted role exercises the `forge_projects` view before and
-after receiving table grants. The test rolls back a write with distinct
+The baselines starting at 401 separate the numeric project ID allocator
+from the repository UUID. A restricted role exercises the `forge_projects`
+view before and after receiving table grants. The test rolls back a write with distinct
 slug and title values. It then removes physical columns while keeping
 the view, and finally removes the view to isolate each query dependency.
 
@@ -78,13 +78,25 @@ Migration 405 moves `project_id` in `badges`, `deploy_tokens`,
 `projects.id`. Migration 406 makes the same change for `project_group_links`
 and 407 for `integrations`.
 D02 and D03 check the type, nullability and validated foreign key with
-cascading deletion. Only `pages_deployments` and `project_group_links`
-require a project. The PostgreSQL test checks that 405 changes exactly
-four column types and four foreign key definitions. For 406 it checks the
-column position and type, the foreign key, the `project_grants` view and
-the membership expiry and unshare functions. For 407 it checks the column
+cascading deletion. Of these six tables, only `pages_deployments` and
+`project_group_links` require a project. The PostgreSQL test checks that
+405 changes exactly four column types and four foreign key definitions.
+For 406 it checks the column position and type, the foreign key, the
+`project_grants` view and the membership expiry and unshare functions.
+For 407 it checks the column
 type, the foreign key and the definitions of the four functions that select
 integration settings or clear related deliveries, hook logs and command accounts.
+
+Migration 408 requires both `issues.project_id` (bigint) and
+`issues.project_storage_id` (UUID). D02 and D03 check the two individual
+foreign keys and the composite reference to `projects(id, storage_id)`.
+Each must be validated and cascade on deletion. Both tables must have a
+primary key on `id`. A unique constraint alone fails the check.
+Earlier baselines require the UUID in `issues.project_id` and reject
+the extra storage column.
+The PostgreSQL control pairs a valid ID with another project's UUID.
+The integrity check must count one orphan even though both projects exist.
+Reusing an issue IID across different projects remains valid.
 
 The background migration test uses small local tables by default. To run the same
 control on the complete pinned CE DDL, with real Rails source markers and synthetic
@@ -149,10 +161,9 @@ use explicit read-only transactions. Teardown happens before any report is writt
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
   Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
   `projects.api_id` for allocation and `projects.name` for the slug. For
-  the 401–403, 401–404, 401–405, 401–406 and 401–407 histories, B probes the internal
-  aliases in `forge_projects`. The physical `projects.id` allocates bigint IDs
-  and `issues.project_id` references
-  `projects.storage_id`. C reads `projects.id`, `projects.path` and
+  complete histories starting at 401 and ending at 403–408, B probes
+  the internal aliases in `forge_projects`. The physical `projects.id`
+  allocates bigint IDs. C reads `projects.id`, `projects.path` and
   `issues.author_id` directly. A prepared query leaves the correctness of
   stored paths, display names and author pairs unverified.
 * `integrity` distinguishes project-local IID collisions from valid reuse across projects.

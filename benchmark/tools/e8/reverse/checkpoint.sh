@@ -31,7 +31,7 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 failed_migrations=$(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success')
 [[ $failed_migrations == 0 ]]
 standalone_required=0
-if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-7] ]]; then
+if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-8] ]]; then
     standalone_required=1
     (cd "$CHECKPOINT" && grep -E '^[0-9a-f]{64}  forge-deliveries[.]json$' SHA256SUMS | sha256sum --quiet -c -)
 fi
@@ -70,11 +70,11 @@ if (( schema >= 356 )); then echo 'delivery_effects|2' >>expected.counts; fi
 # a different author or an unsupported description edit fails the inventory.
 echo null > issue-edit
 if (( schema >= 297 )); then
-    source_sql -v label="$E7_LABEL" <<'SQL' >issue-edit
+    source_sql -v label="$E7_LABEL" -f "$base/../project-references.sql" -f - <<'SQL' >issue-edit
 SELECT json_build_object('issue',i.id,'iid',i.iid,'author',e.author,
     'old_title',e.old_title,'new_title',e.new_title,
     'created_at',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
-FROM issue_edit_events e JOIN issues i ON i.id=e.issue_id JOIN :"native_projects" p ON p.id=i.project_id
+FROM issue_edit_events e JOIN issues i ON i.id=e.issue_id JOIN :"native_projects" p ON p.:"issue_ref"=i.project_id
 WHERE p.name=:'label'||'-ui' AND i.title=:'label'||'-forge' AND e.author=i.author AND e.author=p.owner
     AND e.old_title='Origin pending' AND e.new_title=i.title
     AND isfinite(e.created_at) AND e.created_at>=i.created_at;

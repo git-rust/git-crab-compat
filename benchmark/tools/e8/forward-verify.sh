@@ -152,7 +152,7 @@ jq -es --slurpfile target "$work/transitions" '[.[].resource_state_events[]|[.id
 
 
 failure=relations
-target_db -v native_projects="$native_projects" <<'SQL' > "$work/links.json"
+target_db -f tools/e8/project-references.sql -f - <<'SQL' > "$work/links.json"
 SELECT json_build_object(
     'schema',(SELECT max(version) FROM _sqlx_migrations WHERE success),
     'accounts',(SELECT json_agg(json_build_array(source_user,api_id) ORDER BY source_user)
@@ -160,7 +160,7 @@ SELECT json_build_object(
     'projects',(SELECT json_agg(json_build_array(m.source_id,p.api_id,p.id) ORDER BY p.api_id)
         FROM gitlab_repository_import_projects m JOIN :"native_projects" p ON p.id=m.target_project AND p.api_id=m.source_id),
     'issues',(SELECT json_agg(json_build_array(m.source_issue,i.id,i.iid) ORDER BY i.id)
-        FROM gitlab_issue_imports m JOIN issues i ON i.id=m.issue_id AND i.project_id=m.target_project),
+        FROM gitlab_issue_imports m JOIN :"native_issues" i ON i.id=m.issue_id AND i.project_id=m.target_project),
     'reviews',(SELECT json_agg(json_build_array(m.source_review,r.api_id,r.iid))
         FROM gitlab_review_imports m JOIN reviews r ON r.id=m.review_id AND r.project_id=m.target_project),
     'notes',(SELECT json_agg(json_build_array(n.source_note,c.id)) FROM gitlab_review_note_imports n
@@ -171,7 +171,7 @@ SELECT json_build_object(
         AND m.sha256=u.sha256 JOIN gitlab_account_imports a ON a.username=u.uploaded_by),
     'hooks',(SELECT json_agg(json_build_array(m.source_id,h.id,e.id)) FROM gitlab_project_webhook_imports m
         JOIN project_webhooks h ON m.target_hook=h.id JOIN project_webhook_events e ON e.hook_id=h.id),
-    'subscriptions',(SELECT count(*) FROM thread_subscriptions s JOIN issues i
+    'subscriptions',(SELECT count(*) FROM thread_subscriptions s JOIN :"native_issues" i
         ON i.project_id=s.project_id AND i.iid=s.issue_iid WHERE NOT s.subscribed),
     'unvalidated',(SELECT count(*) FROM pg_constraint WHERE contype='f' AND NOT convalidated));
 SQL

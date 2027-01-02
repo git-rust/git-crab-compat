@@ -678,7 +678,7 @@ class Comparison(unittest.TestCase):
         witness = self.runs["C"]["witness"]
         witness.update(project_id_type="bigint", project_storage_id_type="uuid",
                        rails_table_before=False, migration_successful=True)
-        histories = ((3, "403"), (4, "404"), (5, "405"), (6, "406"), (7, "407"))
+        histories = ((3, "403"), (4, "404"), (5, "405"), (6, "406"), (7, "407"), (8, "408"))
         for origin in histories:
             pg["migrations"], pg["latest"] = origin
             for copied in histories:
@@ -715,8 +715,8 @@ class Comparison(unittest.TestCase):
         witness.update(project_storage_id_type="uuid", rails_table_before=False,
                        migration_count=3, migration_latest="403", migration_successful=True)
         for field, values in (("project_storage_id_type", (None, "bigint")),
-                              ("migration_count", (2, 4, 5, 6, 7, 3.0)),
-                              ("migration_latest", ("400", "402", "404", "405", "406", "407", 403)),
+                              ("migration_count", (2, 4, 5, 6, 7, 8, 3.0)),
+                              ("migration_latest", ("400", "402", "404", "405", "406", "407", "408", 403)),
                               ("migration_successful", (False, 1)),
                               ("rails_table_before", (True, 0))):
             valid = witness.pop(field)
@@ -727,8 +727,10 @@ class Comparison(unittest.TestCase):
                     self.assert_copy_blocked("C", "copy")
             witness[field] = valid
 
-        witness.update(migration_count=8, migration_latest="408")
-        self.assert_copy_blocked("C", "copy")
+        for count, latest in ((7, "408"), (8, "407"), (9, "409")):
+            with self.subTest(count=count, latest=latest):
+                witness.update(migration_count=count, migration_latest=latest)
+                self.assert_copy_blocked("C", "copy")
 
     def test_native_ce_and_uuid_gitcrab_require_consistent_origin_evidence(self):
         for label, latest in (("B", "20261112221109"), ("C", "400")):

@@ -51,10 +51,10 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407):
+        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408):
             self.assertIn(end, conversion.PINNED)
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 408):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 409):
             self.assertNotIn(end, conversion.PINNED)
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
@@ -120,7 +120,10 @@ class Conversion(unittest.TestCase):
         integrations = links | {407: dict(source="migrations/0407_integration_project_id.sql",
                                           sha384="82607ed2021f1aa27aed3d7088a6389ccfe4dcb38866e994"
                                                  "e07892062d5d47862878fbc185ad8d804a04af3fa21047a0")}
-        extensions = (settings, references, links, integrations)
+        issues = integrations | {408: dict(source="migrations/0408_issue_projects.sql",
+                                           sha384="1d1d29d08e51e8531205b27465ccc8ca03e4097529cf9786"
+                                                  "ee7f1589a20180521e780564185c2f250c3b56b5de35fd5e")}
+        extensions = (settings, references, links, integrations, issues)
         for manifest in extensions:
             end = max(manifest)
             with self.subTest(end=end):
@@ -211,7 +214,7 @@ class Conversion(unittest.TestCase):
         self.assertEqual(conversion.contents(query, 403), conversion.contents(query, 400))
         self.assertEqual(conversion.contents(query, 404)["nonreplayable"], [
             *conversion.contents(query, 403)["nonreplayable"], dict(version=404, table="application_settings", column=None)])
-        for end in (406, 407):
+        for end in (406, 407, 408):
             self.assertIn(dict(version=398, table="project_group_links", column=None),
                           conversion.contents(lambda sql: b"t" if "project_group_links" in sql else query(sql),
                                               end)["nonreplayable"])

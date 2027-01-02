@@ -11,7 +11,7 @@ python3 -B driver.py run compat.benchmark.test_conversion_checkpoint --timeout 9
 python3 -B tests/compat/benchmark/conversion_checkpoint.py --candidate "$CANDIDATE_SHA"
 ```
 
-The historical controls require a SQLx sequence containing 310 through 321 with its original gaps. Pinned E8 trees, including the fresh histories ending at 403–407, require a complete checkpoint. The command exits 2 before creating a PostgreSQL cluster for those candidates. Use the [native preflight](conversion.md) to check the selected history.
+The historical controls require a SQLx sequence containing 310 through 321 with its original gaps. Pinned E8 trees, including the fresh histories ending at 403–408, require a complete checkpoint. The command exits 2 before creating a PostgreSQL cluster for those candidates. Use the [native preflight](conversion.md) to check the selected history.
 
 For the historical controls the command owns one temporary PostgreSQL cluster on a private Unix socket. It creates separate databases for every case and checks read-only mode before invoking E8. The result on stdout includes the source revision, gate and implementation digests, controls and observed verdicts. Capture the output privately. Exit 1 indicates an unsupported candidate schema or unexpected control verdict. Exit 2 also covers bad inputs or a laboratory failure.
 

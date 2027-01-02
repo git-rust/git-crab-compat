@@ -8,6 +8,7 @@ import tarfile
 from typing import NamedTuple
 
 import conversion_copies as copies
+import conversion_grants as grants
 import conversion_packages
 import conversion_upload_api
 import fixtures_local as lab
@@ -111,7 +112,7 @@ SELECT json_build_object(
     'receipt', (SELECT json_build_array(m.source_upload_id, r.source_instance, r.source_id, p.api_id, p.owner, p.name,
                               encode(sha256(convert_to(m.secret||'/'||m.filename,'UTF8')),'hex'),
                               encode(m.sha256,'hex'), encode(m.source_metadata_sha256,'hex'))
-                FROM gitlab_upload_imports m JOIN projects p ON p.id=m.project_id
+                FROM gitlab_upload_imports m JOIN {projects} p ON p.id=m.project_id
                 JOIN gitlab_repository_import_projects r ON r.target_project=p.id WHERE p.ready),
     'target', (SELECT upload_id FROM gitlab_upload_imports),
     'file', (SELECT json_build_array(a.source_instance,a.source_user,u.uploaded_by,
@@ -167,6 +168,7 @@ def reconcile(observed, planned, prior=None):
 
 def exercise(home, env, binary, item, mapping, *, api=False):
     lab.local.verify_database(home, env)
+    readback = READBACK.format(projects=grants.PROJECTS[grants.project_profile(env)])
     ledger.hexadecimal(item.metadata["secret"], 32)
     source = home/"attachment"
     folder = source/item.metadata["secret"]
@@ -192,7 +194,7 @@ def exercise(home, env, binary, item, mapping, *, api=False):
             ledger.require(ledger.encode(ledger.decode(result)) == ledger.encode(wanted), "wrong import result")
 
     def read(prior=None, **state):
-        return reconcile(ledger.decode(lab.local.pg(env, READBACK)), expected(item, **state), prior)
+        return reconcile(ledger.decode(lab.local.pg(env, readback)), expected(item, **state), prior)
 
     def change(query):
         lab.local.verify_database(home, env)
