@@ -11,6 +11,8 @@ import ledger
 UNPROVEN = ("independent_receiver_identity", "matching_object_storage", "sqlx_rows_and_checksums",
             "prior_deletions", "pending_effects", "post_restart_api", "post_restart_git",
             "time_to_verified_read_and_write", "chronological_log_order")
+SCHEMA_REFUSALS = {"incompatible_project_id": "projects.id",
+                   "project_storage_and_history_required": "projects.storage_id"}
 
 
 def diagnostics(errors):
@@ -21,8 +23,8 @@ def diagnostics(errors):
     known = [direct_b.failure(line) for line in errors]
     kinds = sorted({item["category"] for item in known if item["category"] != "unclassified"})
     result.update(categories=kinds, category=kinds[0] if len(kinds) == 1 else None)
-    if "incompatible_project_id" in kinds:
-        result["objects"] = sorted(set(result["objects"]) | {"projects.id"})
+    objects = {SCHEMA_REFUSALS[kind] for kind in kinds if kind in SCHEMA_REFUSALS}
+    result["objects"] = sorted(set(result["objects"]) | objects)
     return result
 
 
@@ -89,7 +91,7 @@ def extract(raw, receipt, candidate):
         receiver_identity=receiver.get("phase") == "replay" and receiver.get("target", "B") == "B"
         and "probes" not in receiver and "http" not in receiver,
         rust_started=receiver.get("started") is True,
-        no_schema_refusal="incompatible_project_id" not in findings.get("categories", []),
+        no_schema_refusal=SCHEMA_REFUSALS.keys().isdisjoint(findings.get("categories", [])),
     )
     gate = next((name for name, ok in receiver_checks.items() if not ok), None)
     blocked = gate if seed_ok else "ce_seed_workload"

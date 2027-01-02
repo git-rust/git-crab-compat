@@ -128,6 +128,16 @@ class PopulatedReceiver(unittest.TestCase):
         self.assertIn("sqlx_rows_and_checksums", report["unproven"])
         self.b["started"] = True
         self.blocked("no_schema_refusal")
+        self.b["witness"]["sqlx_table_after"] = False
+        self.b["errors"] = [REFUSAL + " storage_id and a verified migration history"]
+        report = self.blocked("no_schema_refusal")
+        self.assertEqual(report["diagnostics"]["category"], "project_storage_and_history_required")
+        self.assertEqual(report["diagnostics"]["objects"], ["projects.storage_id"])
+        self.assertEqual(report["sqlx"], dict(before=False, after=False, changed=False))
+        self.b["errors"].append(REFUSAL)
+        mixed = self.blocked("no_schema_refusal")["diagnostics"]
+        self.assertIsNone(mixed["category"])
+        self.assertEqual(mixed["categories"], ["incompatible_project_id", "project_storage_and_history_required"])
 
     def test_keep_only_bounded_signatures(self):
         self.b.update(started=1, errors=["PrivateText", "SQLSTATE 42703", "ColumnDecode",
