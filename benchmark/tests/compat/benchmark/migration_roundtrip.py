@@ -50,7 +50,7 @@ SELECT json_build_object(
        SELECT i.id,i.iid,i.title,i.description,i.author,i.created_at,i.updated_at,n.id AS note,
               n.author AS commenter,n.body,n.created_at AS posted,n.updated_at AS edited,
               x.source_issue AS source,l.source_note,l.source_issue AS parent,encode(x.fingerprint,'hex') AS fingerprint
-       FROM issues i JOIN issue_notes n ON n.issue_id=i.id
+       FROM {issues} i JOIN issue_notes n ON n.issue_id=i.id
        LEFT JOIN gitlab_issue_imports x ON x.target_project=i.project_id AND x.issue_id=i.id AND x.source_project=42
        LEFT JOIN gitlab_issue_note_imports l ON l.target_project=i.project_id AND l.note_id=n.id AND l.source_project=42
        WHERE NOT i.confidential AND NOT i.is_closed AND NOT n.internal) t))

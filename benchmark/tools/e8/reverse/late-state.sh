@@ -63,14 +63,17 @@ check_current_state() {
     dir=$(dirname "${BASH_SOURCE[0]}")/..
     source_sql -f "$dir/application-settings.sql" -f "$dir/project-references.sql" || return 1
     problem=$(source_sql <<'SQL'
-SELECT max(version) BETWEEN 403 AND 407 AS baseline FROM public._sqlx_migrations WHERE success \gset
+SELECT max(version) BETWEEN 403 AND 408 AS baseline, max(version)<408 AS uuid_issues
+FROM public._sqlx_migrations WHERE success \gset
 SELECT CASE
 \if :baseline
  WHEN NOT EXISTS (SELECT FROM pg_class WHERE oid='public.forge_projects'::regclass
                   AND relkind='v' AND reloptions @> ARRAY['security_invoker=true'])
+\if :uuid_issues
    OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.issues'::regclass
                   AND confrelid='public.projects'::regclass AND contype='f' AND convalidated
                   AND pg_get_constraintdef(oid)='FOREIGN KEY (project_id) REFERENCES projects(storage_id) ON DELETE CASCADE')
+\endif
    OR pg_get_serial_sequence('public.projects','id') IS DISTINCT FROM 'public.projects_id_seq'
    OR EXISTS (SELECT FROM public.projects p FULL JOIN public.forge_projects f ON p.storage_id=f.id
               WHERE (p.id,p.path,p.name) IS DISTINCT FROM (f.api_id,f.name,f.display_name))
@@ -107,7 +110,8 @@ SQL
 # The temporary push hook is deleted after delivery. Its journal disappears
 # with the hook, while the independent queue claim and receiver digest remain.
 check_completed_delivery() {
-    local receipt journal result
+    local receipt journal result dir
+    dir=$(dirname "${BASH_SOURCE[0]}")/..
     receipt=$(jq -ces '
         select(length==1) | .[0] | select(type=="array" and length==2 and
             map(.object_kind)==["issue_hooks","push_hooks"] and
@@ -124,7 +128,7 @@ check_completed_delivery() {
         echo 'Cannot reconcile SQLx 356 issue journal' >&2
         return 1
     }
-    result=$(source_sql -v receipt="$receipt" -v label="$E7_LABEL" <<'SQL'
+    result=$(source_sql -v receipt="$receipt" -v label="$E7_LABEL" -f "$dir/project-references.sql" -f - <<'SQL'
 WITH verified AS (
     SELECT d.object_kind,d.object_id,d.source_id,p.id AS project_id,p.name,d.queue_id
     FROM jsonb_to_recordset(:'receipt'::jsonb) r(object_id bigint,project_id bigint,source_id text,
@@ -145,7 +149,7 @@ SELECT (SELECT count(*) FROM public.delivery_effects)=2
        SELECT FROM verified v JOIN public.project_webhook_events e
            ON e.request_headers->>'Idempotency-Key'=v.source_id AND e.trigger=v.object_kind
        JOIN public.project_webhooks h ON h.id=e.hook_id AND h.project_id=v.project_id
-       JOIN public.issues i ON i.id=v.object_id AND i.project_id=h.project_id
+       JOIN public.:"native_issues" i ON i.id=v.object_id AND i.project_id=h.project_id
        WHERE v.name=:'label'||'-git' AND e.trigger='issue_hooks' AND e.response_status='200'
          AND v.source_id=e.request_headers->>'webhook-id'
          AND e.request_data#>'{object_attributes,id}'=to_jsonb(i.id)

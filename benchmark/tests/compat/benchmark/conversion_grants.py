@@ -33,6 +33,14 @@ SELECT json_build_object(
 """
 
 
+def issue_sql(env, statement):
+    profile = project_profile(env)
+    parent = "p.id=i.project_id"
+    if 408 in PROJECT_PROFILES.get(profile, ()):
+        parent = "p.id=i.project_storage_id AND p.api_id=i.project_id"
+    return statement.format(projects=PROJECTS[profile], parent=parent)
+
+
 def instant(value):
     ledger.require(isinstance(value, str) and re.fullmatch(
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[-+]\d{2}:\d{2})", value),

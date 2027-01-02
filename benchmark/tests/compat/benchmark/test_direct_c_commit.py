@@ -1,7 +1,7 @@
 """Offline D04 controls for native row identity and PostgreSQL transaction evidence."""
 from contextlib import nullcontext
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import direct_c_commit as commit
 from snapshot import CheckpointError
@@ -35,6 +35,42 @@ class Commit(unittest.TestCase):
             with patch.object(commit.local, "pg", return_value=commit.ledger.encode(records())) as pg:
                 self.assertEqual(commit.read({}, PROJECT, "written", relation), WRITTEN)
                 self.assertIn(f"FROM {relation})", pg.call_args.args[1])
+                self.assertNotIn("project_storage_id", pg.call_args.args[1])
+        with patch.object(commit.local, "pg", return_value=commit.ledger.encode(records())) as pg:
+            self.assertEqual(commit.read({}, PROJECT, "written", "public.forge_projects", paired=True), WRITTEN)
+            sql = pg.call_args.args[1]
+            self.assertIn("p.id=issues.project_id", sql)
+            self.assertIn("p.storage_id=issues.project_storage_id", sql)
+            self.assertIn("FROM issues)", sql)
+
+    def test_recheck_original_uses_the_same_issue_keys_after_cold_replay(self):
+        uid = "11111111-1111-1111-1111-111111111111"
+        seed = commit.expected((uid, 8), "seed")
+        for table in ("issues", "notes", "counter"):
+            for row in seed[table]:
+                row.extend([60, "committed"])
+        for sources in commit.schema.PROJECT_PROFILES.values():
+            with (self.subTest(version=max(sources)), patch.object(commit, "lab") as lab,
+                  patch.object(commit, "local") as local, patch.object(commit, "cold") as cold,
+                  patch.object(commit.migration, "verify_binary"),
+                  patch.object(commit.schema, "native_sources", return_value=sources),
+                  patch.object(commit.schema, "project_relation", return_value="public.forge_projects"),
+                  patch.object(commit.schema, "git", return_value=b"a"*40),
+                  patch.object(commit, "seed", return_value=(8, "head")),
+                  patch.object(commit, "replay", return_value=[]) as replay):
+                lab.cluster.side_effect = [nullcontext((MagicMock(), {})), nullcontext((MagicMock(), {}))]
+                local.create.side_effect = ["owner", "reporter"]
+                local.pg.side_effect = [uid.encode(), commit.ledger.encode(seed), commit.ledger.encode(seed)]
+                cold.storage.side_effect = [{"system": "original"}, {"system": "restored"}]
+                cold.load.return_value = "restored"
+                cold.save.return_value = {"volume": "source", "layers": {"repositories": "digest"}}
+                cold.tree.return_value = "digest"
+                commit.run(None, "b"*64, "c"*40)
+                paired = 408 in sources
+                self.assertIs(replay.call_args.kwargs["paired"], paired)
+                _, initial, final = local.pg.call_args_list
+                self.assertEqual("issues.project_storage_id" in initial.args[1], paired)
+                self.assertEqual(initial, final)
 
     def test_committed_rows_and_independent_local_iid(self):
         actual = commit.versions(records(), PROJECT, "written")
@@ -71,10 +107,12 @@ class Commit(unittest.TestCase):
             commit.validate_commit(SEED, 61, SEED)
 
     def test_matching_uncommitted_returning_is_insufficient(self):
-        with patch.object(commit.local, "pg", side_effect=[b"[3,3,61]", b"aborted"]) as pg:
-            self.assertEqual(commit.aborted({}), 61)
-            self.assertEqual(pg.call_count, 2)
-            self.assertIn("pg_xact_status", pg.call_args.args[1])
+        for paired, column in ((False, "project_id"), (True, "project_storage_id")):
+            with patch.object(commit.local, "pg", side_effect=[b"[3,3,61]", b"aborted"]) as pg:
+                self.assertEqual(commit.aborted({}, paired=paired), 61)
+                self.assertEqual(pg.call_count, 2)
+                self.assertIn(f"INSERT INTO issues({column},", pg.call_args_list[0].args[1])
+                self.assertIn("pg_xact_status", pg.call_args.args[1])
         for status in (b"committed", b"in progress", b""):
             with patch.object(commit.local, "pg", side_effect=[b"[3,3,61]", status]), self.assertRaises(CheckpointError):
                 commit.aborted({})

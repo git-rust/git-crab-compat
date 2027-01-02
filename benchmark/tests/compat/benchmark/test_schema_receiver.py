@@ -22,14 +22,18 @@ def catalog(native, *, end=0):
         rows.append(["table", "public", "_sqlx_migrations", "", {"kind": "r"}])
         if end:
             rows.append(["column", "public", "projects", "storage_id", {"type": "uuid", "nullable": False}])
+            for name in ("projects", "issues"):
+                rows.append(["constraint", "public", name, name + "_pkey",
+                             {"type": "p", "validated": True, "definition": "PRIMARY KEY (id)"}])
             for name, since in (("badges", 405), ("deploy_tokens", 405), ("pages_deployments", 405),
-                                ("snippets", 405), ("project_group_links", 406), ("integrations", 407)):
+                                ("snippets", 405), ("project_group_links", 406), ("integrations", 407),
+                                ("issues", 408)):
                 numeric = end >= since
                 parent = "id" if numeric else "storage_id"
                 rows.append(["table", "public", name, "", {"kind": "r", "persistence": "p"}])
                 rows.append(["column", "public", name, "project_id",
                              {"type": "bigint" if numeric else "uuid",
-                              "nullable": name not in ("pages_deployments", "project_group_links")}])
+                              "nullable": name not in ("pages_deployments", "project_group_links", "issues")}])
                 rows.append(["foreign_key", "public", name, name + "_project_id_fkey",
                              {"type": "f", "validated": True, "definition":
                               f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"}])
@@ -266,7 +270,8 @@ class Receiver(unittest.TestCase):
             with patch.object(schema, "sources", return_value=(None, {}, expected)):
                 if 404 in expected:
                     mismatch = {404: "application_settings", 405: "badges.project_id",
-                                406: "project_group_links.project_id", 407: "integrations.project_id"}
+                                406: "project_group_links.project_id", 407: "integrations.project_id",
+                                408: "issues.project_id"}
                     with self.assertRaisesRegex(CheckpointError, mismatch[max(expected)]):
                         receiver.check(args)
                 else:

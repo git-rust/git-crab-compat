@@ -12,7 +12,7 @@ export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 
 source_sql() {
     local native_projects=projects
-    if [[ ${schema:-} == 40[3-7] ]]; then native_projects=forge_projects; fi
+    if [[ ${schema:-} == 40[3-8] ]]; then native_projects=forge_projects; fi
     psql -XqAt -v ON_ERROR_STOP=1 -v native_projects="$native_projects" "$@"
 }
 source "$(dirname "${BASH_SOURCE[0]}")/schema.sh"

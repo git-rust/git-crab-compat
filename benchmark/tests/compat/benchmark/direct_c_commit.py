@@ -27,7 +27,7 @@ REWRITE = {
 READ = """
 SELECT json_build_object(
     'projects',(SELECT json_agg(json_build_array(id,api_id,owner,name,ready)) FROM {projects}),
-    'issues',(SELECT json_agg(json_build_array(id,project_id,iid,title,author,xmin::text::bigint,
+    'issues',(SELECT json_agg(json_build_array(id,{issue_project},iid,title,author,xmin::text::bigint,
                 pg_xact_status(xmin::text::xid8)) ORDER BY id) FROM issues),
     'notes',(SELECT json_agg(json_build_array(id,issue_id,body,author,xmin::text::bigint,
                 pg_xact_status(xmin::text::xid8)) ORDER BY id) FROM issue_notes),
@@ -38,7 +38,7 @@ SELECT json_build_object(
        (SELECT json_build_array(last_value,is_called) FROM issue_notes_id_seq)))
 """
 ROLLBACK = """BEGIN;
-    INSERT INTO issues(project_id,iid,title,author)
+    INSERT INTO issues({issue_column},iid,title,author)
         SELECT project_id,last_iid+1,'Discarded issue','owner' FROM issue_counters
         RETURNING json_build_array(id,iid,xmin::text::bigint);
     ROLLBACK;"""
@@ -74,13 +74,18 @@ def versions(observed, project, phase):
     return result
 
 
-def read(env, project, phase, relation):
+def read(env, project, phase, relation, *, paired=False):
     fresh = dict(env, PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog,public")
-    return versions(ledger.decode(local.pg(fresh, READ.format(projects=relation))), project, phase)
+    # Read xmin from the table. An unmatched project pair must stay visible as null.
+    issue_project = ("(SELECT p.storage_id FROM public.projects p WHERE p.id=issues.project_id "
+                     "AND p.storage_id=issues.project_storage_id)" if paired else "project_id")
+    query = READ.format(projects=relation, issue_project=issue_project)
+    return versions(ledger.decode(local.pg(fresh, query)), project, phase)
 
 
-def aborted(env):
-    issue, iid, xid = ledger.decode(local.pg(env, ROLLBACK))
+def aborted(env, *, paired=False):
+    query = ROLLBACK.format(issue_column="project_storage_id" if paired else "project_id")
+    issue, iid, xid = ledger.decode(local.pg(env, query))
     exact([issue, iid], [3, 3])
     require(type(xid) is int and 2 < xid < 2**32, "invalid transaction ID")
     # xid8 and xmin share an epoch only on these new, short-lived clusters.
@@ -149,26 +154,29 @@ def seed(app, tokens):
     return pid, reread(app, tokens, pid, False)
 
 
-def replay(root, env, binary, tokens, project, head, fault, relation):
-    before = read(env, project, "seed", relation)
-    rollback = aborted(env)
-    exact(read(env, project, "rollback", relation), before)
+def replay(root, env, binary, tokens, project, head, fault, relation, *, paired=False):
+    def observe(phase):
+        return read(env, project, phase, relation, paired=paired)
+
+    before = observe("seed")
+    rollback = aborted(env, paired=paired)
+    exact(observe("rollback"), before)
     pid = project[1]
     with lab.application(root, env, binary, tokens["admin"]) as app:
         exact(reread(app, tokens, pid, False), head)
-        exact(read(env, project, "rollback", relation), before)
+        exact(observe("rollback"), before)
         post_note(app, tokens, pid, 2)
         post_issue(app, tokens, pid, 3)
-        after = read(env, project, "written", relation)
+        after = observe("written")
         validate_commit(before, rollback, after)
         exact(reread(app, tokens, pid, True), head)
-    exact(read(env, project, "written", relation), after)
+    exact(observe("written"), after)
     if fault:
         require(local.pg(env, REWRITE[fault]).isdigit(), "fault did not update one row")
     with lab.application(root, env, binary, tokens["admin"]) as restarted:
         exact(reread(restarted, tokens, pid, True), head)
-        latest = read(env, project, "written", relation)
-    exact(read(env, project, "written", relation), latest)
+        latest = observe("written")
+    exact(observe("written"), latest)
     return sorted(key for key in after if latest[key] != after[key])
 
 
@@ -185,8 +193,9 @@ def run(binary, digest, candidate, fault=None):
         with lab.application(home, env, binary, tokens["admin"]) as origin:
             pid, head = seed(origin, tokens)
         relation = schema.project_relation(env, sources)
+        paired = 408 in sources
         project = str(UUID(local.pg(env, f"SELECT id FROM {relation}").decode())), pid
-        original = read(env, project, "seed", relation)
+        original = read(env, project, "seed", relation, paired=paired)
         sample = dict(system=cold.storage(home, env)["system"], versions=original)
         archive = home/"cold"
         archive.mkdir(mode=0o700)
@@ -194,10 +203,10 @@ def run(binary, digest, candidate, fault=None):
         with cold.offline_source(home, env, receipt["volume"]), lab.cluster() as (root, target):
             system = cold.load(root, target, archive, receipt, sample, {sample["system"]})
             exact(schema.project_relation(target, sources), relation)
-            changed = replay(root, target, binary, tokens, project, head, fault, relation)
+            changed = replay(root, target, binary, tokens, project, head, fault, relation, paired=paired)
             exact(schema.project_relation(target, sources), relation)
             exact(cold.storage(root, target)["system"], system)
-        exact(read(env, project, "seed", relation), original)
+        exact(read(env, project, "seed", relation, paired=paired), original)
         exact(cold.tree(home/"repos"), receipt["layers"]["repositories"])
     migration.verify_binary(binary, digest)
     return dict(kind="native_commit_control", synthetic=True, paired=False, live_ce="not_run",

@@ -13,7 +13,7 @@ from snapshot import CheckpointError
 class SchemaTests(unittest.TestCase):
     def test_project_profile_distinguishes_exact_histories(self):
         histories = tuple(schema.PROJECT_PROFILES.values())
-        self.assertEqual([max(history) for history in histories], [403, 404, 405, 406, 407])
+        self.assertEqual([max(history) for history in histories], [403, 404, 405, 406, 407, 408])
         for end, expected in enumerate(histories, 403):
             self.assertEqual(list(expected), list(range(401, end+1)))
             self.assertEqual({k: histories[-1][k] for k in expected}, expected)
@@ -105,6 +105,21 @@ class SchemaTests(unittest.TestCase):
                         dict(issues=[{k: v for k, v in issue.items() if k != "author_id"}])):
             with self.subTest(changed=changed), self.assertRaises(CheckpointError):
                 schema.check_issue_attribution(ce, rust | changed, baseline=True)
+
+    def test_physical_issue_pair_must_resolve_to_one_project(self):
+        projects = [dict(id=n, storage_id=f"00000000-0000-0000-0000-{n:012}") for n in (1, 2)]
+        ce = dict(projects=[dict(id=p["id"]) for p in projects], users=[dict(id=7, username="reporter")],
+                  issues=[dict(project_id=p["id"], iid=1, author_id=7) for p in projects])
+        first, second = [dict(project_id=p["id"], project_storage_id=p["storage_id"], iid=1,
+                              author="reporter", author_id=7) for p in projects]
+        rust = dict(projects=projects, accounts=[dict(api_id=7, username="reporter")], issues=[first, second])
+        schema.check_issue_attribution(ce, rust, baseline=True)
+        old = {k: v for k, v in first.items() if k != "project_storage_id"}
+        for changed in (dict(first, project_id=2), dict(first, project_id=True),
+                        dict(first, project_storage_id=second["project_storage_id"]),
+                        dict(first, project_storage_id=None), old, dict(old, project_id=first["project_storage_id"])):
+            with self.subTest(changed=changed), self.assertRaises(CheckpointError):
+                schema.check_issue_attribution(ce, dict(rust, issues=[changed, second]), baseline=True)
 
     def test_altered_failed_missing_and_extra_history(self):
         expected = {version: dict(sha384="a"*96) for version in (1, 3, 5)}

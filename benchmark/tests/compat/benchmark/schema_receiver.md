@@ -51,11 +51,12 @@ that a receiver can read existing projects.
   change on refusal yields `refusal_with_changes`. Older v1 receipts lack this
   evidence and require a fresh capture.
 * The verifier derives the project layout from the pinned SQLx history. Through
-  migration 400 it expects mapping version 1 and UUID project IDs. The 401–403
-  baseline requires version 2 and bigint project IDs. It recomputes types and
-  nullability from physical catalog columns, excluding view aliases.
+  migration 400 it expects mapping version 1 and UUID project IDs. Histories
+  starting at 401 and ending at 403–408 require version 2 and bigint project
+  IDs. On 408 both issue project keys must match the [D02 catalog](schema.md).
+  The verifier derives types and nullability from physical columns only.
 * All ten query shapes are required on both engines. Only the two B project
-  probes switch to `forge_projects` on 401–403. Native and shared probes are
+  probes switch to `forge_projects` on those baselines. Native and shared probes are
   controls. The reported opposite-schema SQLSTATEs describe read-only PostgreSQL
   preparation, independently of any first error at application startup.
 * The D03 verdict is recomputed. A repeated refusal identifying `projects.id` must match both catalogs. An example negative control is a native ledger with the correct row count and a different checksum. Tests also cover a future ready receiver, mismatched source revisions, missing probes and writes incorrectly marked as exercised.

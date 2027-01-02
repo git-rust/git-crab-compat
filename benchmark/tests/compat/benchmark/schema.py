@@ -50,8 +50,13 @@ INTEGRATION_SOURCES = GROUP_LINK_SOURCES | {
     407: dict(source="migrations/0407_integration_project_id.sql",
               sha384="82607ed2021f1aa27aed3d7088a6389ccfe4dcb38866e994e07892062d5d47862878fbc185ad8d804a04af3fa21047a0"),
 }
+ISSUE_SOURCES = INTEGRATION_SOURCES | {
+    408: dict(source="migrations/0408_issue_projects.sql",
+              sha384="1d1d29d08e51e8531205b27465ccc8ca03e4097529cf9786ee7f1589a20180521e780564185c2f250c3b56b5de35fd5e"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
-                    (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES, INTEGRATION_SOURCES)}
+                    (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES,
+                     INTEGRATION_SOURCES, ISSUE_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -237,20 +242,40 @@ def check_settings(expected, rows):
             "application_settings column mismatch")
 
 
+def check_project_fk(rows, table, name, child, parent):
+    fk = rows.get(("foreign_key", "public", table, name), {})
+    definition = f"FOREIGN KEY ({child}) REFERENCES projects({parent}) ON DELETE CASCADE"
+    require(fk.get("type") == "f" and fk.get("validated") is True and fk.get("definition") == definition,
+            f"{table}.{child} foreign key mismatch")
+
+
 def check_catalog(expected, rows):
     if 401 in expected:
+        for name in ("projects", "issues"):
+            pk = rows.get(("constraint", "public", name, name + "_pkey"), {})
+            require(pk.get("type") == "p" and pk.get("validated") is True
+                    and pk.get("definition") == "PRIMARY KEY (id)", f"{name}.id primary key mismatch")
         for name, version, nullable in (("badges", 405, True), ("deploy_tokens", 405, True),
                                         ("pages_deployments", 405, False), ("snippets", 405, True),
-                                        ("project_group_links", 406, False), ("integrations", 407, True)):
+                                        ("project_group_links", 406, False), ("integrations", 407, True),
+                                        ("issues", 408, False)):
             kind, parent = ("bigint", "id") if version in expected else ("uuid", "storage_id")
-            definition = f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"
             table = rows.get(("table", "public", name, ""), {})
             column = rows.get(("column", "public", name, "project_id"), {})
-            key = rows.get(("foreign_key", "public", name, name + "_project_id_fkey"), {})
             require(table.get("kind") == "r" and table.get("persistence") == "p"
-                    and column.get("type") == kind and column.get("nullable") is nullable
-                    and key.get("type") == "f" and key.get("validated") is True
-                    and key.get("definition") == definition, f"{name}.project_id foreign key mismatch")
+                    and column.get("type") == kind and column.get("nullable") is nullable,
+                    f"{name}.project_id column mismatch")
+            check_project_fk(rows, name, name + "_project_id_fkey", "project_id", parent)
+        key = ("column", "public", "issues", "project_storage_id")
+        if 408 in expected:
+            storage = rows.get(key, {})
+            require(storage.get("type") == "uuid" and storage.get("nullable") is False,
+                    "issues.project_storage_id column mismatch")
+            check_project_fk(rows, "issues", "issues_project_storage_id_fkey", "project_storage_id", "storage_id")
+            check_project_fk(rows, "issues", "issues_project_pair_fkey",
+                             "project_id, project_storage_id", "id, storage_id")
+        else:
+            require(key not in rows, "unexpected issues.project_storage_id")
     check_settings(expected, rows)
 
 
@@ -308,8 +333,14 @@ def check_issue_attribution(ce, rust, *, baseline=False):
             authors[key] = (uid, name)
         require(len({uid if native else name for uid, name in authors.values()}) == len(authors),
                 "ambiguous issue author")
+        paired = native and baseline and any("project_storage_id" in row for row in rows["issues"])
         for row in rows["issues"]:
             project = row["project_id"] if native else number(row["project_id"])
+            if paired:
+                storage = row.get("project_storage_id")
+                require(isinstance(storage, str) and projects.get(storage) == number(project),
+                        "changed issue project")
+                project = storage
             author = row["author"] if native else number(row["author_id"])
             require(project in projects and author in authors, "unresolved issue relationship")
             if native and baseline:
@@ -494,7 +525,11 @@ def project_allocation(env, field, sequence):
 
 def scope(env, field, *, parent="id"):
     """Check project-scoped IDs without calling nextval or treating empty data as tested."""
-    require((field, parent) in (("id", "id"), ("api_id", "id"), ("id", "storage_id")), "unknown project key")
+    dual = parent == ("id", "storage_id")
+    require((field, parent) in (("id", "id"), ("api_id", "id"), ("id", "storage_id")) or (field == "id" and dual),
+            "unknown project key")
+    match = "p.id=i.project_id AND p.storage_id=i.project_storage_id" if dual else f"p.{parent}=i.project_id"
+    orphan = "p.id IS NULL" if dual else f"i.project_id IS NOT NULL AND p.{parent} IS NULL"
     require(sql(env, "SHOW transaction_read_only").strip() == b"on", "project catalog is writable")
     facts = json.loads(sql(env, f"""
         BEGIN READ ONLY;
@@ -507,8 +542,7 @@ def scope(env, field, *, parent="id"):
             'duplicate_ids',(SELECT count(*) FROM (SELECT {field} FROM public.projects
                              WHERE {field} IS NOT NULL GROUP BY {field} HAVING count(*)>1) duplicates),
             'issues',(SELECT count(*) FROM public.issues),
-            'orphans',(SELECT count(*) FROM public.issues i LEFT JOIN public.projects p ON p.{parent}=i.project_id
-                       WHERE i.project_id IS NOT NULL AND p.{parent} IS NULL),
+            'orphans',(SELECT count(*) FROM public.issues i LEFT JOIN public.projects p ON {match} WHERE {orphan}),
             'duplicate_iids',(SELECT count(*) FROM scopes WHERE n>1),
             'iids_in_multiple_projects',(SELECT count(*) FROM
                 (SELECT iid FROM scopes GROUP BY iid HAVING count(DISTINCT project_id)>1) x),
@@ -549,7 +583,8 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
         ce, rust = bootstrap(env, structure, binary)
         catalogs = [inventory(item) for item in (ce, rust)]
         check_catalog(expected, catalogs[1])
-        native = scope(rust, "id", parent="storage_id") if baseline else scope(rust, "api_id")
+        parent = ("id", "storage_id") if 408 in expected else "storage_id"
+        native = scope(rust, "id", parent=parent) if baseline else scope(rust, "api_id")
         integrity = dict(ce=scope(ce, "id"), rust=native)
         prepared = {side: probe(item, queries) for side, item in (("ce", ce), ("rust", rust))}
         applied = sqlx_history(rust)

@@ -83,7 +83,7 @@ SQL = """
  UNION ALL SELECT 'issues',x.source_project,jsonb_build_array(x.source_issue,i.iid,i.author,i.title,
         y.source_note,n.author,n.body,c.last_iid),jsonb_build_array(i.id,n.id)::text
         FROM gitlab_issue_imports x JOIN {projects} p ON p.id=x.target_project AND p.api_id=x.source_project
-        JOIN issues i ON i.id=x.issue_id AND i.project_id=p.id JOIN issue_counters c ON c.project_id=p.id
+        JOIN {issues} i ON i.id=x.issue_id AND i.project_id=p.id JOIN issue_counters c ON c.project_id=p.id
         JOIN gitlab_issue_note_imports y ON y.target_project=x.target_project
           AND y.source_project=x.source_project AND y.source_issue=x.source_issue
         JOIN issue_notes n ON n.id=y.note_id AND n.issue_id=i.id

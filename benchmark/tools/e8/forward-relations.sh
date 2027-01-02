@@ -37,7 +37,7 @@ ce -c "SELECT json_build_object(
 jq -e --slurpfile m "$manifest" '.board.name=="Delivery" and .environment.name=="staging"
     and .subscription.subscribed==false and .last_iid==$m[0].marker.deleted' "$source/relations" >/dev/null
 
-target_db -v native_projects="$(native_project_relation target_db)" -v git="$git_id" -v ui="$ui_id" -v relations="$(<"$source/relations")" -v event="$(<"$source/event")" <<'SQL'
+target_db -f tools/e8/project-references.sql -f - -v git="$git_id" -v ui="$ui_id" -v relations="$(<"$source/relations")" -v event="$(<"$source/event")" <<'SQL'
 BEGIN;
 CREATE TEMP TABLE transfer ON COMMIT DROP AS
 SELECT (SELECT id FROM :"native_projects" WHERE api_id=:'git') AS git,(SELECT id FROM :"native_projects" WHERE api_id=:'ui') AS ui,
@@ -50,7 +50,7 @@ FROM transfer t CROSS JOIN LATERAL jsonb_populate_record(NULL::ci_environments,t
 INSERT INTO thread_subscriptions(username,project_id,issue_iid,subscribed)
 SELECT a.username,t.ui,i.iid,(data#>>'{subscription,subscribed}')::boolean
 FROM transfer t JOIN gitlab_account_imports a ON a.source_user=(data#>>'{subscription,user}')::bigint
-JOIN issues i ON i.project_id=t.ui AND i.iid=(data#>>'{subscription,iid}')::bigint;
+JOIN :"native_issues" i ON i.project_id=t.ui AND i.iid=(data#>>'{subscription,iid}')::bigint;
 UPDATE issue_counters SET last_iid=(data->>'last_iid')::bigint FROM transfer WHERE project_id=ui;
 INSERT INTO project_webhook_events OVERRIDING SYSTEM VALUE
 SELECT e.id,h.target_hook,e.url,e.trigger,e.request_headers,e.request_data,e.response_headers,e.response_body,

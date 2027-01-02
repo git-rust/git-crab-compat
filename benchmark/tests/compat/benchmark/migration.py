@@ -201,9 +201,13 @@ def state(env):
                                    if not line.startswith((b"\\restrict ", b"\\unrestrict "))))
 
 
+def issue_relation(profile):
+    return "public.forge_issues" if 408 in conversion_grants.PROJECT_PROFILES.get(profile, ()) else "issues"
+
+
 def project_query(env, sql):
     profile = conversion_grants.project_profile(env)
-    return sql.format(projects=conversion_grants.PROJECTS[profile])
+    return sql.format(projects=conversion_grants.PROJECTS[profile], issues=issue_relation(profile))
 
 
 def records(env, sql):
@@ -217,7 +221,7 @@ def records(env, sql):
 def issues(env):
     return records(env, """SELECT p.api_id AS project, x.source_issue AS source, i.iid, i.title, i.author,
        l.source_note AS note, n.author AS commenter, n.body, c.last_iid
-       FROM issues i JOIN {projects} p ON p.id=i.project_id
+       FROM {issues} i JOIN {projects} p ON p.id=i.project_id
        JOIN gitlab_issue_imports x ON x.issue_id=i.id AND x.target_project=p.id AND x.source_project=p.api_id
        JOIN issue_notes n ON n.issue_id=i.id JOIN gitlab_issue_note_imports l ON l.note_id=n.id
           AND l.target_project=p.id AND l.source_project=x.source_project AND l.source_issue=x.source_issue

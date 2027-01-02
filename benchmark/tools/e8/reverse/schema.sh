@@ -2,14 +2,14 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399|400|40[3-7]) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399|400|40[3-8]) ;;
         *)
             if [[ $version =~ ^[0-9]+$ ]]; then
                 echo "Unsupported SQLx migration $version" >&2
             else
                 echo 'No valid SQLx migration version found.' >&2
             fi
-            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406 or 407.' >&2
+            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406, 407 or 408.' >&2
             return 1 ;;
     esac
 }
@@ -43,6 +43,7 @@ check_candidate_schema() {
             405:5fa135940b874bc389755656e416f7d4195d403f) ;;
             406:fbbbdcc4f4269f13752cfee28a851ecf93cda779) ;;
             407:9d9b06ab373bef0d2e33207cd01dd34d6983d949) ;;
+            408:cd371aa2db9b626e58c253fc5b471fa23dad568b) ;;
             *) echo "Unexpected SQLx $version migration tree" >&2; return 1 ;;
         esac
     fi
@@ -54,8 +55,8 @@ check_candidate_schema() {
 
 check_sqlx_prefix() {
     local version=$1
-    if [[ $version == 40[3-7] ]]; then
-        awk -v end="$version" '$1 !~ /^40[1-7]$/ || $1 != 400 + NR { bad=1 }
+    if [[ $version == 40[3-8] ]]; then
+        awk -v end="$version" '$1 !~ /^40[1-8]$/ || $1 != 400 + NR { bad=1 }
              END { if (bad || NR != end-400) {
                  printf "Expected SQLx migrations 401"
                  for (n=402; n<=end; ++n) printf ", %d", n
@@ -175,11 +176,11 @@ SQL
     if (( version > 320 )); then
         check_early_state "$version" || return 1
         check_late_state || return 1
-        if [[ $version == 395 || $version == 399 || $version == 400 || $version == 40[3-7] ]]; then
+        if [[ $version == 395 || $version == 399 || $version == 400 || $version == 40[3-8] ]]; then
             check_current_state || return 1
         fi
     fi
-    if [[ $version == 400 || $version == 40[3-7] ]]; then
+    if [[ $version == 400 || $version == 40[3-8] ]]; then
         local valid
         valid=$(source_sql <<'SQL'
 SELECT EXISTS (
@@ -202,11 +203,11 @@ SQL
 # Every recorded migration counts, including failures above the last success.
 check_sqlx_history() {
     local dir=$1 version=$2 expected actual
-    if [[ $version == 40[3-7] ]]; then
+    if [[ $version == 40[3-8] ]]; then
         local file files=("$dir"/*.sql)
         local names=(0401_schema.sql 0402_integrity.sql 0403_defaults.sql
                      0404_application_settings.sql 0405_project_references.sql 0406_project_group_links.sql
-                     0407_integration_project_id.sql)
+                     0407_integration_project_id.sql 0408_issue_projects.sql)
         [[ ${#files[@]} == "$((version-400))" ]] || return 1
         for file in "${names[@]:0:version-400}"; do
             [[ -f $dir/$file && ! -L $dir/$file ]] || return 1
@@ -223,7 +224,7 @@ check_sqlx_history() {
         echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     fi
-    if [[ $version == 387 || $version == 395 || $version == 399 || $version == 400 || $version == 40[3-7] ]]; then
+    if [[ $version == 387 || $version == 395 || $version == 399 || $version == 400 || $version == 40[3-8] ]]; then
         local digest
         digest=$(sha256sum <<<"$expected") || return 1
         case "$version:${digest%% *}" in
@@ -236,6 +237,7 @@ check_sqlx_history() {
             405:8314a30cb6c5ec8f6bd07ebe5e91f4139d8516f9926ee968070a5f10440fb2af) ;;
             406:c06f0546829da29bd4a741d5241aa2b8a762041d7b760c5ed4f5d23fca6a3c03) ;;
             407:f4ef9cc34535b32e27a627a511d677d98fda3f1bd45766762043935269df0587) ;;
+            408:9a16f45b167cd17bc3b2663cc7c22ac287bb81bc0f1f20ee63eb232e984de475) ;;
             *) echo "Unexpected SQLx $version checksums" >&2; return 1 ;;
         esac
     fi
