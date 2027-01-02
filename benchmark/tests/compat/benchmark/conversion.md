@@ -14,7 +14,7 @@ The importer must advertise both `--preflight` and `--preserve-source-ids`.
 
 The [schema gate](../../../tools/e8/reverse/schema.sh) accepts complete
 prefixes ending at 284–311 or 315–320. It also checks the exact server
-migration trees at 387, 395, 399, 400 and 403–413. Version 388 is rejected.
+migration trees at 387, 395, 399, 400 and 403–414. Version 388 is rejected.
 The historic inventory from
 `3e2b4bb9` describes a different migration at 388 and omits 384–387.
 Its offline checks cover that inventory only. The synthetic D05 projection
@@ -48,14 +48,18 @@ applied checksum. The [E8 restore check](../../../tools/e8/application-settings.
 also verifies the installed function definition. The 412 profile adds
 `0412_namespace_details.sql` and requires all twelve checksums. The 413
 profile adds `0413_project_namespaces.sql` and requires all thirteen.
+The 414 profile adds `0414_features.sql` and requires all fourteen.
 
 Versions 401 and 402 are incomplete. A mixed history containing older
 rows, an unknown migration or a coordinated change to the SQL and its
 applied digest fails the check. These trees retain the content checks
 from 400, including the refusal of a non-null
-`namespaces.default_branch_name`. At 404–413 the native check also requires
-an empty `application_settings` table. At 409–413, `feature_gates` must
-also be empty.
+`namespaces.default_branch_name`. At 404–414 the native check also requires
+an empty `application_settings` table. At 409–414, `feature_gates` must
+also be empty. At 414 a single row in `features` blocks replay even when
+`feature_gates` is empty. On a fresh GitCrab installation at 403–413,
+the presence of `public.features` conflicts with the recorded version.
+This earlier-version check does not apply to CE or converted copies.
 
 From 410, GitCrab copies five fields from `namespaces` to `namespace_settings`
 on insert and propagates changes to those fields in one direction. D05
@@ -72,7 +76,7 @@ deletion times must match `namespaces.created_at` and
 `namespaces.deletion_marked_at`. User and group descriptions must be null.
 A creator, cached HTML, a Markdown version or nonempty state metadata blocks replay.
 
-At 413 each project needs its own namespace, a matching details row and
+From 413 each project needs its own namespace, a matching details row and
 no settings row. Its namespace must retain default settings and have no
 scheduled deletion. The parent must be the user or group identified by
 `projects.namespace_id` and `owner`. The route, path, traversal, title and
@@ -82,7 +86,7 @@ namespace rows, preserving the difference between null and empty text.
 All these baseline trees store the numeric project ID in `projects.id`,
 the slug in `path`, the optional title in `name` and the repository UUID
 in `storage_id`. Through 407, `issues.project_id` stores the UUID directly.
-On 408–413, `forge_issues.project_id` exposes the UUID for existing import receipts.
+On 408–414, `forge_issues.project_id` exposes the UUID for existing import receipts.
 `issues.author_id` is a bigint. A different 403 tree with UUID project IDs
 fails the source check even if its applied checksums match its own files.
 

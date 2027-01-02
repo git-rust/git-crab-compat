@@ -5,13 +5,18 @@ DO $$
 DECLARE
     settings regclass := to_regclass('public.application_settings');
     gates regclass := to_regclass('public.feature_gates');
+    features regclass := to_regclass('public.features');
     ns regclass := to_regclass('public.namespace_settings');
     frameworks regclass := to_regclass('public.compliance_management_frameworks');
     details regclass := to_regclass('public.namespace_details');
     columns_sha256 text;
-    project_namespaces boolean := (SELECT max(version)=413 FROM public._sqlx_migrations WHERE success);
+    latest bigint := (SELECT max(version) FROM public._sqlx_migrations WHERE success);
+    project_namespaces boolean := latest IN (413,414);
 BEGIN
-    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 413) THEN
+    IF latest IS DISTINCT FROM 414 AND features IS NOT NULL THEN
+        RAISE EXCEPTION 'Unexpected features before SQLx 414';
+    END IF;
+    IF latest IS NULL OR latest NOT BETWEEN 404 AND 414 THEN
         IF settings IS NOT NULL THEN
             RAISE EXCEPTION 'Unexpected application_settings before SQLx 404';
         END IF;
@@ -42,7 +47,7 @@ BEGIN
                    AND c.confrelid='public.oauth_applications'::regclass)))<>4 THEN
         RAISE EXCEPTION 'Invalid SQLx 404 application_settings shape';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 413) THEN
+    IF latest BETWEEN 409 AND 414 THEN
         IF NOT EXISTS (SELECT FROM pg_class WHERE oid=gates AND relkind='r' AND NOT relrowsecurity)
            OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
                                ORDER BY attnum)
@@ -63,7 +68,30 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 409 populated feature_gates';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 410 AND 413) THEN
+    IF latest=414 THEN
+        IF NOT EXISTS (SELECT FROM pg_class WHERE oid=features AND relkind='r' AND NOT relrowsecurity)
+           OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
+                               ORDER BY attnum)
+               FROM pg_attribute WHERE attrelid=features AND attnum>0 AND NOT attisdropped)
+               IS DISTINCT FROM ARRAY['id:bigint:t:t','key:character varying:t:f',
+                   'created_at:timestamp without time zone:t:f','updated_at:timestamp without time zone:t:f']
+           OR pg_get_serial_sequence('public.features','id') IS DISTINCT FROM 'public.features_id_seq'
+           OR (SELECT pg_get_expr(adbin,adrelid) FROM pg_attrdef WHERE adrelid=features AND adnum=1)
+               IS DISTINCT FROM 'nextval(''features_id_seq''::regclass)'
+           OR NOT EXISTS (SELECT FROM pg_sequence WHERE seqrelid=to_regclass('public.features_id_seq')
+                          AND seqtypid='bigint'::regtype AND seqstart=1 AND seqincrement=1 AND seqmin=1
+                          AND seqmax=9223372036854775807 AND seqcache=1 AND NOT seqcycle)
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=features AND contype='p' AND conkey=ARRAY[1]::smallint[])
+           OR NOT EXISTS (SELECT FROM pg_index WHERE indrelid=features AND indisvalid AND indisunique
+                          AND indexrelid=to_regclass('public.index_features_on_key')
+                          AND indkey='2'::int2vector AND indnkeyatts=1 AND indpred IS NULL) THEN
+            RAISE EXCEPTION 'Invalid SQLx 414 features shape';
+        END IF;
+        IF EXISTS (SELECT FROM public.features) THEN
+            RAISE EXCEPTION 'Cannot replay SQLx 414 populated features';
+        END IF;
+    END IF;
+    IF latest BETWEEN 410 AND 414 THEN
         IF (SELECT count(*) FROM pg_class WHERE oid IN (ns,frameworks) AND relkind='r' AND NOT relrowsecurity)<>2
            OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.namespaces'::regclass
                           AND tgname='sync_namespace_settings' AND tgenabled IN ('O','A')
@@ -96,7 +124,7 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 410 compliance frameworks';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 411 AND 413)
+    IF latest BETWEEN 411 AND 414
        AND NOT EXISTS (
            SELECT FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
            WHERE p.oid=to_regprocedure('public.forge_group_archived(bigint)')
@@ -108,7 +136,7 @@ BEGIN
        ) THEN
         RAISE EXCEPTION 'Invalid SQLx 411 group archive function';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 412 AND 413) THEN
+    IF latest BETWEEN 412 AND 414 THEN
         SELECT encode(sha256(convert_to(string_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),
                       attnotnull,atthasdef),',' ORDER BY attnum),'UTF8')),'hex')
         INTO columns_sha256 FROM pg_attribute WHERE attrelid=details AND attnum>0 AND NOT attisdropped;

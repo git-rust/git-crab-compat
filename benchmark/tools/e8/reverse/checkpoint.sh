@@ -31,7 +31,7 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 failed_migrations=$(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success')
 [[ $failed_migrations == 0 ]]
 standalone_required=0
-if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[0-3] ]]; then
+if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[0-4] ]]; then
     standalone_required=1
     (cd "$CHECKPOINT" && grep -E '^[0-9a-f]{64}  forge-deliveries[.]json$' SHA256SUMS | sha256sum --quiet -c -)
 fi
@@ -60,10 +60,10 @@ fi
 # Non-empty tables outside the fixture (including custom emoji and active
 # project shares) must fail the inventory comparison below.
 sed "s/^_sqlx_migrations|258$/_sqlx_migrations|$migration_count/" "$base/shape.v1" >expected.counts
-if [[ $schema == 41[0-3] ]]; then
+if [[ $schema == 41[0-4] ]]; then
     source_sql -v schema="$schema" -v ce=false < "$base/../namespace-settings.sql"
     echo 'namespace_settings|5' >>expected.counts
-    if [[ $schema == 413 ]]; then
+    if [[ $schema == 41[34] ]]; then
         sed 's/^namespaces|5$/namespaces|9/' expected.counts >counts.new
         mv counts.new expected.counts
         echo 'namespace_details|9' >>expected.counts

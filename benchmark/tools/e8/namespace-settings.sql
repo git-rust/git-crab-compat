@@ -2,7 +2,7 @@
 BEGIN READ ONLY;
 SET LOCAL search_path=pg_catalog,public;
 SET LOCAL row_security=off;
-SELECT :'schema' IN ('412','413') AS details, :'schema'='413' AS project_namespaces \gset
+SELECT :'schema' IN ('412','413','414') AS details, :'schema' IN ('413','414') AS project_namespaces \gset
 WITH selected AS (
 \if :ce
     SELECT n.id,n.type,n.type='Project' AS is_project,true AS supported

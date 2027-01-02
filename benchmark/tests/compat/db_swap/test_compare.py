@@ -378,7 +378,7 @@ class Comparison(unittest.TestCase):
         witness = self.runs["C"]["witness"]
         witness.update(project_id_type="bigint", project_storage_id_type="uuid",
                        rails_table_before=False, migration_successful=True)
-        histories = [(version - 400, str(version)) for version in range(403, 414)]
+        histories = [(version - 400, str(version)) for version in range(403, 415)]
         settings = dict(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True)
         for origin in histories:
             pg["migrations"], pg["latest"] = origin
@@ -393,9 +393,9 @@ class Comparison(unittest.TestCase):
                         self.runs["C"]["witness"].update(namespace_details=4, namespaces=4)
                     if max(int(origin[1]), int(copied[1])) >= 412:
                         self.runs["B"]["witness"].update(CE_IDENTITY, namespace_details=5, namespaces=8)
-                    if copied[1] == "413":
+                    if int(copied[1]) >= 413:
                         self.runs["C"]["witness"]["project_namespaces"] = 2
-                    if "413" in (origin[1], copied[1]):
+                    if max(int(origin[1]), int(copied[1])) >= 413:
                         self.runs["B"]["witness"]["project_namespaces"] = 2
                     if origin == copied:
                         self.assertTrue(self.evaluate()["passed"])
@@ -515,8 +515,8 @@ class Comparison(unittest.TestCase):
         witness.update(project_storage_id_type="uuid", rails_table_before=False,
                        migration_count=3, migration_latest="403", migration_successful=True)
         for field, values in (("project_storage_id_type", (None, "bigint")),
-                              ("migration_count", (2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 3.0)),
-                              ("migration_latest", ("400", "402", "404", "405", "406", "407", "408", "409", "410", "411", "412", "413", 403)),
+                              ("migration_count", (2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 3.0)),
+                              ("migration_latest", ("400", "402", "404", "405", "406", "407", "408", "409", "410", "411", "412", "413", "414", 403)),
                               ("migration_successful", (False, 1)),
                               ("rails_table_before", (True, 0))):
             valid = witness.pop(field)
@@ -529,7 +529,8 @@ class Comparison(unittest.TestCase):
 
         for count, latest in ((7, "408"), (8, "407"), (8, "409"), (9, "408"),
                               (9, "410"), (10, "409"), (10, "411"), (11, "410"),
-                              (11, "412"), (12, "411"), (12, "413"), (13, "412"), (14, "414")):
+                              (11, "412"), (12, "411"), (12, "413"), (13, "412"),
+                              (13, "414"), (14, "413"), (15, "415")):
             with self.subTest(count=count, latest=latest):
                 witness.update(migration_count=count, migration_latest=latest)
                 self.assert_copy_blocked("C", "copy")

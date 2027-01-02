@@ -18,15 +18,15 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "45f0583c60e412ec78fcb91cf58df7315f415375b79d59c9e9f384e21131fec2",
-    "application-settings.sql": "dfa5328cbf9e532da729fbca1cf5413dfdfbf52f92de209ed94cea6f20e6941e",
-    "namespace-settings.sql": "99bbc71715f1731b05af1d2e2765dc4cf408dd3c39146da021ba82e7d496733b",
+    "reverse/schema.sh": "1281a2b2e4fb66934a43abec3cde1246d994f003002bec90a1ac2d85154de1de",
+    "application-settings.sql": "4aa8cb99ab8d04f814308652bce92ef75e72c2c4af12fedff6dc5fcbeb3bdcd1",
+    "namespace-settings.sql": "96ecf6668c93cf0f96fda99354744bdbe60f34fb917d72ca2ed5183c49f751a7",
     "forward.sh": "66d1a607e172cfa9dd59e8afd041a9bc90d92369906bd49b0cbc7fb0b8739de7",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES
@@ -58,6 +58,7 @@ EMPTY = [
     (404, "application_settings", "*", ""),
     (409, "feature_gates", "*", ""),
     (410, "compliance_management_frameworks", "*", ""),
+    (414, "features", "*", ""),
 ]
 # Apply the E8 settings restrictions without assuming the round-A fixture size.
 UNSUPPORTED_SETTINGS = """
@@ -189,7 +190,7 @@ def d02_input(directory, metadata, rails, expected):
                 history=applied, driver=source["driver"])
 
 
-def contents(query, end):
+def contents(query, end, *, fresh_native=False):
     populated = []
 
     def check(version, table, key, sql):
@@ -203,6 +204,8 @@ def contents(query, end):
             continue
         condition = " WHERE "+key+" IS NOT NULL" if key else ""
         check(version, table, key, f"SELECT EXISTS (SELECT {columns} FROM public.{table}{condition})")
+    if fresh_native and 403 <= end < 414:
+        check(414, "features", None, "SELECT to_regclass('public.features') IS NOT NULL")
     if end >= 410:
         check(410, "namespace_settings", None, UNSUPPORTED_SETTINGS.format(projects=end >= 413))
     if end >= 412:
@@ -235,7 +238,8 @@ def native(binary, expected):
         snapshot.require(snapshot.sql(ro, "SHOW transaction_read_only").strip() == b"on", "not read-only")
         state = history(expected, schema.sqlx_history(ro))
         return dict(postgres=snapshot.sql(ro, "SHOW server_version_num").strip().decode(), history=state,
-                    contents=contents(lambda sql: snapshot.sql(ro, sql), max(expected)) if state["valid"] else None)
+                    contents=contents(lambda sql: snapshot.sql(ro, sql), max(expected),
+                                      fresh_native=True) if state["valid"] else None)
 
 
 def verify_binary(binary, digest):

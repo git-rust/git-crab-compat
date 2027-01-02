@@ -21,6 +21,7 @@ STRUCTURE = "3d3c22e67ba3c734aa181f7de0c762aff8cae0ee8279f3fd268dcbd619ae0aa8"
 SETTINGS_COLUMNS = "593038073f837d66c4ed04874366e7e8537f8b924ff2ae7ad83b28beb85456c8"
 # CE 19.6.2 inventory of the table, six columns, owned sequence, primary key and both indexes.
 GATE_CATALOG = "76e15d7deffc2db3493f28b96c78a1d94506c7b06ea5f6c22bef251ad7feb8b2"
+FEATURE_CATALOG = "60b8430ec83ace2ef71ead469cdc7679b63ccc552960b7e3bf11af2cb3c08c79"
 NAMESPACE_CATALOG = "b30a68e5d469f5aa88dde49864e2d1c26d76ec35bd6519456abf14cf1d85527e"
 FRAMEWORK_CATALOG = "919adca097e4b45a0e10f1c0a8df4d86d21c748f4c5c6e51adb95b4587e9724c"
 DETAILS_CATALOG = "7d945fb29f63c7d65fe41a855b14818182c4d0bef877710524081693044a4ddb"
@@ -127,10 +128,14 @@ PROJECT_NAMESPACE_SOURCES = DETAILS_SOURCES | {
     413: dict(source="migrations/0413_project_namespaces.sql",
               sha384="492cc0b409fe77000d8a6520796bbc894e9c38a6390aef60c81a80a1375d95d29ce8fe6b1380a976d3b7c3be0d98ed7d"),
 }
+FEATURE_SOURCES = PROJECT_NAMESPACE_SOURCES | {
+    414: dict(source="migrations/0414_features.sql",
+              sha384="d6ec4f3ac6868299f1e3995378cc531834b0a6c607862812c570df7d382214ef3219be0eeeb4f806a544e281d0d1289f"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
                     (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES,
                      INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES, NAMESPACE_SOURCES, ARCHIVE_SOURCES,
-                     DETAILS_SOURCES, PROJECT_NAMESPACE_SOURCES)}
+                     DETAILS_SOURCES, PROJECT_NAMESPACE_SOURCES, FEATURE_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -386,6 +391,7 @@ def check_catalog(expected, rows):
         else:
             require(("column", "public", "projects", "project_namespace_id") not in rows,
                     "unexpected projects.project_namespace_id")
+        check_relation(rows, "features", FEATURE_CATALOG if 414 in expected else None)
     check_settings(expected, rows)
 
 
@@ -396,6 +402,11 @@ def check_project_namespaces(env):
 def check_empty_feature_gates(env):
     require(sql(env, "SELECT EXISTS (SELECT FROM public.feature_gates)").strip() == b"f",
             "feature_gates populated on fresh bootstrap")
+
+
+def check_empty_features(env):
+    require(sql(env, "SELECT EXISTS (SELECT FROM public.features)").strip() == b"f",
+            "features populated on fresh bootstrap")
 
 
 def compare(ce, rust):
@@ -707,6 +718,8 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
         if 409 in expected:
             for item in (ce, rust):
                 check_empty_feature_gates(item)
+                if 414 in expected:
+                    check_empty_features(item)
         parent = ("id", "storage_id") if 408 in expected else "storage_id"
         native = scope(rust, "id", parent=parent) if baseline else scope(rust, "api_id")
         integrity = dict(ce=scope(ce, "id"), rust=native)

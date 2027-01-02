@@ -104,6 +104,10 @@ class PostgreSQL(unittest.TestCase):
         if 413 in expected:
             self.assertIs(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))["successful"], False)
             sql(self.env, "ALTER TABLE projects ADD COLUMN project_namespace_id bigint")
+        if 414 in expected:
+            for table in ("feature_gates", "features"):
+                self.assertIs(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))["successful"], False)
+                sql(self.env, f"CREATE TABLE {table}(id bigint PRIMARY KEY)")
         pin = sqlx_digest(revision)
         pg = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         runtime_probe.verify_catalog(pg, "rust")
@@ -218,6 +222,14 @@ class PostgreSQL(unittest.TestCase):
                   ("id", "feature_key", "key", "value", "created_at", "updated_at")),
             ]),
             411: [("function", "", "forge_group_archived(group_id bigint)", ["definition_sha256"])],
+            414: sorted([
+                ("table", "features", "", []),
+                ("sequence", "features_id_seq", "", []),
+                ("constraint", "features", "features_pkey", []),
+                ("index", "features", "features_pkey", []),
+                ("index", "features", "index_features_on_key", []),
+                *(("column", "features", name, []) for name in ("id", "key", "created_at", "updated_at")),
+            ]),
         }
         previous = {}
         applied = {}
@@ -255,7 +267,7 @@ class PostgreSQL(unittest.TestCase):
                 if changes:
                     reason = {409: "feature_gates", 410: "namespace_settings",
                               411: "forge_group_archived", 412: "namespace_details",
-                              413: "project_namespace_id"}.get(min(changes), "project_id")
+                              413: "project_namespace_id", 414: "features"}.get(min(changes), "project_id")
                     with self.assertRaisesRegex(CheckpointError, reason):
                         schema.check_catalog(other, rows)
             for table in (*tables, "project_group_links", "integrations", "issues"):
@@ -291,6 +303,18 @@ class PostgreSQL(unittest.TestCase):
 
             if version == 409:
                 self.check_feature_gates(db, applied, rows)
+            if version == 414:
+                schema.check_empty_features(db)
+                sql(db, "ALTER SEQUENCE features_id_seq OWNED BY NONE")
+                with self.assertRaisesRegex(CheckpointError, "features"):
+                    schema.check_catalog(applied, schema.inventory(db))
+                sql(db, "ALTER SEQUENCE features_id_seq OWNED BY features.id")
+                schema.check_catalog(applied, schema.inventory(db))
+                insert = b"INSERT INTO features(key,created_at,updated_at) VALUES('probe',now(),now()) RETURNING id"
+                self.assertEqual(schema.run_sql(db, insert).strip(), b"1")
+                self.assertEqual(schema.run_sql(db, insert, allow_failure=True), "23505")
+                with self.assertRaisesRegex(CheckpointError, "features"):
+                    schema.check_empty_features(db)
 
     def check_project_namespaces(self, db, applied, previous, rows):
         changes = schema.compare(previous, rows)["changes"]
@@ -338,7 +362,8 @@ class PostgreSQL(unittest.TestCase):
                     {("function", "", "forge_sync_namespace_details()"), ("trigger", "namespaces", "sync_namespace_details")},
                 )
         for table, count in (("namespace_settings", 142), ("compliance_management_frameworks", 25),
-                             ("feature_gates", 11), ("namespace_details", 17 if 412 in applied else 0)):
+                             ("feature_gates", 11), ("namespace_details", 17 if 412 in applied else 0),
+                             ("features", 9 if 414 in applied else 0)):
             entries = [key for key in rows if key[1] == "public" and key[2] in (table, table + "_id_seq")]
             self.assertEqual(len(entries), count)
             for key in entries:

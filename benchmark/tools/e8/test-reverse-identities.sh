@@ -72,7 +72,7 @@ SQL
     esac
 }
 STUB
-for mode in seed reverse current wiki branches baseline settings refs groups integrations issues gates namespace_settings archive details project_namespaces; do
+for mode in seed reverse current wiki branches baseline settings refs groups integrations issues gates namespace_settings archive details project_namespaces features; do
     export TEST_SCHEMA=387
     if [[ $mode == current ]]; then export TEST_SCHEMA=395; fi
     if [[ $mode == wiki ]]; then export TEST_SCHEMA=399; fi
@@ -85,6 +85,7 @@ for mode in seed reverse current wiki branches baseline settings refs groups int
     if [[ $mode == issues ]]; then export TEST_SCHEMA=408; fi
     if [[ $mode == gates ]]; then export TEST_SCHEMA=409; fi
     if [[ $mode == namespace_settings ]]; then export TEST_SCHEMA=410; fi
+    if [[ $mode == features ]]; then export TEST_SCHEMA=414; fi
     if [[ $mode == project_namespaces ]]; then export TEST_SCHEMA=413; fi
     if [[ $mode == details ]]; then export TEST_SCHEMA=412; fi
     if [[ $mode == archive ]]; then export TEST_SCHEMA=411; fi
@@ -124,7 +125,7 @@ for mode in seed reverse current wiki branches baseline settings refs groups int
     cmp "$FBASE/creds.json" "$root/creds"
     if [[ $mode != seed ]]; then
         [[ $(db -c 'SELECT count(*) FROM projects') == 4 ]]
-        if [[ $TEST_SCHEMA == 395 || $TEST_SCHEMA == 399 || $TEST_SCHEMA == 400 || $TEST_SCHEMA == 40[3-9] || $TEST_SCHEMA == 41[0-3] ]]; then
+        if [[ $TEST_SCHEMA == 395 || $TEST_SCHEMA == 399 || $TEST_SCHEMA == 400 || $TEST_SCHEMA == 40[3-9] || $TEST_SCHEMA == 41[0-4] ]]; then
             [[ $(db -c 'SELECT count(*) FROM projects WHERE remove_source_branch_after_merge') == 4 ]]
         else
             [[ $(db -c 'SELECT count(*) FROM projects WHERE remove_source_branch_after_merge IS NULL') == 4 ]]

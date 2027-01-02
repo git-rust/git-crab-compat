@@ -117,6 +117,11 @@ PROJECT_NAMESPACE_WITNESS = """,
     concat_ws(':',id,namespace_id,project_namespace_id),chr(10) ORDER BY id), 'UTF8')), 'hex')
     FROM public.projects)
 """
+FEATURES_WITNESS = """,
+ 'features_sha256',(SELECT encode(sha256(convert_to(coalesce(string_agg(
+    json_build_array(id,key,extract(epoch FROM created_at),extract(epoch FROM updated_at))::text,
+    chr(10) ORDER BY id), ''), 'UTF8')), 'hex') FROM public.features)
+"""
 
 
 def read_witness(query, origin):
@@ -135,6 +140,9 @@ def read_witness(query, origin):
         if links:
             kind = "n.type='Project'" if origin == "ce" else "n.kind='project' AND parent.kind IN ('user','group')"
             extra += PROJECT_NAMESPACE_WITNESS % kind
+        features = origin == "ce" or int(row["migration_latest"]) >= 414
+        if features:
+            extra += FEATURES_WITNESS
         settings = json.loads(query(SETTINGS_WITNESS % extra))
         keys = {*SETTINGS_COUNTS, "pg_trgm"}
         if details:
@@ -147,6 +155,11 @@ def read_witness(query, origin):
             if (not valid_project_namespaces(row | settings) or not isinstance(digest, str)
                     or not re.fullmatch("[a-f0-9]{64}", digest)):
                 raise RuntimeError("invalid project_namespaces links")
+        if features:
+            keys.add("features_sha256")
+            digest = settings.get("features_sha256")
+            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                raise RuntimeError("invalid features digest")
         if set(settings) != keys or not valid_settings(settings):
             raise RuntimeError("invalid namespace settings counts or pg_trgm")
         row.update(settings)
@@ -182,6 +195,7 @@ def copy_ce(lab, dest):
     if witness != read_witness(lab.pg, "ce"):
         raise RuntimeError("CE copy mismatch")
     witness.pop("project_links_sha256")
+    witness.pop("features_sha256")
     witness.update(check_storage(lab, dest))
     return witness
 
@@ -207,6 +221,7 @@ def copy_rust(lab, root, dsn, env):
     docker("cp", str(root/"repos"), lab.cid+":"+REPOS)
     lab.cmd("chown", "-R", "git:git", REPOS)
     copied.pop("project_links_sha256", None)
+    copied.pop("features_sha256", None)
     copied.update(check_storage(lab, root/"repos"))
     copied["source_postgres"] = witness["postgres"]
     return copied
