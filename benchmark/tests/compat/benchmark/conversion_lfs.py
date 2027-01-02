@@ -37,6 +37,12 @@ def repository(stream, digest, side, pid, name, uid, owner, namespace_id, oid):
     found = {}
     for table, row in conversion_packages.copy_rows(stream, digest, tables=["public."+t for t in tables]):
         kind = table.removeprefix("public.")
+        if kind == "projects" and not ce:
+            identity = row.keys() & {"api_id", "storage_id", "path"}
+            ledger.require({"id", "name"} <= row.keys() and identity in ({"api_id"}, {"storage_id", "path"}),
+                           "ambiguous registry project layout")
+            if "storage_id" in row:
+                row = dict(row, api_id=row["id"], id=row["storage_id"], name=row["path"])
         if kind == "projects" and row["id" if ce else "api_id"] != str(pid) and row["name"] != name:
             continue
         if kind == "namespaces" and row["path" if ce else "full_path"] != owner:
@@ -229,6 +235,8 @@ def refusal(result, reason, oid):
 def exercise(home, env, binary, folder, raw, accounts, mapping, item, *, api=False):
     env = dict(env, FORGE_REPOS=str(home/"repos"))
     lab.local.verify_database(home, env)
+    projects = grants.PROJECTS[grants.project_profile(env)]
+    grants_sql = grants.READBACK.format(projects=projects)
     pid, _, _, owner, name = item.project
     expected = grants.expected(folder, raw, accounts, mapping)
     project = dict(projects=[item.project], counts=[1, 1, 2, 2],
@@ -244,11 +252,11 @@ def exercise(home, env, binary, folder, raw, accounts, mapping, item, *, api=Fal
     for _ in range(2):
         snapshot.invoke(env, str(binary), "import-project-members", *scope, "--source-project", str(pid),
                         "--source", folder/"members", "--users", users)
-        grants.reconcile(ledger.decode(lab.local.pg(env, grants.READBACK)), project)
+        grants.reconcile(ledger.decode(lab.local.pg(env, grants_sql)), project)
 
     def target():
         lab.local.verify_database(home, env)
-        uuid = lab.local.pg(env, "SELECT id FROM projects WHERE ready AND forge_lfs_enabled(id)").decode()
+        uuid = lab.local.pg(env, f"SELECT p.id FROM {projects} p WHERE p.ready AND forge_lfs_enabled(p.id)").decode()
         path = f"repos/{uuid}.git"
         ledger.require(re.fullmatch(copies.FORGE_REPO, path) and (home/path).resolve(strict=True) == home/path,
                        "different LFS target")
@@ -272,7 +280,7 @@ def exercise(home, env, binary, folder, raw, accounts, mapping, item, *, api=Fal
 
     def readback():
         snapshot.invoke(env, *cmd, "--verify-target", "--expect-snapshot", digest)
-        grants.reconcile(ledger.decode(lab.local.pg(env, grants.READBACK)), project)
+        grants.reconcile(ledger.decode(lab.local.pg(env, grants_sql)), project)
         ledger.require(target() == repo and file.resolve(strict=True) == file and file.stat().st_nlink == 1
                        and file.read_bytes() == item.content, "different stored LFS object")
         expected_audit = f"LFS OK: {owner}/{name}, 1 stored objects, {SIZE} bytes, 1 reachable pointer blobs\n"

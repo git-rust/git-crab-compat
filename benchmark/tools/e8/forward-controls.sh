@@ -3,8 +3,9 @@
 [[ $1 == controls && $PGPORT == 18539 && $FORGE_LISTEN == 127.0.0.1:18537 ]]
 mv "$work/prepared" "$work/control-only"
 start_db
+native_projects=$(native_project_relation target_db)
 registry_id=$(jq -er .projects.registry "$manifest")
-uuid=$(target_db -c "SELECT id FROM projects WHERE api_id=$registry_id")
+uuid=$(target_db -c "SELECT id FROM $native_projects WHERE api_id=$registry_id")
 read -r oid size < "$work/lfs"
 [[ $oid =~ ^[0-9a-f]{64}$ && $size == 65536 && $uuid =~ ^[a-f0-9-]{36}$ ]]
 object=$FORGE_REPOS/$uuid.git/forge-lfs/${oid:0:2}/${oid:2}
@@ -17,9 +18,9 @@ mv "$work/held" "$object"
 "$FORGE_BIN" check-lfs "${registry[@]}" >&2
 
 # A rolled-back grant loss must disagree with the original effective permissions.
-target_db -F $'\t' -v project="$git_id" <<'SQL' > "$work/restricted"
+target_db -F $'\t' -v native_projects="$native_projects" -v project="$git_id" <<'SQL' > "$work/restricted"
 BEGIN;
-DELETE FROM members m USING projects p WHERE m.project_id=p.id AND p.api_id=:'project' AND m.role='writer';
+DELETE FROM members m USING :"native_projects" p WHERE m.project_id=p.id AND p.api_id=:'project' AND m.role='writer';
 SELECT api_id,actor,greatest(direct_level,group_level) FROM project_membership ORDER BY api_id,actor COLLATE "C";
 ROLLBACK;
 SQL

@@ -6,6 +6,7 @@ set -euo pipefail
 case $fixture_version in
     399) fixture_count=347 ;;
     400) fixture_count=348 ;;
+    403) fixture_count=3 ;;
     *) exit 2 ;;
 esac
 source_sql <<'SQL'
@@ -23,6 +24,20 @@ export PGDATABASE=$copy
 source_inventory | cmp - "$root/current.counts"
 [[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 [[ $(source_sql -c "SELECT updated_at=created_at+interval '1 microsecond' FROM accounts WHERE username='reader'") == t ]]
+if [[ $fixture_version == 403 ]]; then
+    source_sql <<'SQL'
+UPDATE forge_projects SET display_name='Different display name' WHERE name='e7aabbccdd-git';
+SELECT true AS identity_checked FROM projects p
+JOIN forge_projects f ON f.api_id=p.id AND f.id=p.storage_id
+JOIN issues i ON i.project_id=p.storage_id
+JOIN accounts a ON a.username=i.author AND a.api_id=i.author_id
+WHERE p.path=f.name AND p.path='e7aabbccdd-git' AND p.name='Different display name'
+  AND p.name=f.display_name AND pg_typeof(p.id)='bigint'::regtype
+  AND pg_get_serial_sequence('public.projects','id')='public.projects_id_seq'
+  AND (SELECT reloptions @> ARRAY['security_invoker=true'] FROM pg_class WHERE oid='public.forge_projects'::regclass)
+\gset
+SQL
+fi
 source_sql -f tools/e8/reverse-ci.sql |
     jq -e '.unsupported==false and .pipelines==1 and .jobs==1 and .history[0].builds[0].name=="probe"' >/dev/null
 
@@ -97,17 +112,34 @@ for field in projects.remove_source_branch_after_merge namespaces.request_access
     deny_current "$column" "ALTER TABLE $table RENAME COLUMN $column TO absent" \
         "ALTER TABLE $table RENAME COLUMN absent TO $column"
 done
-deny_current 'history does not match' 'UPDATE _sqlx_migrations SET success=false WHERE version=388' \
-    'UPDATE _sqlx_migrations SET success=true WHERE version=388'
-deny_current 'history does not match' 'UPDATE _sqlx_migrations SET version=393 WHERE version=394' \
-    'UPDATE _sqlx_migrations SET version=394 WHERE version=393'
-if [[ $fixture_version == 400 ]]; then
+if [[ $fixture_version == 403 ]]; then
+    deny_current '403 project identity' 'ALTER VIEW forge_projects SET (security_invoker=false)' \
+        'ALTER VIEW forge_projects SET (security_invoker=true)'
+    deny_current '403 project identity' 'ALTER TABLE issues DROP CONSTRAINT issues_project_id_fkey' \
+        'ALTER TABLE issues ADD CONSTRAINT issues_project_id_fkey FOREIGN KEY(project_id) REFERENCES projects(storage_id) ON DELETE CASCADE'
+    deny_current 'author_id' 'ALTER TABLE issues RENAME COLUMN author_id TO absent' \
+        'ALTER TABLE issues RENAME COLUMN absent TO author_id'
+    failed=402
+    missing=401
+    gap=400
+    future=404
+else
+    failed=388
+    missing=394
+    gap=393
+    future=401
+fi
+deny_current 'history does not match' "UPDATE _sqlx_migrations SET success=false WHERE version=$failed" \
+    "UPDATE _sqlx_migrations SET success=true WHERE version=$failed"
+deny_current 'history does not match' "UPDATE _sqlx_migrations SET version=$gap WHERE version=$missing" \
+    "UPDATE _sqlx_migrations SET version=$missing WHERE version=$gap"
+if [[ $fixture_version == 400 || $fixture_version == 403 ]]; then
     for branch in trunk ''; do
         deny_current 'Cannot replay namespaces.default_branch_name on CE' \
             "INSERT INTO namespaces(kind,path,name,default_branch_name) VALUES('group','fixture','Fixture','$branch')" \
             "DELETE FROM namespaces WHERE full_path='fixture'"
     done
-    invalid='Invalid SQLx 400 namespaces.default_branch_name column'
+    invalid="Invalid SQLx $fixture_version namespaces.default_branch_name column"
     hide='ALTER TABLE namespaces RENAME COLUMN default_branch_name TO absent'
     restore='ALTER TABLE namespaces RENAME COLUMN absent TO default_branch_name'
     deny_current "$invalid" "$hide" "$restore"
@@ -121,7 +153,7 @@ if [[ $fixture_version == 400 ]]; then
 fi
 [[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 source_sql -c "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
-    VALUES(401,'future',true,sha384('future'::bytea),0)"
-if check_schema migrations 401 "$git_id" "$wiki_head" 2>"$root/error"; then exit 1; fi
-grep -Fxq 'Unsupported SQLx migration 401' "$root/error"
+    VALUES($future,'future',true,sha384('future'::bytea),0)"
+if check_schema migrations "$future" "$git_id" "$wiki_head" 2>"$root/error"; then exit 1; fi
+grep -Fxq "Unsupported SQLx migration $future" "$root/error"
 echo "Verified the restored $fixture_version fixture and rejected unsupported state, missing schema and invalid histories."

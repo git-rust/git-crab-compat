@@ -14,7 +14,7 @@ import snapshot
 
 class Boundaries(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.manifest = self.home / "manifest.json"
         self.manifest.write_bytes(b"{}")
         self.ids = {n: dict(commit=f"{n:040x}") for n in (42, 43, 44)}
@@ -50,6 +50,16 @@ class Boundaries(unittest.TestCase):
     def advance(self, limit):
         for index in range(limit):
             self.audit.observe(index, self.capture(index))
+
+    def test_boundary_observation_preserves_repository_uuids_and_visibility(self):
+        with (patch("conversion_grants.project_profile", return_value="baseline_401_403"),
+              patch.object(snapshot, "sql", return_value=b"[]") as query):
+            migration.records({}, boundaries.SQL)
+        statement = query.call_args.args[1]
+        self.assertEqual(statement.count("storage_id AS id"), 8)
+        self.assertIn("p.visibility='private'", statement)
+        self.assertIn("visibility FROM public.projects", statement)
+        self.assertIn("count(*) FROM projects", statement)
 
     def test_all_twelve_boundaries_and_last_resume(self):
         self.assertEqual(list(boundaries.WRITES), migration.STEPS)

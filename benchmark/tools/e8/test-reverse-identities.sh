@@ -72,11 +72,12 @@ SQL
     esac
 }
 STUB
-for mode in seed reverse current wiki branches; do
+for mode in seed reverse current wiki branches baseline; do
     export TEST_SCHEMA=387
     if [[ $mode == current ]]; then export TEST_SCHEMA=395; fi
     if [[ $mode == wiki ]]; then export TEST_SCHEMA=399; fi
     if [[ $mode == branches ]]; then export TEST_SCHEMA=400; fi
+    if [[ $mode == baseline ]]; then export TEST_SCHEMA=403; fi
     export FBASE=$root/$mode
     mkdir "$FBASE"
     echo fixture >"$FBASE/admin.hdr"
@@ -113,7 +114,7 @@ for mode in seed reverse current wiki branches; do
     cmp "$FBASE/creds.json" "$root/creds"
     if [[ $mode != seed ]]; then
         [[ $(db -c 'SELECT count(*) FROM projects') == 4 ]]
-        if [[ $TEST_SCHEMA == 395 || $TEST_SCHEMA == 399 || $TEST_SCHEMA == 400 ]]; then
+        if [[ $TEST_SCHEMA == 395 || $TEST_SCHEMA == 399 || $TEST_SCHEMA == 400 || $TEST_SCHEMA == 403 ]]; then
             [[ $(db -c 'SELECT count(*) FROM projects WHERE remove_source_branch_after_merge') == 4 ]]
         else
             [[ $(db -c 'SELECT count(*) FROM projects WHERE remove_source_branch_after_merge IS NULL') == 4 ]]

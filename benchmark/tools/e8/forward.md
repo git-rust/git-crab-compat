@@ -1,8 +1,9 @@
 # Convert a GitLab CE benchmark fixture to GitCrab
 
 [Exchange](exchange.md) records two separate experiments. The [direct probe](direct.sh)
-expects GitCrab to reject CE's `bigint` project IDs before SQLx runs any
-migration. GitCrab requires UUIDs.
+expects GitCrab to reject the unconverted CE database before applying
+migrations. SQLx 403 uses numeric `projects.id` values and a separate UUID
+in `projects.storage_id`. The original CE table lacks that storage key.
 
 Version 1 of [the offline converter](forward.sh) reads a disposable copy of the CE 19.6.2 checkpoint and creates a fresh Forge database. It covers the four benchmark users and their four private personal projects. The original instance had 758 other projects outside this scope. Do not use this script on a production backup or an untrusted archive.
 

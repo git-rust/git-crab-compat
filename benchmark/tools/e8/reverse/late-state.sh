@@ -21,7 +21,7 @@ SELECT CASE
  WHEN EXISTS (SELECT access_level,source_created_at,group_source_created_at FROM public.gitlab_member_imports)
    THEN '363-366 imported grants'
  WHEN EXISTS (SELECT FROM public.members m WHERE NOT isfinite(m.created_at) OR m.created_at IS NULL
-              OR NOT EXISTS (SELECT FROM public.projects p JOIN public.accounts a ON a.username=p.owner
+              OR NOT EXISTS (SELECT FROM public.:"native_projects" p JOIN public.accounts a ON a.username=p.owner
                              WHERE p.id=m.project_id AND a.api_id=m.created_by_id))
    THEN '364 unknown grant creator or time'
  WHEN EXISTS (SELECT FROM public.accounts WHERE NOT sign_ins_tracked_from_creation
@@ -60,7 +60,22 @@ SQL
 check_current_state() {
     local problem
     problem=$(source_sql <<'SQL'
+SELECT max(version)=403 AS baseline FROM public._sqlx_migrations WHERE success \gset
 SELECT CASE
+\if :baseline
+ WHEN NOT EXISTS (SELECT FROM pg_class WHERE oid='public.forge_projects'::regclass
+                  AND relkind='v' AND reloptions @> ARRAY['security_invoker=true'])
+   OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.issues'::regclass
+                  AND confrelid='public.projects'::regclass AND contype='f' AND convalidated
+                  AND pg_get_constraintdef(oid)='FOREIGN KEY (project_id) REFERENCES projects(storage_id) ON DELETE CASCADE')
+   OR pg_get_serial_sequence('public.projects','id') IS DISTINCT FROM 'public.projects_id_seq'
+   OR EXISTS (SELECT FROM public.projects p FULL JOIN public.forge_projects f ON p.storage_id=f.id
+              WHERE (p.id,p.path,p.name) IS DISTINCT FROM (f.api_id,f.name,f.display_name))
+   THEN '403 project identity'
+ WHEN EXISTS (SELECT FROM public.issues i WHERE NOT EXISTS (
+              SELECT FROM public.accounts a WHERE a.username=i.author AND a.api_id=i.author_id))
+   THEN '403 issue author'
+\endif
  WHEN EXISTS (SELECT FROM public.projects WHERE remove_source_branch_after_merge IS NOT TRUE)
    THEN '388 remove_source_branch_after_merge'
  WHEN EXISTS (SELECT FROM public.namespaces WHERE request_access_enabled IS NOT TRUE)
@@ -112,7 +127,7 @@ WITH verified AS (
     FROM jsonb_to_recordset(:'receipt'::jsonb) r(object_id bigint,project_id bigint,source_id text,
                                               object_kind text,payload_sha256 text)
     JOIN public.delivery_effects d USING (object_kind,object_id,source_id)
-    JOIN public.projects p ON p.api_id=r.project_id
+    JOIN public.:"native_projects" p ON p.api_id=r.project_id
     WHERE d.destination='project_hook' AND d.queue_id>0 AND d.part=0
       AND d.state='delivered' AND d.receipt='200' AND d.payload_sha256=decode(r.payload_sha256,'hex')
       AND d.reply_digest IS NULL AND d.unsubscribe_digest IS NULL

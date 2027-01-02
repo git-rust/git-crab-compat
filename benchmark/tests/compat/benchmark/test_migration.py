@@ -6,8 +6,10 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+import conversion_grants
 import ledger
 import migration
+import schema
 import snapshot
 
 
@@ -31,6 +33,24 @@ class Migration(unittest.TestCase):
         self.env = migration.offline(temp.name)
         self.manifest = self.home/"fixture.json"
         self.manifest.write_bytes(b"{}")
+
+    def test_issue_receipts_use_the_applied_project_identity(self):
+        baseline = [[version, True, row["sha384"]]
+                    for version, row in sorted(schema.BASELINE_SOURCES.items())]
+        for key, storage, rows, profile in (
+                ("uuid", None, [[400, True, "a"*96]], "legacy_0239"),
+                ("bigint", "uuid", baseline, "baseline_401_403")):
+            with (self.subTest(profile=profile),
+                  patch.object(schema, "run_sql", return_value=ledger.encode([key, storage, rows])),
+                  patch.object(snapshot, "sql", return_value=b"[]") as query):
+                migration.issues({})
+                self.assertIn(f"JOIN {conversion_grants.PROJECTS[profile]} p ON p.id=i.project_id",
+                              query.call_args.args[1])
+        with (patch.object(schema, "run_sql", return_value=ledger.encode(["bigint", None, baseline])),
+              patch.object(snapshot, "sql", return_value=b"[]") as query,
+              self.assertRaisesRegex(ValueError, "project identity or baseline mismatch")):
+            migration.issues({})
+        query.assert_not_called()
 
     def test_scoped_iids_and_receipts(self):
         migration.check_issues(migration.EXPECTED, 2)

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import conversion
 import ledger
 import migration_ci as ci
 import snapshot
@@ -59,6 +60,52 @@ class History(unittest.TestCase):
                 ci.check_preview(bad, True, (reason, 101))
         with self.assertRaises(snapshot.CheckpointError):
             ci.check_preview(clean, False)
+
+    def test_ci_receipt_binds_only_the_selected_migration_sources(self):
+        candidate = "a"*40
+        old = "migrations/0239_import_ci_history.sql"
+        legacy = {239: dict(source=old, sha384="1"*96)}
+
+        def pins(sources):
+            def blob(repo, action, kind, ref):
+                self.assertEqual((repo, action, kind), (ci.schema.ROOT / "server", "cat-file", "blob"))
+                self.assertTrue(ref.startswith(candidate+":"))
+                return ref.encode()
+
+            with patch.object(ci.schema, "native_sources", return_value=sources), patch.object(ci.schema, "git", blob):
+                profile, files = ci.candidate_sources(candidate)
+            return profile, {path: digest for path, digest in files.items() if path.startswith("migrations/")}
+
+        self.assertEqual(pins(legacy), ("legacy_0239", {old: ledger.digest(f"{candidate}:{old}".encode())}))
+        fresh = conversion.BASELINE_SOURCES
+        paths = ("migrations/0401_schema.sql", "migrations/0402_integrity.sql", "migrations/0403_defaults.sql")
+        self.assertEqual(pins(fresh), ("baseline_401_403", {
+            path: ledger.digest(f"{candidate}:{path}".encode()) for path in paths}))
+        for invalid in ({}, legacy | fresh, {401: fresh[401], 402: fresh[402]},
+                        fresh | {402: dict(fresh[402], sha384="0"*96)}, {239: dict(legacy[239], source="other.sql")}):
+            with self.subTest(versions=sorted(invalid)), self.assertRaises(ValueError):
+                pins(invalid)
+
+    def test_ci_history_matches_numeric_source_and_repository_uuid_for_each_profile(self):
+        ids = [2, True]
+        counts = [2, 2, 4, 2, 18, ids, ids] + [0]*8 + [False]*3
+        observed = [ci.expected(row, i) for i, row in enumerate(self.rows, 1)]
+        empty = [0]*4 + [None, [1, False], [1, False]] + [0]*8 + [False]*3
+        with patch.object(ci.lab.local, "pg", return_value=ledger.encode(empty)) as pg:
+            ci.read({})
+            pg.assert_called_once_with({}, ci.COUNTS)
+        for profile in ("legacy_0239", "baseline_401_403"):
+            with (patch.object(ci.git, "project_profile", return_value=profile),
+                  patch.object(ci.lab.local, "pg", side_effect=[ledger.encode(counts), ledger.encode(observed)]) as pg):
+                ci.read({}, self.rows)
+            query = pg.call_args.args[1]
+            self.assertIn("x.id=p.project_id AND x.api_id=r.source_project AND x.ready", query)
+            self.assertIn("public.projects", query)
+            if profile == "baseline_401_403":
+                self.assertIn("storage_id AS id", query)
+                self.assertIn("id AS api_id", query)
+            else:
+                self.assertNotIn("storage_id", query)
 
     def test_sql_projection_includes_history_actor_git_and_receipt(self):
         row = ci.expected(self.rows[0], 1)

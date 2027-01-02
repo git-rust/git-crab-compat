@@ -31,7 +31,7 @@ class PostgreSQL(unittest.TestCase):
                          INSERT INTO schema_migrations VALUES ('20260101000000');
                          CREATE TABLE _sqlx_migrations(version bigint, success boolean,
                             checksum bytea DEFAULT decode(repeat('01',48),'hex'));
-                         INSERT INTO _sqlx_migrations VALUES (1,true),(2,false);""")
+                         INSERT INTO _sqlx_migrations VALUES (1,true),(2,true);""")
         ce = json.loads(sql(self.env, runtime_probe.CE_QUERY))
         rust = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         self.assertEqual(ce["cluster_sha256"], rust["cluster_sha256"])
@@ -44,6 +44,10 @@ class PostgreSQL(unittest.TestCase):
         self.assertIn("plpgsql", rust["extensions"])
         self.assertEqual(rust["project_id_type"], "uuid")
         item = dict(origin="rust", postgres=rust, ssh=True, services={}, readiness={"database": True, "storage": True})
+        with self.assertRaises(ValueError):
+            runtime_probe.verify(item, "rust")
+        sql(self.env, "DROP TABLE schema_migrations; UPDATE _sqlx_migrations SET success=false WHERE version=2")
+        item["postgres"] = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         with self.assertRaises(ValueError):
             runtime_probe.verify(item, "rust")
         sql(self.env, "UPDATE _sqlx_migrations SET success=true WHERE version=2")
@@ -85,14 +89,24 @@ class PostgreSQL(unittest.TestCase):
         values = ",".join(f"({v},true,decode('{expected[v]['sha384']}','hex'))" for v in sorted(expected, reverse=True))
         sql(self.env, "CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);"
             + "INSERT INTO _sqlx_migrations VALUES " + values)
+        if schema.project_baseline(expected):
+            sql(self.env, "ALTER TABLE projects ADD COLUMN storage_id uuid DEFAULT gen_random_uuid() UNIQUE")
+            with self.assertRaises(ValueError):
+                runtime_probe.verify_catalog(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY)), "rust")
+            sql(self.env, "ALTER TABLE projects ALTER COLUMN storage_id SET NOT NULL")
+        else:
+            sql(self.env, """ALTER TABLE projects ALTER COLUMN id DROP IDENTITY;
+                ALTER TABLE projects ALTER COLUMN id TYPE uuid USING lpad(id::text,32,'0')::uuid""")
         pin = sqlx_digest(revision)
         pg = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
+        runtime_probe.verify_catalog(pg, "rust")
         self.assertEqual(pg["sqlx_sha256"], pin)
-        sql(self.env, "UPDATE _sqlx_migrations SET checksum=decode(repeat('ff',48),'hex') WHERE version=1")
+        first = min(expected)
+        sql(self.env, f"UPDATE _sqlx_migrations SET checksum=decode(repeat('ff',48),'hex') WHERE version={first}")
         changed = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         self.assertEqual((pg["migrations"], pg["latest"]), (changed["migrations"], changed["latest"]))
         self.assertNotEqual(changed["sqlx_sha256"], pin)
-        sql(self.env, "UPDATE _sqlx_migrations SET checksum=NULL WHERE version=1")
+        sql(self.env, f"UPDATE _sqlx_migrations SET checksum=NULL WHERE version={first}")
         self.assertIs(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))["successful"], False)
 
     def test_sqlx_checksum_change_in_fixture(self):
@@ -165,6 +179,57 @@ class PostgreSQL(unittest.TestCase):
         self.assertEqual({row["object"]: (row["status"],row["fields"]) for row in changes},
                          {"title": ("ce_only", []), "priority": ("changed", ["labels"]),
                           "rank": ("changed", ["default"])})
+
+    def test_numeric_project_allocator_uuid_parent_and_independent_view(self):
+        sql(self.env, """
+            ALTER TABLE projects ADD COLUMN storage_id uuid, ADD COLUMN path varchar, ADD COLUMN name varchar;
+            UPDATE projects SET storage_id=lpad(id::text,32,'0')::uuid, path='slug-'||id, name='Title '||id;
+            ALTER TABLE projects ALTER COLUMN path SET NOT NULL, ALTER COLUMN storage_id SET NOT NULL;
+            ALTER TABLE issues ALTER COLUMN project_id TYPE uuid USING lpad(project_id::text,32,'0')::uuid,
+                ADD COLUMN author text, ADD COLUMN author_id bigint;
+            CREATE VIEW forge_projects WITH (security_invoker = true) AS
+                SELECT storage_id AS id,id AS api_id,path AS name,name AS display_name FROM projects;
+            CREATE ROLE app_writer LOGIN;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON forge_projects TO app_writer;
+        """)
+        frozen = dict(self.env, PGOPTIONS="-c default_transaction_read_only=on")
+        rows = schema.inventory(frozen)
+        view = rows["view", "public", "forge_projects", ""]
+        self.assertIs(view["security_invoker"], True)
+        self.assertEqual(view["updatable"], 28)
+        self.assertEqual(rows["view_column", "public", "forge_projects", "id"]["type"], "uuid")
+        self.assertNotIn(("column", "public", "projects", "api_id"), rows)
+        mapping = {m["rust"]: m for m in schema.map_fields({}, rows, baseline=True)}
+        for field, kind, nullable in (("projects.id", "bigint", False), ("projects.storage_id", "uuid", False),
+                                      ("projects.path", "character varying", False),
+                                      ("projects.name", "character varying", True), ("issues.author_id", "bigint", True)):
+            self.assertEqual((mapping[field]["rust_type"], mapping[field]["rust_nullable"]), (kind, nullable))
+        facts = schema.scope(frozen, "id", parent="storage_id")
+        self.assertEqual((facts["next"], facts["orphans"], facts["risks"]), (3, 0, []))
+        results = schema.probe(frozen, schema.PROJECT_PROBES)
+        for key in ("B.projects.uuid", "B.projects.api_id", "C.projects.bigint", "C.projects.path", "C.issues.author_id"):
+            self.assertEqual(results[key], "prepared")
+        denied = sql(self.env, "SELECT * FROM forge_projects", writer=True, success=False)
+        self.assertIn(b"42501", denied.stderr)
+        sql(self.env, "GRANT SELECT, INSERT, UPDATE, DELETE ON projects TO app_writer")
+        result = sql(self.env, """
+            BEGIN;
+            INSERT INTO forge_projects(id,api_id,name,display_name) VALUES (gen_random_uuid(),3,'slug','Title');
+            UPDATE forge_projects SET display_name='Changed' WHERE api_id=3;
+            SELECT path,name FROM projects WHERE id=3;
+            DELETE FROM forge_projects WHERE api_id=3 RETURNING name;
+            ROLLBACK;""", writer=True)
+        self.assertEqual(result.splitlines(), [b"slug|Changed", b"slug"])
+        self.assertEqual(schema.scope(frozen, "id", parent="storage_id"), facts)
+        sql(self.env, "ALTER TABLE projects RENAME COLUMN path TO slug; ALTER TABLE issues DROP COLUMN author_id")
+        results = schema.probe(frozen, schema.PROJECT_PROBES)
+        self.assertEqual(results["B.projects.api_id"], "prepared")
+        self.assertEqual((results["C.projects.path"], results["C.issues.author_id"]), ("42703", "42703"))
+        sql(self.env, "UPDATE issues SET project_id=gen_random_uuid() WHERE title='two'; DROP VIEW forge_projects")
+        self.assertEqual(schema.scope(frozen, "id", parent="storage_id")["orphans"], 1)
+        results = schema.probe(frozen, schema.PROJECT_PROBES)
+        self.assertEqual((results["B.projects.uuid"], results["C.projects.bigint"]), ("42P01", "prepared"))
+        self.assertEqual(schema.probe(frozen)["B.projects.uuid"], "42883")
 
     def test_distinguish_cross_project_reuse_from_collisions(self):
         with self.assertRaisesRegex(CheckpointError, "writable"):

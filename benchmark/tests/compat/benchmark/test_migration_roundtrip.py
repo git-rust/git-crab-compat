@@ -54,6 +54,18 @@ def details():
 
 
 class PortableRoundTrip(unittest.TestCase):
+    def test_sender_maps_slug_and_grant_to_the_same_storage_id(self):
+        row, _, _ = fixture()
+        row.update(project="00000000-0000-0000-0000-000000000042", counter=2)
+        counts = [1, 2, 1, 2, 2, 1, 0, 0, 0]
+        with (patch.object(trip.git, "project_profile", return_value="baseline_401_403"),
+              patch.object(trip.lab.local, "pg", side_effect=[ledger.encode(counts), ledger.encode(row)]) as query):
+            self.assertEqual(trip.read({}, False)["project"], row["project"])
+        sql = query.call_args.args[1]
+        self.assertEqual(sql.count("storage_id AS id"), 2)
+        self.assertIn("path AS name", sql)
+        self.assertIn("p.name='press' AND p.owner='alice'", sql)
+
     def test_reissued_ids_and_original_parent_relationships(self):
         expected = sample()
         self.assertEqual(expected, sample(True))

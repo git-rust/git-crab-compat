@@ -15,7 +15,7 @@ unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
 export PGHOST=$root PGPORT=18555 PGUSER=bench PGDATABASE=postgres
 initdb -D "$root/db" -U bench --auth-host=reject --auth-local=trust --locale=C.UTF-8 >/dev/null
 pg_ctl -D "$root/db" -o "-h '' -k $root -p $PGPORT" -w -l "$root/log" start >/dev/null
-source_sql() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
+source_sql() { psql -XqAt -v ON_ERROR_STOP=1 -v native_projects=projects "$@"; }
 [[ $(source_sql -c 'SHOW data_directory') == "$root/db" ]]
 [[ $(source_sql -c 'SHOW server_version_num') == 17???? ]]
 [[ $(source_sql -c 'SHOW listen_addresses') == '' ]]

@@ -31,11 +31,11 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 failed_migrations=$(source_sql -c 'SELECT count(*) FROM _sqlx_migrations WHERE NOT success')
 [[ $failed_migrations == 0 ]]
 standalone_required=0
-if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 ]]; then
+if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 403 ]]; then
     standalone_required=1
     (cd "$CHECKPOINT" && grep -E '^[0-9a-f]{64}  forge-deliveries[.]json$' SHA256SUMS | sha256sum --quiet -c -)
 fi
-git_id=$(source_sql -v name="$E7_LABEL-git" <<<"SELECT id FROM public.projects WHERE name=:'name'")
+git_id=$(source_sql -v name="$E7_LABEL-git" <<<"SELECT id FROM public.:\"native_projects\" WHERE name=:'name'")
 [[ $git_id =~ ^[0-9a-f-]{36}$ ]]
 wiki_head=
 if (( schema >= 319 )); then
@@ -54,7 +54,7 @@ if (( schema >= 300 )); then
 fi
 if (( schema >= 285 )); then
     # Inherited LFS must remain enabled for all four repositories.
-    [[ $(source_sql -c 'SELECT count(*) FROM projects p JOIN namespaces n ON n.id=p.namespace_id
+    [[ $(source_sql <<<'SELECT count(*) FROM :"native_projects" p JOIN namespaces n ON n.id=p.namespace_id
          WHERE n.lfs_enabled IS TRUE AND p.lfs_enabled IS NOT FALSE AND forge_lfs_enabled(p.id) IS TRUE') == 4 ]]
 fi
 # Non-empty tables outside the fixture (including custom emoji and active
@@ -74,7 +74,7 @@ if (( schema >= 297 )); then
 SELECT json_build_object('issue',i.id,'iid',i.iid,'author',e.author,
     'old_title',e.old_title,'new_title',e.new_title,
     'created_at',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
-FROM issue_edit_events e JOIN issues i ON i.id=e.issue_id JOIN projects p ON p.id=i.project_id
+FROM issue_edit_events e JOIN issues i ON i.id=e.issue_id JOIN :"native_projects" p ON p.id=i.project_id
 WHERE p.name=:'label'||'-ui' AND i.title=:'label'||'-forge' AND e.author=i.author AND e.author=p.owner
     AND e.old_title='Origin pending' AND e.new_title=i.title
     AND isfinite(e.created_at) AND e.created_at>=i.created_at;
@@ -89,7 +89,7 @@ head=$(git --git-dir="$git_dir" rev-parse --verify refs/heads/main)
 [[ -z $(git --git-dir="$git_dir" for-each-ref "refs/heads/$E7_LABEL-granted") ]]
 # Only newer runs start the second pipeline from a pushed ref. Check the
 # frozen Git objects independently of the push receipt and pipeline rows.
-ci_id=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-ci'")
+ci_id=$(source_sql -v name="$E7_LABEL-ci" <<<"SELECT id FROM public.:\"native_projects\" WHERE name=:'name'")
 [[ $ci_id =~ ^[0-9a-f-]{36}$ ]]
 ci_dir=$FBASE/repos/$ci_id.git
 ci_head=$(git --git-dir="$ci_dir" rev-parse --verify refs/heads/main)
@@ -141,7 +141,7 @@ source_sql -v visits="$visits" -v label="$E7_LABEL" -v git="$git_visit" -v ci="$
 WITH history AS (
     SELECT v.username, p.name, p.owner, v.visited_at,
         lag(v.visited_at) OVER (PARTITION BY v.username,v.project_id ORDER BY v.visited_at) AS previous
-    FROM :"visits" v JOIN projects p ON p.id=v.project_id
+    FROM :"visits" v JOIN :"native_projects" p ON p.id=v.project_id
 )
 SELECT :'visits', count(*) FROM history
 HAVING bool_and(isfinite(visited_at) AND (previous IS NULL OR visited_at-previous>interval '15 minutes'))
@@ -160,7 +160,7 @@ source_sql -c "SELECT title FROM issues WHERE title LIKE '%-forge' OR title LIKE
     AND top_level_group_creation_enabled AND default_projects_limit=100000 AND minimum_password_length=8
     AND deletion_adjourned_period=30') == 1 ]]
 # Resolve the required LFS object from the Git pointer rather than a request log.
-uuid=$(source_sql -c "SELECT id FROM projects WHERE name='$E7_LABEL-registry'")
+uuid=$(source_sql -v name="$E7_LABEL-registry" <<<"SELECT id FROM public.:\"native_projects\" WHERE name=:'name'")
 [[ $uuid =~ ^[0-9a-f-]{36}$ ]]
 repo=$FBASE/repos/$uuid.git
 oid=$(git --git-dir="$repo" show main:payload.bin | awk '/^oid sha256:/ {print substr($2,8)}')

@@ -11,6 +11,7 @@ import tempfile
 from urllib.parse import quote
 import uuid
 
+import conversion_grants
 import ledger
 import migration_boundaries as boundaries
 import snapshot
@@ -200,7 +201,14 @@ def state(env):
                                    if not line.startswith((b"\\restrict ", b"\\unrestrict "))))
 
 
+def project_query(env, sql):
+    profile = conversion_grants.project_profile(env)
+    return sql.format(projects=conversion_grants.PROJECTS[profile])
+
+
 def records(env, sql):
+    if "{projects}" in sql:
+        sql = project_query(env, sql)
     result = snapshot.sql(dict(env, PGOPTIONS="-c default_transaction_read_only=on"),
                           "SELECT coalesce(json_agg(row_to_json(result)),'[]') FROM ("+sql+") result")
     return ledger.decode(result)
@@ -209,7 +217,7 @@ def records(env, sql):
 def issues(env):
     return records(env, """SELECT p.api_id AS project, x.source_issue AS source, i.iid, i.title, i.author,
        l.source_note AS note, n.author AS commenter, n.body, c.last_iid
-       FROM issues i JOIN projects p ON p.id=i.project_id
+       FROM issues i JOIN {projects} p ON p.id=i.project_id
        JOIN gitlab_issue_imports x ON x.issue_id=i.id AND x.target_project=p.id AND x.source_project=p.api_id
        JOIN issue_notes n ON n.issue_id=i.id JOIN gitlab_issue_note_imports l ON l.note_id=n.id
           AND l.target_project=p.id AND l.source_project=x.source_project AND l.source_issue=x.source_issue
@@ -249,7 +257,7 @@ def check_git(env, refs, ids):
 
 def reconcile(env, ids):
     actual = records(env, """SELECT p.api_id AS project, p.id, n.full_path AS path
-        FROM projects p JOIN namespace_routes n ON p.id=n.project_id
+        FROM {projects} p JOIN namespace_routes n ON p.id=n.project_id
         JOIN gitlab_repository_import_projects r ON p.id=r.target_project AND p.api_id=r.source_id
         WHERE r.source_instance='ce-lab' AND p.ready AND p.visibility='private' ORDER BY p.api_id""")
     snapshot.require([(r["project"], r["path"]) for r in actual] == list(PATHS.items()), "project identity mismatch")
@@ -259,9 +267,9 @@ def reconcile(env, ids):
                      == refs[43], "old path does not resolve")
     check_issues(issues(env), 2)
     review = records(env, """SELECT p.api_id AS target, s.api_id AS source, x.source_review AS external_id,
-       r.iid, r.author, r.title, l.name AS label FROM reviews r JOIN projects p ON p.id=r.project_id
+       r.iid, r.author, r.title, l.name AS label FROM reviews r JOIN {projects} p ON p.id=r.project_id
        JOIN gitlab_review_imports x ON x.target_project=p.id AND x.source_project=p.api_id AND x.review_id=r.id
-       JOIN review_sources a ON a.review_id=r.id JOIN projects s ON s.id=a.source_project_id
+       JOIN review_sources a ON a.review_id=r.id JOIN {projects} s ON s.id=a.source_project_id
        JOIN project_forks f ON f.project_id=s.id AND f.parent_id=p.id
        JOIN gitlab_fork_imports b ON b.project_id=s.id AND b.parent_id=p.id
          AND b.source_parent=p.api_id AND b.source_child=s.api_id

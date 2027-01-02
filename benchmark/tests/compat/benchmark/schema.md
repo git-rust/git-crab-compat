@@ -41,7 +41,8 @@ with room for the disposable database copies.
 GITCRAB_SCHEMA_TEST=1 python3 -B tests/compat/benchmark/test_schema_pg.py -v \
   PostgreSQL.test_project_sequence_bounds_on_disposable_copies \
   PostgreSQL.test_serial_ownership_does_not_prove_the_default_or_occupancy \
-  PostgreSQL.test_duplicate_and_null_api_ids_preserve_join_counts_and_high_water_mark
+  PostgreSQL.test_duplicate_and_null_api_ids_preserve_join_counts_and_high_water_mark \
+  PostgreSQL.test_numeric_project_allocator_uuid_parent_and_independent_view
 ```
 
 The allocation tests use synthetic tables with a bigint serial project ID or
@@ -56,6 +57,12 @@ ID succeeds and an occupied one raises `23505`. Once consumed, the same
 maximum raises `2200H`. The serial controls also replace, remove and redirect
 the default while retaining ownership. A separate control damages two
 API IDs without changing project counts, the maximum or UUID joins.
+
+The 401–403 fixture separates the numeric allocator from the UUID used by
+issues. A restricted role exercises the `forge_projects` view before and
+after receiving table grants. The test rolls back a write with distinct
+slug and title values. It then removes physical columns while keeping
+the view, and finally removes the view to isolate each query dependency.
 
 The background migration test uses small local tables by default. To run the same
 control on the complete pinned CE DDL, with real Rails source markers and synthetic
@@ -109,11 +116,22 @@ use explicit read-only transactions. Teardown happens before any report is writt
   counts without job arguments, metrics, class names or row IDs.
 * `comparison.json` lists object paths and changed fields. A matching table projection
   covers table metadata only. Columns, indexes, triggers and constraints have independent
-  entries. Different names may represent the same logical entity. The first field mappings
-  are explicitly unverified hypotheses to test with populated copies.
+  entries. Each mapping uses physical `column` rows for type and nullability.
+  Missing columns have null type and nullability. A nullable column has a
+  concrete type and `nullable=true`. View aliases have their own `view_column`
+  rows. View facts include `security_invoker` and PostgreSQL's write mask
+  without triggers (28 for insert, update and delete). Even identical field
+  mappings remain unverified until tested with populated copies.
 * `read_only_prepare` records SQLSTATE or successful PostgreSQL preparation for each
   statement in `sql_shapes`. B checks candidate assumptions on CE, C checks CE assumptions
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
+  Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
+  `projects.api_id` for allocation and `projects.name` for the slug. For
+  401–403, B probes the internal aliases in `forge_projects`. The physical
+  `projects.id` allocates bigint IDs and `issues.project_id` references
+  `projects.storage_id`. C reads `projects.id`, `projects.path` and
+  `issues.author_id` directly. A prepared query leaves the correctness of
+  stored paths, display names and author pairs unverified.
 * `integrity` distinguishes project-local IID collisions from valid reuse across projects.
   `null_ids` counts rows missing the inspected project key. `duplicate_ids` counts
   distinct repeated non-null keys. The preflight requires read-only sessions on

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import conversion
 import conversion_grants as grants
 import conversion_keys as keys
 import ledger
@@ -21,6 +22,28 @@ class GrantImport(unittest.TestCase):
         self.plan = keys.expected(self.folder, self.raw)
         self.mapping = "".join(f"{uid}\t{user}\n" for _, uid, user in self.plan["accounts"]).encode()
         self.expected = grants.expected(self.folder, self.raw, self.plan, self.mapping)
+
+    def test_project_columns_must_agree_with_the_applied_history(self):
+        fresh = [[n, True, item["sha384"]] for n, item in sorted(conversion.BASELINE_SOURCES.items())]
+        old = [[400, True, "a"*96]]
+
+        def profile(key, storage, rows):
+            with patch("schema.run_sql", return_value=ledger.encode([key, storage, rows])):
+                return grants.project_profile({})
+
+        self.assertEqual(profile("uuid", None, old), "legacy_0239")
+        baseline = profile("bigint", "uuid", fresh)
+        self.assertEqual(baseline, "baseline_401_403")
+        self.assertIn("path AS name", grants.PROJECTS[baseline])
+        self.assertIn("visibility", grants.PROJECTS[baseline])
+        changed = deepcopy(fresh)
+        changed[0][2] = "a"*96
+        for key, storage, rows in (("uuid", None, fresh), ("bigint", None, fresh), ("integer", "uuid", fresh),
+                                   ("bigint", "uuid", old), ("bigint", "uuid", old+fresh),
+                                   ("bigint", "nullable", fresh), ("uuid", None, [[400, False, "a"*96]]),
+                                   ("bigint", "uuid", changed), ("bigint", "uuid", fresh[:-1]), ("uuid", None, [])):
+            with self.subTest(key=key, storage=storage, versions=[r[0] for r in rows]), self.assertRaises(ValueError):
+                profile(key, storage, rows)
 
     def test_project_owners_and_members_are_distinct(self):
         expected = self.expected
@@ -63,6 +86,7 @@ class GrantImport(unittest.TestCase):
                     grants.reconcile(self.expected | {group: change}, self.expected)
 
     def run_import(self, after):
+        self.enterContext(patch.object(grants, "project_profile", return_value="baseline_401_403"))
         self.verify = self.enterContext(patch.object(grants.lab.local, "verify_database"))
         self.pg = self.enterContext(patch.object(grants.lab.local, "pg", side_effect=[
             ledger.encode(self.expected), ledger.encode(after)]))
@@ -75,6 +99,9 @@ class GrantImport(unittest.TestCase):
         self.run_import(self.expected)
         self.assertEqual(self.stage.call_count, 4)
         self.assertEqual(self.history.call_count, 3)
+        for call in self.pg.call_args_list:
+            self.assertIn("storage_id AS id,id AS api_id,path AS name", call.args[1])
+            self.assertNotIn("forge_projects", call.args[1])
         calls = [c.args for c in self.cli.call_args_list]
         self.assertEqual(len([c for c in calls if "import-project-members" in c]), 8)
         self.assertEqual(len([c for c in calls if "--verify-target" in c]), 4)
@@ -139,7 +166,7 @@ class Histories(unittest.TestCase):
     def verify(self, mapping=None):
         data = [[5, self.uid]] if mapping is None else mapping
         with patch.object(grants.lab.local, "pg", return_value=ledger.encode(data)):
-            return grants.histories(self.home, self.env, [5])
+            return grants.histories(self.home, self.env, [5], "baseline_401_403")
 
     def test_two_real_commits_with_distinct_trees_and_exact_readback(self):
         self.assertEqual(self.verify(), self.verify())

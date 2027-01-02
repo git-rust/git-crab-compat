@@ -153,6 +153,22 @@ class Manifest(unittest.TestCase):
                 self.assertNotIn("existing-accounts.tsv", files)
                 self.assertEqual(files["accounts.ndjson"]["sha256"], ledger.digest((root/"accounts.ndjson").read_bytes()))
 
+    def test_native_git_checks_receive_storage_ids_by_api_id(self):
+        manifest = self.home/"manifest.json"
+        manifest.write_bytes(ledger.encode(self.expected))
+        graph = check.expected_graph(manifest, self.ids, "a"*64)
+        rows = [dict(stage=s, source=k, facts=v) for s, k, v in graph]
+        refs = {pid: f"00000000-0000-0000-0000-{pid:012d}" for pid in migration.PATHS}
+        results = [[check.ACCOUNT], check.ISSUES, rows, [dict(api_id=k, id=v) for k, v in refs.items()]]
+        with (patch("conversion_grants.project_profile", return_value="baseline_401_403"),
+              patch.object(migration, "cli"), patch.object(migration, "report"),
+              patch.object(check, "preview", return_value="preview"), patch.object(check, "unchanged"),
+              patch.object(snapshot, "sql", side_effect=[*map(ledger.encode, results), b"160000"]) as query,
+              patch.object(migration, "check_git") as git):
+            check.native(self.env, "binary", manifest, self.ids, "preview", "a"*64)
+        self.assertIn("storage_id AS id", query.call_args_list[3].args[1])
+        git.assert_called_once_with(self.env, refs, self.ids)
+
     def test_hidden_rows_wrong_fork_or_grant_and_missing_checkpoint_fail(self):
         manifest = self.home/"manifest.json"
         manifest.write_bytes(ledger.encode(self.expected))

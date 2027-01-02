@@ -5,24 +5,30 @@ import re
 import conversion_copies as copies
 import fixtures_local as lab
 import ledger
+from schema import project_profile
 import snapshot
+
+PROJECTS = {
+    "legacy_0239": "public.projects",
+    "baseline_401_403": "(SELECT storage_id AS id,id AS api_id,path AS name,owner,ready,visibility FROM public.projects)",
+}
 
 READBACK = """
 SELECT json_build_object(
     'projects', (SELECT json_agg(json_build_array(p.api_id,i.source_instance,i.source_id,p.owner,p.name)
                                  ORDER BY p.api_id)
-                 FROM projects p FULL JOIN gitlab_repository_import_projects i ON p.id=i.target_project
+                 FROM {projects} p FULL JOIN gitlab_repository_import_projects i ON p.id=i.target_project
                  WHERE p.ready OR p.id IS NULL),
     'receipts', (SELECT json_agg(json_build_array(p.api_id,m.source_container,m.source_member,m.source_user,
                                                m.username,m.access_level,
                                                to_char(m.source_created_at AT TIME ZONE 'UTC',
                                                        'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))
                                  ORDER BY p.api_id,m.source_member)
-                 FROM gitlab_member_imports m LEFT JOIN projects p ON p.id=m.project_id
+                 FROM gitlab_member_imports m LEFT JOIN {projects} p ON p.id=m.project_id
                  WHERE m.expires_at IS NULL),
     'grants', (SELECT json_agg(json_build_array(api_id,actor,greatest(direct_level,group_level))
                                ORDER BY api_id,actor COLLATE "C") FROM project_membership),
-    'counts', json_build_array((SELECT count(*) FROM projects),
+    'counts', json_build_array((SELECT count(*) FROM public.projects),
                                (SELECT count(*) FROM gitlab_repository_import_projects),
                                (SELECT count(*) FROM gitlab_member_imports),
                                (SELECT count(*) FROM members)))
@@ -131,9 +137,10 @@ def history(env, repo, pid):
     return tips
 
 
-def histories(home, env, ids):
+def histories(home, env, ids, profile=None):
+    relation = PROJECTS[project_profile(env) if profile is None else profile]
     data = ledger.decode(lab.local.pg(env, "SELECT json_agg(json_build_array(api_id,id) ORDER BY api_id) "
-                                           "FROM projects WHERE ready"))
+                                           f"FROM {relation} p WHERE ready"))
     ledger.require(isinstance(data, list) and len(data) == len(ids), "incomplete repository map")
     checked = {}
     for pid, row in zip(ids, data, strict=True):
@@ -150,21 +157,22 @@ def histories(home, env, ids):
 def exercise(home, env, binary, folder, raw, accounts, mapping):
     env = dict(env, FORGE_REPOS=str(home/"repos"))
     lab.local.verify_database(home, env)
+    profile = project_profile(env)
     plan = expected(folder, raw, accounts, mapping)
     users = home/"mapped-users.tsv"
     with users.open("xb") as stream:
         stream.write(mapping)
     staged = [(project, stage(home, env, binary, folder, project)) for project in plan["projects"]]
     ids = [project[0] for project in plan["projects"]]
-    baseline = histories(home, env, ids)
+    baseline = histories(home, env, ids, profile)
     for _ in range(2):
         lab.local.verify_database(home, env)
         reconcile(expected(folder, raw, accounts, users.read_bytes()), plan)
         for (pid, _, _, owner, name), _digest in staged:
             snapshot.invoke(env, str(binary), "import-project-members", "--owner", owner, "--name", name,
                             "--source-project", str(pid), "--source", folder/"members", "--users", users)
-        reconcile(ledger.decode(lab.local.pg(env, READBACK)), plan)
-        ledger.require(histories(home, env, ids) == baseline, "changed imported repository map or history")
+        reconcile(ledger.decode(lab.local.pg(env, READBACK.format(projects=PROJECTS[profile]))), plan)
+        ledger.require(histories(home, env, ids, profile) == baseline, "changed imported repository map or history")
     for project, digest in staged:
         snapshot.invoke(env, *repository(binary, folder, project), "--verify-target", "--expect-snapshot", digest)
     return dict(synthetic_repositories=4, checked_project_ids=4, member_receipts=4, effective_grants=8,

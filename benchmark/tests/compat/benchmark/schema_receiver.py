@@ -72,13 +72,14 @@ def catalog(raw, sqlx):
                 project_id=rows[("column", "public", "projects", "id")]["type"]), rows
 
 
-def prepare(comparison):
-    ledger.require(comparison["sql_shapes"] == schema.PROBES, "query set changed")
+def prepare(comparison, *, baseline=False):
+    queries = schema.PROJECT_PROBES if baseline else schema.PROBES
+    ledger.require(comparison["sql_shapes"] == queries, "query set changed")
     results = comparison["read_only_prepare"]
     ledger.fields(results, ("ce", "rust"))
     failures = {}
     for side, probes in results.items():
-        ledger.fields(probes, schema.PROBES)
+        ledger.fields(probes, queries)
         for key, status in probes.items():
             if status == "prepared":
                 continue
@@ -164,8 +165,15 @@ def check(args):
     _, rails, expected = schema.sources(args.ce_source, args.candidate)
     applied = history(ledger.decode(raw["migrations.json"]), expected, rails)
     ce, rows = catalog(raw["ce.jsonl"], dict(present=False, rows=0, success=0, sha256=None))
-    rust, _ = catalog(raw["rust.jsonl"], applied)
-    mismatches = prepare(comparison)
+    rust, native = catalog(raw["rust.jsonl"], applied)
+    baseline = schema.project_baseline(expected)
+    ledger.require(ce["project_id"] == "bigint" and rust["project_id"] == ("bigint" if baseline else "uuid"),
+                   "project key type does not match pinned history")
+    mappings = schema.map_fields(rows, native, baseline=baseline)
+    ledger.require(type(comparison["mapping_version"]) is int and comparison["mapping_version"] == (2 if baseline else 1)
+                   and ledger.encode(comparison["mappings"]) == ledger.encode(mappings),
+                   "physical field mapping mismatch")
+    mismatches = prepare(comparison, baseline=baseline)
     outcome, code = startup_check(startup, ce, rust, direct_b.data_plan(rows))
     type_refusal = (code == 1 and startup["attempts"][0]["failure"]["category"]
                     == "incompatible_project_id")
@@ -175,7 +183,7 @@ def check(args):
     return dict(kind="empty_schema_crosscheck", receipt=args.receipt, candidate=args.candidate,
                 binary_sha256=args.binary_sha256, ce=schema.CE, migration_tree=tree, source_end=max(expected),
                 sqlx_rows=applied["rows"], postgres=ce["postgres"], prepare_failures=mismatches,
-                probe_count_per_engine=len(schema.PROBES), outcome=outcome, exit=code,
+                probe_count_per_engine=len(comparison["sql_shapes"]), outcome=outcome, exit=code,
                 project_id_types=dict(ce=ce["project_id"], rust=rust["project_id"]),
                 project_id_guard_refusal=type_refusal, profile=startup["profile"], driver=startup["metadata"]["driver"],
                 blocked=len(startup["blocked"]), attempts=attempts, ready=code == 0,

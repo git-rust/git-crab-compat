@@ -22,6 +22,20 @@ def records():
 
 
 class Commit(unittest.TestCase):
+    def test_project_read_requires_the_pinned_migrations_and_matching_key(self):
+        baseline = commit.schema.BASELINE_SOURCES
+        legacy = {400: dict(sha384="a"*96)}
+        for expected, key, storage, relation in ((legacy, "uuid", None, "public.projects"),
+                                                  (baseline, "bigint", "uuid", "public.forge_projects")):
+            rows = [[n, True, item["sha384"]] for n, item in sorted(expected.items())]
+            with patch.object(commit.schema, "run_sql", return_value=commit.ledger.encode([key, storage, rows])):
+                self.assertEqual(commit.schema.project_relation({}, expected), relation)
+                with self.assertRaises(CheckpointError):
+                    commit.schema.project_relation({}, baseline if expected is legacy else legacy)
+            with patch.object(commit.local, "pg", return_value=commit.ledger.encode(records())) as pg:
+                self.assertEqual(commit.read({}, PROJECT, "written", relation), WRITTEN)
+                self.assertIn(f"FROM {relation})", pg.call_args.args[1])
+
     def test_committed_rows_and_independent_local_iid(self):
         actual = commit.versions(records(), PROJECT, "written")
         self.assertEqual(actual, WRITTEN)
@@ -95,7 +109,7 @@ class Commit(unittest.TestCase):
               patch.object(commit.lab, "application", side_effect=[nullcontext("first"), nullcontext("restart")]),
               patch.object(commit, "reread", return_value=head),
               patch.object(commit, "post_note"), patch.object(commit, "post_issue")):
-            return commit.replay(None, {}, None, dict(admin=None), PROJECT, head, None)
+            return commit.replay(None, {}, None, dict(admin=None), PROJECT, head, None, "public.projects")
 
     def test_api_issue_accepts_exact_global_and_project_ids(self):
         response = dict(id=4, iid=3, project_id=8, title="Retest permissions", state="opened",

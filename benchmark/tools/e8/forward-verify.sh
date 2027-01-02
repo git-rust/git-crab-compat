@@ -23,6 +23,7 @@ data_directory=$(target_db -c 'SHOW data_directory')
 source tools/e8/snippet-sequence.sh
 snippet_sequence target_db | cmp "$work/snippet-sequence.json" -
 source tools/e8/project-sequence.sh
+native_projects=$(native_project_relation target_db)
 project_sequence target_db forge | cmp "$work/project-sequence" -
 project_sequence target_db forge saved-view | cmp "$work/saved-view-sequence" -
 server=$(<"$work/server.pid")
@@ -42,12 +43,12 @@ failure=release_links
 [[ $(target_db -c 'SELECT NOT EXISTS (SELECT FROM release_links)') == t ]]
 
 failure=visits
-[[ $(target_db -v visits="$(<"$work/ce/visits")" <<'SQL'
+[[ $(target_db -v native_projects="$native_projects" -v visits="$(<"$work/ce/visits")" <<'SQL'
 WITH expected AS (
     SELECT username, project, visited_at
     FROM json_to_recordset(:'visits'::json) v(username text, project bigint, visited_at timestamptz)
 ), actual AS (
-    SELECT username, p.api_id, visited_at FROM navigation_namespace_visits v LEFT JOIN projects p ON v.project_id=p.id
+    SELECT username, p.api_id, visited_at FROM navigation_namespace_visits v LEFT JOIN :"native_projects" p ON v.project_id=p.id
 )
 SELECT NOT EXISTS ((TABLE expected EXCEPT ALL TABLE actual) UNION ALL (TABLE actual EXCEPT ALL TABLE expected));
 SQL
@@ -103,13 +104,13 @@ for name in git registry ui ci; do
     jq -e --slurpfile expected "$source/branches-$project" '
         def policy: map([.name,.allow_force_push, [.push_access_levels[].access_level], [.merge_access_levels[].access_level]])|sort;
         policy==($expected|policy)' "$work/response" >/dev/null
-    uuid=$(target_db -c "SELECT id FROM projects WHERE api_id=$project AND ready")
+    uuid=$(target_db -c "SELECT id FROM $native_projects WHERE api_id=$project AND ready")
     [[ $uuid =~ ^[0-9a-f-]{36}$ ]]
     path=$(awk -v id="$project" '$1==id {print $2}' "$source/repositories")
     git -C "$FORGE_REPOS/$uuid.git" fsck --full --no-dangling >&2
     git -C "$work/git-data/repositories/$path.git" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags > "$work/refs"
     git -C "$FORGE_REPOS/$uuid.git" for-each-ref --format='%(objectname) %(refname)' refs/heads refs/tags | cmp "$work/refs" -
-    [[ $(target_db -c "SELECT encode(import_digest,'hex') FROM projects WHERE api_id=$project") == \
+    [[ $(target_db -c "SELECT encode(import_digest,'hex') FROM $native_projects WHERE api_id=$project") == \
         "$(jq -er .snapshot_sha256 "$work/$name.json")" ]]
 done
 api developer "projects/$git_id/repository/branches/feature-02" 200
@@ -151,13 +152,13 @@ jq -es --slurpfile target "$work/transitions" '[.[].resource_state_events[]|[.id
 
 
 failure=relations
-target_db <<'SQL' > "$work/links.json"
+target_db -v native_projects="$native_projects" <<'SQL' > "$work/links.json"
 SELECT json_build_object(
     'schema',(SELECT max(version) FROM _sqlx_migrations WHERE success),
     'accounts',(SELECT json_agg(json_build_array(source_user,api_id) ORDER BY source_user)
         FROM gitlab_account_imports JOIN accounts USING(username)),
     'projects',(SELECT json_agg(json_build_array(m.source_id,p.api_id,p.id) ORDER BY p.api_id)
-        FROM gitlab_repository_import_projects m JOIN projects p ON p.id=m.target_project AND p.api_id=m.source_id),
+        FROM gitlab_repository_import_projects m JOIN :"native_projects" p ON p.id=m.target_project AND p.api_id=m.source_id),
     'issues',(SELECT json_agg(json_build_array(m.source_issue,i.id,i.iid) ORDER BY i.id)
         FROM gitlab_issue_imports m JOIN issues i ON i.id=m.issue_id AND i.project_id=m.target_project),
     'reviews',(SELECT json_agg(json_build_array(m.source_review,r.api_id,r.iid))

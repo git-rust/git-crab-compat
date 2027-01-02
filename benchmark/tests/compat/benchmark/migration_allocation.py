@@ -7,6 +7,7 @@ from pathlib import Path
 import signal
 import subprocess
 
+import conversion_grants as grants
 import ledger
 import migration
 import rest_client
@@ -23,14 +24,14 @@ TOPIC = "d06-followup"
 PAYLOAD = "local d06"
 READS = [dict(phase="write", gets=21, posts=5), dict(phase="restart", gets=13, posts=0)]
 ITEMS = """
- SELECT 'issues' AS kind, p.api_id AS project, i.iid, i.id, i.author, i.title, c.last_iid,
+ SELECT 'issues' AS kind, p.api_id AS project, i.iid, i.id, {author} AS author, i.title, c.last_iid,
         x.source_issue AS source
- FROM issues i JOIN projects p ON p.id=i.project_id
+ FROM issues i JOIN {projects} p ON p.id=i.project_id
  LEFT JOIN issue_counters c ON c.project_id=p.id
  LEFT JOIN gitlab_issue_imports x ON x.target_project=p.id AND x.issue_id=i.id AND x.source_project=p.api_id
  UNION ALL
  SELECT 'merge_requests', p.api_id, r.iid, r.api_id, r.author, r.title, c.last_iid, x.source_review
- FROM reviews r JOIN projects p ON p.id=r.project_id
+ FROM reviews r JOIN {projects} p ON p.id=r.project_id
  LEFT JOIN review_counters c ON c.project_id=p.id
  LEFT JOIN gitlab_review_imports x ON x.target_project=p.id AND x.review_id=r.id AND x.source_project=p.api_id
  ORDER BY kind,project,iid
@@ -42,7 +43,7 @@ ACTORS = """
 """
 PROJECTS = """
  SELECT p.api_id AS id, n.full_path AS path, r.source_id AS source
- FROM projects p LEFT JOIN namespace_routes n ON p.id=n.project_id
+ FROM {projects} p LEFT JOIN namespace_routes n ON p.id=n.project_id
  LEFT JOIN gitlab_repository_import_projects r ON p.id=r.target_project AND r.source_instance='ce-lab'
  ORDER BY p.api_id
 """
@@ -64,6 +65,22 @@ def first_project(state):
     next_id = number(last) + int(called)
     snapshot.require(max(migration.PATHS) < next_id <= 2**63-1, "project sequence behind or exhausted")
     return next_id
+
+
+def next_project(env, profile):
+    column = {"legacy_0239": "api_id", "baseline_401_403": "id"}[profile]
+    row, = migration.records(env, f"SELECT pg_get_serial_sequence('public.projects','{column}') AS relation")
+    sequence = row["relation"]
+    snapshot.require(sequence == f"public.projects_{column}_seq", "unexpected project sequence")
+    state, = migration.records(env, f"SELECT last_value,is_called FROM {sequence}")
+    return first_project(state)
+
+
+def item_query(profile):
+    author = "i.author"
+    if profile == "baseline_401_403":
+        author = "(SELECT a.username FROM public.accounts a WHERE a.api_id=i.author_id AND a.username=i.author)"
+    return ITEMS.format(projects=grants.PROJECTS[profile], author=author)
 
 
 def title(kind, project):
@@ -145,9 +162,9 @@ def write(api, fresh):
     return created
 
 
-def branch(env, parent):
-    rows = migration.records(env, "SELECT id FROM projects WHERE api_id=42")
-    directory = Path(env["HOME"])/"repos"/(rows[0]["id"]+".git")
+def branch(env, parent, profile):
+    row, = migration.records(env, f"SELECT id FROM {grants.PROJECTS[profile]} p WHERE api_id=42")
+    directory = Path(env["HOME"])/"repos"/(row["id"]+".git")
     git = ("git", "--git-dir", directory)
     tip = snapshot.invoke(env, *git, "rev-parse", "refs/heads/"+TOPIC).decode().strip()
     ledger.hexadecimal(tip, 40)
@@ -161,11 +178,13 @@ def exercise(env, binary, ids, actor):
     snapshot.require(actor and actor.isprintable(), "missing fixture actor")
     home = Path(env["HOME"])
     env = dict(env, FORGE_GRAVATAR_ENABLED="false")
-    seq, = migration.records(env, "SELECT last_value,is_called FROM projects_api_id_seq")
-    fresh = first_project(seq)
-    projects = migration.records(env, PROJECTS)
+    profile = grants.project_profile(env)
+    fresh = next_project(env, profile)
+    project_sql = PROJECTS.format(projects=grants.PROJECTS[profile])
+    items = item_query(profile)
+    projects = migration.records(env, project_sql)
     users = identities(migration.records(env, ACTORS))
-    imported = reconcile(migration.records(env, ITEMS), projects)
+    imported = reconcile(migration.records(env, items), projects)
     commits = {1: ids[44]["commit"]}
     counts = []
     previous = None
@@ -190,15 +209,15 @@ def exercise(env, binary, ids, actor):
                 if phase == "write":
                     read(api, imported, projects, commits, users)
                     created = write(api, fresh)
-                    commits[2] = branch(env, ids[42]["commit"])
+                    commits[2] = branch(env, ids[42]["commit"], profile)
                 exact(identities(migration.records(env, ACTORS)), users, "account map changed")
-                projects = migration.records(env, PROJECTS)
-                current = reconcile(migration.records(env, ITEMS), projects, fresh)
+                projects = migration.records(env, project_sql)
+                current = reconcile(migration.records(env, items), projects, fresh)
                 for key, row in imported.items():
                     exact(current[key], dict(row, last_iid=2), "imported ID changed after write")
                 for key, data in created.items():
                     item(data, current[key], users)
-                exact(branch(env, ids[42]["commit"]), commits[2], "persisted Git tip changed")
+                exact(branch(env, ids[42]["commit"], profile), commits[2], "persisted Git tip changed")
                 read(api, current, projects, commits, users)
                 counts.append(dict(phase=phase, gets=statuses.count(200), posts=statuses.count(201)))
     exact(counts, READS, "incomplete HTTP observations")

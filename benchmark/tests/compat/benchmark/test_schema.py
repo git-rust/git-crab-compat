@@ -49,6 +49,40 @@ class SchemaTests(unittest.TestCase):
         with patch.object(schema, "run_sql", return_value=row*2), self.assertRaisesRegex(CheckpointError, "identity"):
             schema.inventory({})
 
+    def test_baseline_maps_physical_names_and_nullable_columns_without_view_fallback(self):
+        ce = {("column", "public", "projects", name): dict(type="character varying", nullable=True)
+              for name in ("name", "path")}
+        rust = {("column", "public", "projects", "name"): dict(type="character varying", nullable=True),
+                ("column", "public", "projects", "id"): dict(type="bigint", nullable=False),
+                ("column", "public", "projects", "storage_id"): dict(type="uuid", nullable=False),
+                ("view_column", "public", "forge_projects", "name"): dict(type="character varying", nullable=True),
+                ("view_column", "public", "issues", "author_id"): dict(type="bigint", nullable=True)}
+        mapped = {item["rust"]: item for item in schema.map_fields(ce, rust, baseline=True)}
+        self.assertIs(mapped["projects.name"]["rust_nullable"], True)
+        self.assertIs(mapped["projects.id"]["rust_nullable"], False)
+        self.assertEqual(mapped["projects.id"]["rust_type"], "bigint")
+        self.assertEqual(mapped["projects.storage_id"]["rust_type"], "uuid")
+        self.assertIs(mapped["projects.path"]["ce_nullable"], True)
+        for field in ("projects.path", "issues.author_id"):
+            self.assertIsNone(mapped[field]["rust_type"])
+            self.assertIsNone(mapped[field]["rust_nullable"])
+        self.assertNotIn("projects.api_id", mapped)
+        self.assertTrue(all(item["state"] == "unverified" for item in mapped.values()))
+
+    def test_baseline_issue_needs_both_project_keys_and_matching_author_number(self):
+        key = "00000000-0000-0000-0000-000000000001"
+        ce = dict(projects=[dict(id=11)], users=[dict(id=2, username="reporter")],
+                  issues=[dict(project_id=11, iid=1, author_id=2)])
+        issue = dict(project_id=key, iid=1, author="reporter", author_id=2)
+        rust = dict(projects=[dict(storage_id=key, id=11)], accounts=[dict(api_id=2, username="reporter")],
+                    issues=[issue])
+        schema.check_issue_attribution(ce, rust, baseline=True)
+        for changed in (dict(projects=[dict(id=key, api_id=11)]), dict(issues=[dict(issue, project_id=11)]),
+                        dict(issues=[dict(issue, author_id=3)]), dict(issues=[dict(issue, author_id=None)]),
+                        dict(issues=[{k: v for k, v in issue.items() if k != "author_id"}])):
+            with self.subTest(changed=changed), self.assertRaises(CheckpointError):
+                schema.check_issue_attribution(ce, rust | changed, baseline=True)
+
     def test_altered_failed_missing_and_extra_history(self):
         expected = {version: dict(sha384="a"*96) for version in (1, 3, 5)}
         self.assertEqual(schema.check_history(expected, [(n, True, "a"*96) for n in expected]), [])

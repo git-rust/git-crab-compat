@@ -17,6 +17,8 @@ import rspec
 import rspec_ci_settings as setting
 import rspec_ci_settings_local as probe
 import rspec_mr_pipelines as family
+import schema
+from snapshot import CheckpointError
 
 CASES = {key: (profile, skip, list(sources))
          for key, (_, _, profile, skip, sources) in family.MAPPING.items()
@@ -27,7 +29,7 @@ REST = "ci_skip_branch_pipelines_for_mrs"
 PIPELINE_FIELDS = ("id", "iid", "project_id", "source", "ref", "sha", "status")
 # Only the disposable cluster created by run(). Keep error text and runner details out of the report.
 SNAPSHOT = """
-WITH project AS (SELECT id,api_id FROM projects WHERE api_id=:'pid'::bigint),
+WITH project AS (SELECT id,api_id FROM {projects} WHERE api_id=:'pid'::bigint),
 mr AS (SELECT r.id FROM project p JOIN reviews r ON r.project_id=p.id
        WHERE r.iid=:'iid'::bigint AND r.source_branch=:'branch'),
 events AS (SELECT e.receipt FROM project p JOIN push_events e ON e.project_id=p.id
@@ -136,8 +138,9 @@ def snapshot(env, row):
     command.extend(["-v", f"invalid_config={INVALID_CONFIG}"])
     for key in ("pid", "iid", "branch", "sha"):
         command.extend(["-v", f"{key}={row[key]}"])
+    query = SNAPSHOT.format(projects=schema.project_relation(env)).encode()
     for _ in range(40):
-        result = subprocess.run(command, input=SNAPSHOT.encode(), env=env, capture_output=True, check=True, timeout=5)
+        result = subprocess.run(command, input=query, env=env, capture_output=True, check=True, timeout=5)
         sql = ledger.decode(result.stdout)
         ledger.require(sql["idle"] is True, "unexpected runner activity")
         if sql["events"] and (not row["iid"] or sql["attempts"] and all(item["finished"] for item in sql["attempts"])):
@@ -273,7 +276,7 @@ def run(report, binary, queries):
         env.update(HOME=work, TMPDIR=work, TZ="UTC", LC_ALL="C", FORGE_GRAVATAR_ENABLED="false",
                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         with local.smoke.cluster(root, env) as dsn:
-            env["DATABASE_URL"] = dsn
+            env.update(DATABASE_URL=dsn, PGHOST=str(root / "socket"), PGDATABASE="postgres")
             report["stage"] = "account"
             token = local.smoke.run(binary, "create-user", local.OWNER, env=env).stdout.decode().strip()
             with local.smoke.application(root, env, with_process=True, binary=binary) as (base, child):
@@ -360,7 +363,7 @@ def main():
                       scope_approved=scope["approved"], scope_gitcrab_sha=scope["gitcrab_sha"],
                       driver_sha256=ledger.digest(Path(__file__).read_bytes()))
         run(report, binary, queries)
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError,
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError, CheckpointError,
             http.client.HTTPException) as error:
         report["outcome"] = "blocked"
         report["failure"] = type(error).__name__

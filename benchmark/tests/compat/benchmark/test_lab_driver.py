@@ -122,7 +122,10 @@ class Laboratory(unittest.TestCase):
                         if name == "rust":
                             runs[name]["runtime"]["repository_host_key_sha256"] = "5"*64
                     if phase == "replay":
-                        runs[name]["witness"] = copy_witness(name)
+                        origin, field = ("ce", "postgres") if name == "B" else ("rust", "source_postgres")
+                        witness = copy_witness(name)
+                        witness[field] = str(runs[origin]["runtime"]["postgres"]["server_version_num"])
+                        runs[name]["witness"] = witness
                     runs[name].update(target=name, performance=test_samples.Series().trial(n=100, target=name),
                                       latency_ms=[1.0]*100)
                     runs[name]["cases"]["perf.success"] = dict(kind="check", ok=True)

@@ -38,13 +38,13 @@ FAULTS = {
 SQL = """
 SELECT json_build_object(
    'users', (SELECT json_object_agg(username,api_id) FROM accounts WHERE NOT blocked),
-   'project', (SELECT p.id FROM projects p JOIN gitlab_repository_import_projects r ON p.id=r.target_project
+   'project', (SELECT p.id FROM {projects} p JOIN gitlab_repository_import_projects r ON p.id=r.target_project
                WHERE p.api_id=42 AND p.name='press' AND p.owner='alice' AND p.ready
                  AND r.source_id=42 AND r.source_instance='d06'),
    'counter', (SELECT last_iid FROM issue_counters),
    'joined', (SELECT created_at FROM members WHERE username='bob' AND forge_project_member_level(role)=30
               AND expires_at IS NULL),
-   'grant', (SELECT x.source_member FROM gitlab_member_imports x JOIN projects p ON p.id=x.project_id
+   'grant', (SELECT x.source_member FROM gitlab_member_imports x JOIN {projects} p ON p.id=x.project_id
              WHERE x.source_container=42 AND x.username='bob' AND x.access_level=30 AND x.source_member=x.source_user),
    'issues', (SELECT json_agg(t ORDER BY t.iid) FROM (
        SELECT i.id,i.iid,i.title,i.description,i.author,i.created_at,i.updated_at,n.id AS note,
@@ -65,7 +65,7 @@ def read(env, imported):
         counts.update(dict.fromkeys(EFFECTS, 0))
     check = "SELECT json_build_array("+",".join(f"(SELECT count(*) FROM {table})" for table in counts)+")"
     exact(ledger.decode(lab.local.pg(env, check)), list(counts.values()), "extra rows or retriggered work")
-    state = ledger.decode(lab.local.pg(env, SQL))
+    state = ledger.decode(lab.local.pg(env, migration.project_query(env, SQL)))
     snapshot.require(isinstance(state["project"], str) and str(uuid.UUID(state["project"])) == state["project"]
                      and state["joined"],
                      "missing project or grant")

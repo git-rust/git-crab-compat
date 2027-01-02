@@ -277,7 +277,7 @@ def native(env, binary, manifest, ids, expected, digest):
         WHERE x.source_instance='ce-lab' AND a.username='ghost'""")
     verify_ghost(migration.issues(env), accounts)
     projection = verify_graph(migration.records(env, boundaries.SQL), expected_graph(manifest, ids, digest))
-    refs = migration.records(env, "SELECT api_id, id FROM projects WHERE ready")
+    refs = migration.records(env, "SELECT api_id, id FROM {projects} p WHERE ready")
     migration.check_git(env, {row["api_id"]: row["id"] for row in refs}, ids)
     exact(preview(env, binary, manifest), expected, "populated preview changed")
     for mode in ("retry", "verify"):

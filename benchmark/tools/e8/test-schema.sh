@@ -23,7 +23,8 @@ unset PGOPTIONS PGSERVICE PGSERVICEFILE PGHOSTADDR
 export PGHOST=$root PGPORT=18522 PGUSER=bench PGDATABASE=postgres
 initdb -D "$root/db" -U bench --auth-host=reject --auth-local=trust --locale=C.UTF-8 >/dev/null
 pg_ctl -D "$root/db" -o "-h '' -k $root -p $PGPORT" -w -l "$root/log" start >/dev/null
-source_sql() { psql -XqAt -v ON_ERROR_STOP=1 "$@"; }
+native_projects=projects
+source_sql() { psql -XqAt -v ON_ERROR_STOP=1 -v native_projects="$native_projects" "$@"; }
 [[ $(source_sql -c 'SHOW data_directory') == "$root/db" ]]
 [[ $(source_sql -c 'SHOW server_version_num') == 17???? ]]
 [[ $(source_sql -c "SELECT current_setting('listen_addresses') = ''") == t ]]
@@ -87,6 +88,10 @@ PY
     echo 'Verified the empty 0302 fixture and rejected missing tables and migration state.'
     exit 0
 fi
+if [[ -f migrations/0403_defaults.sql ]]; then
+    first_fixture=403
+else
+    first_fixture=399
 # Replay the pinned DDL on an empty database. Truncating the current
 # migration ledger would leave tables and columns from later migrations.
 (
@@ -117,19 +122,26 @@ PY
     grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
     source tools/e8/test-late-state.sh
 )
+fi
 
-DATABASE_URL="postgres://bench@localhost:$PGPORT/postgres?host=$root" "$FORGE_BIN" create-user tester >/dev/null
+create_user() {
+    DATABASE_URL="postgres://bench@localhost:$PGPORT/$PGDATABASE?host=$root" "$FORGE_BIN" create-user "$1" >/dev/null
+}
+create_user tester
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
 current_count=$(check_sqlx_history migrations "$current_version")
-if [[ -f migrations/0400_group_default_branch.sql ]]; then
+if [[ $first_fixture == 403 ]]; then
+    [[ $current_version:$current_count == 403:3 ]]
+    native_projects=forge_projects
+elif [[ -f migrations/0400_group_default_branch.sql ]]; then
     [[ $current_version:$current_count == 400:348 ]]
 else
     [[ $current_version:$current_count == 399:347 ]]
 fi
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
 grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
-for ((fixture_version=399; fixture_version<=current_version; fixture_version++)); do
+for ((fixture_version=first_fixture; fixture_version<=current_version; fixture_version++)); do
 (
     export PGDATABASE=current_$fixture_version
     source_sql -d template1 -c "CREATE DATABASE $PGDATABASE TEMPLATE postgres"
@@ -155,17 +167,17 @@ done
         -c 'CREATE DATABASE fetch_copy TEMPLATE template0'
     export PGDATABASE=fetch_source
     source_sql <<'SQL'
-INSERT INTO projects(id,owner,name,ready,api_id) OVERRIDING SYSTEM VALUE
+INSERT INTO :"native_projects"(id,owner,name,ready,api_id) OVERRIDING SYSTEM VALUE
 SELECT gen_random_uuid(),'tester','e7ac0383b1-'||kind,true,api_id
 FROM (VALUES (711,'git'),(712,'registry'),(713,'ci'),(714,'ui')) AS p(api_id,kind);
-UPDATE projects SET shared_runners_enabled=false,skip_branch_pipelines_for_mrs=true WHERE api_id=713;
-UPDATE projects SET group_runners_enabled=false,remove_source_branch_after_merge=false WHERE api_id=712;
-UPDATE projects SET request_access_enabled=false WHERE api_id=714;
+UPDATE :"native_projects" SET shared_runners_enabled=false,skip_branch_pipelines_for_mrs=true WHERE api_id=713;
+UPDATE :"native_projects" SET group_runners_enabled=false,remove_source_branch_after_merge=false WHERE api_id=712;
+UPDATE :"native_projects" SET request_access_enabled=false WHERE api_id=714;
 INSERT INTO accounts(username,token_digest) VALUES ('applicant',sha256(gen_random_uuid()::text::bytea));
 INSERT INTO membership_requests(project_id,user_id)
-SELECT p.id,a.api_id FROM projects p CROSS JOIN accounts a WHERE p.api_id=711 AND a.username='applicant';
+SELECT p.id,a.api_id FROM :"native_projects" p CROSS JOIN accounts a WHERE p.api_id=711 AND a.username='applicant';
 INSERT INTO project_repository_health(project_id,generated_at,report)
-SELECT id,ARRAY[statement_timestamp()],'{"size":42}' FROM projects WHERE api_id=711;
+SELECT id,ARRAY[statement_timestamp()],'{"size":42}' FROM :"native_projects" WHERE api_id=711;
 INSERT INTO project_daily_fetches(project_id,day,fetches)
 SELECT p.id,v.day,v.fetches FROM (VALUES
     (713,DATE '2026-02-01',9007199254740993),
@@ -173,10 +185,10 @@ SELECT p.id,v.day,v.fetches FROM (VALUES
     (712,DATE '2026-02-01',7),
     (711,DATE '2026-01-02',2),
     (711,DATE '2026-02-01',11)
-) AS v(api_id,day,fetches) JOIN projects p USING (api_id);
+) AS v(api_id,day,fetches) JOIN :"native_projects" p USING (api_id);
 INSERT INTO ci_pipeline_triggers(project_id,owner,token_digest,encrypted_token,short_token,last_used)
 SELECT id,owner,sha256(gen_random_uuid()::text::bytea),'fixture'::bytea,'test','2026-01-01 00:00:00+00'
-FROM projects WHERE api_id=713;
+FROM :"native_projects" WHERE api_id=713;
 INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,source,checkout_id,trigger_id)
 SELECT 1,project_id,repeat('a',40),'main',owner,'success','trigger',gen_random_uuid(),id
 FROM ci_pipeline_triggers;
@@ -185,7 +197,7 @@ SELECT id,'probe','test',0,ARRAY['echo fixture'],'{}','{}','success',now(),'[{"n
 FROM ci_pipelines;
 -- Reject an incorrect source even if the dump restores it exactly.
 SELECT true AS valid_fetch_fixture
-WHERE (SELECT count(*) FROM projects p
+WHERE (SELECT count(*) FROM :"native_projects" p
        JOIN namespaces n ON n.id=p.namespace_id AND n.kind='user' AND n.personal_owner=p.owner
        JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name
        WHERE p.owner='tester' AND n.full_path=p.owner
@@ -196,7 +208,7 @@ WHERE (SELECT count(*) FROM projects p
        AND p.request_access_enabled=(p.api_id<>714) AND (p.api_id,r.full_path) IN (
            (711,'tester/e7ac0383b1-git'),(712,'tester/e7ac0383b1-registry'),
            (713,'tester/e7ac0383b1-ci'),(714,'tester/e7ac0383b1-ui'))) = 4
-  AND (SELECT count(*) FROM project_daily_fetches f JOIN projects p ON p.id=f.project_id
+  AND (SELECT count(*) FROM project_daily_fetches f JOIN :"native_projects" p ON p.id=f.project_id
        WHERE (p.api_id,f.day,f.fetches) IN (
            (711,DATE '2026-01-02',2),(711,DATE '2026-01-03',3),(711,DATE '2026-02-01',11),
            (712,DATE '2026-02-01',7),(713,DATE '2026-02-01',9007199254740993))) = 5
@@ -206,10 +218,10 @@ SQL
     # sets in one snapshot, keeping full bigint precision and older days.
     snapshot() {
         source_sql "$@" -c "SET LOCAL DateStyle='ISO, YMD'" \
-            -c 'SELECT p.id,p.api_id,p.namespace_id,r.full_path,p.shared_runners_enabled,
+            -c "SELECT p.id,p.api_id,p.namespace_id,r.full_path,p.shared_runners_enabled,
                        p.skip_branch_pipelines_for_mrs,p.group_runners_enabled,
-                       p.remove_source_branch_after_merge,p.request_access_enabled FROM projects p
-                LEFT JOIN namespace_routes r ON r.project_id=p.id ORDER BY p.api_id' \
+                       p.remove_source_branch_after_merge,p.request_access_enabled FROM $native_projects p
+                LEFT JOIN namespace_routes r ON r.project_id=p.id ORDER BY p.api_id" \
             -c 'SELECT project_id,day,fetches FROM project_daily_fetches ORDER BY project_id,day' \
             -c 'SELECT p.project_id,p.id,p.created_at,t.id,t.last_used FROM ci_pipelines p
                 JOIN ci_pipeline_triggers t ON (p.project_id,p.trigger_id)=(t.project_id,t.id)
@@ -250,23 +262,23 @@ SQL
     drift 'UPDATE project_daily_fetches SET fetches=5-fetches WHERE fetches IN (2,3)'
     drift 'UPDATE project_daily_fetches SET fetches=12 WHERE fetches=11'
     drift 'UPDATE ci_pipelines SET trigger_id=NULL'
-    drift 'UPDATE projects SET shared_runners_enabled=true WHERE api_id=713'
-    drift 'UPDATE projects SET skip_branch_pipelines_for_mrs=false WHERE api_id=713'
-    drift 'UPDATE projects SET group_runners_enabled=true WHERE api_id=712'
-    drift 'UPDATE projects SET remove_source_branch_after_merge=true WHERE api_id=712'
-    drift 'UPDATE projects SET request_access_enabled=true WHERE api_id=714'
+    drift "UPDATE $native_projects SET shared_runners_enabled=true WHERE api_id=713"
+    drift "UPDATE $native_projects SET skip_branch_pipelines_for_mrs=false WHERE api_id=713"
+    drift "UPDATE $native_projects SET group_runners_enabled=true WHERE api_id=712"
+    drift "UPDATE $native_projects SET remove_source_branch_after_merge=true WHERE api_id=712"
+    drift "UPDATE $native_projects SET request_access_enabled=true WHERE api_id=714"
     drift 'DELETE FROM membership_requests'
     drift "UPDATE accounts SET updated_at=updated_at+interval '1 second' WHERE username='applicant'"
     drift 'UPDATE project_repository_health SET report=NULL'
     drift "UPDATE ci_jobs SET services='[]'"
     drift 'UPDATE ci_jobs SET retry_remaining=0'
     drift "INSERT INTO project_daily_fetches(project_id,day,fetches)
-        SELECT id,DATE '2026-02-02',1 FROM projects WHERE api_id=711"
+        SELECT id,DATE '2026-02-02',1 FROM $native_projects WHERE api_id=711"
     drift "DELETE FROM project_daily_fetches WHERE day=DATE '2026-01-02'"
     drift "UPDATE namespace_routes SET full_path='tester/changed'
-        WHERE project_id=(SELECT id FROM projects WHERE api_id=714)"
-    drift "DELETE FROM projects WHERE api_id=714;
-        INSERT INTO projects(id,owner,name,ready,api_id) OVERRIDING SYSTEM VALUE
+        WHERE project_id=(SELECT id FROM $native_projects WHERE api_id=714)"
+    drift "DELETE FROM $native_projects WHERE api_id=714;
+        INSERT INTO $native_projects(id,owner,name,ready,api_id) OVERRIDING SYSTEM VALUE
         VALUES(gen_random_uuid(),'tester','e7ac0383b1-ui',true,714)"
     snapshot -c "$readback" | cmp - "$root/fetches"
 )
@@ -276,6 +288,33 @@ echo 'Verified dump recovery for projects, requests, repository health, daily fe
 # Migration 393 is absent. A failed row above the previous endpoint must
 # invalidate that prefix even when its last successful migration is correct.
 echo "Verified $current_count SQLx rows through $current_version."
+if [[ $current_version == 403 ]]; then
+    ledger() { source_sql -c 'SELECT * FROM _sqlx_migrations ORDER BY version'; }
+    before=$(ledger)
+    create_user second
+    [[ $(ledger) == "$before" && $(check_sqlx_history migrations 403) == 3 ]]
+    reject_start() {
+        local before
+        before=$(ledger)
+        if create_user rejected 2>"$root/error"; then exit 1; fi
+        grep -Fq "$1" "$root/error"
+        [[ $(ledger) == "$before" ]]
+    }
+    source_sql -c "UPDATE _sqlx_migrations SET checksum=sha384('bad'::bytea) WHERE version=402"
+    reject_start 'migration 402 was previously applied but has been modified'
+    [[ $(source_sql -c "SELECT count(*) FROM accounts WHERE username='rejected'") == 0 ]]
+    source_sql -d template1 -c 'CREATE DATABASE legacy TEMPLATE template0'
+    export PGDATABASE=legacy
+    source_sql <<'SQL'
+CREATE TABLE _sqlx_migrations(version bigint PRIMARY KEY, success boolean, checksum bytea);
+INSERT INTO _sqlx_migrations VALUES(400,true,decode(
+    'f484258f3fa14e449d8c7846759d9f90d937fa20d4cf9966e1a5ef684b2fc7dc8283c8a43c87938469495e32fbfd538a','hex'));
+SQL
+    reject_start 'migration 400 was previously applied but is missing in the resolved migrations'
+    [[ $(source_sql -c "SELECT to_regclass('public.accounts') IS NULL") == t ]]
+    echo 'Verified SQLx 403 restart and rejection of changed and old histories without migration.'
+    exit 0
+fi
 for previous in {399..394} {392..383}; do
     (( previous < current_version )) || continue
     source_sql -c "UPDATE _sqlx_migrations SET success=false WHERE version=$current_version"

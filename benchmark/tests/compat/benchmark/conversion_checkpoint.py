@@ -36,8 +36,11 @@ def sources(candidate, directory):
         expected[int(match[1])] = dict(source=path, sha384=hashlib.sha384(data).hexdigest())
         # E8 reads the files with sha384sum. No candidate SQL is executed.
         (directory / Path(path).name).write_bytes(data)
-    snapshot.require({311, 315, 320, 321} <= expected.keys()
-                     and not {312, 313, 314}.intersection(expected), "unreviewed SQLx boundaries")
+    if max(expected) >= 401:
+        snapshot.require(conversion.fresh_baseline(expected), "unreviewed SQLx baseline")
+    else:
+        snapshot.require({311, 315, 320, 321} <= expected.keys()
+                         and not {312, 313, 314}.intersection(expected), "unreviewed SQLx boundaries")
     return expected
 
 
@@ -162,13 +165,13 @@ def classify(result, version, count):
     snapshot.require(result.returncode == 1 and not result.stdout, "reverse gate failed")
     messages = {
         f"Unsupported SQLx migration {version}\nReverse conversion requires a complete SQLx history "
-        "ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399 or 400.": "unsupported",
+        "ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400 or 403.": "unsupported",
         f"SQLx migration history does not match the supported GitCrab schema through {version}.": "history",
         "Cannot replay unexpected wiki page on CE": "wiki",
         "Cannot replay migration state on CE": "migration_runs",
         "Cannot replay additional project data on CE": "nonreplayable",
     }
-    if version == 400:
+    if version in (400, 403):
         messages["Cannot replay namespaces.default_branch_name on CE"] = "nonreplayable"
     message = result.stderr.decode().strip()
     snapshot.require(message in messages, "unrecognized E8 refusal or lab failure")
@@ -210,10 +213,11 @@ def run(candidate):
         snapshot.require(shutil.disk_usage(base).free >= 360 * 1024**2, "insufficient scratch")
         folder = base / "migrations"
         expected = sources(candidate, folder)
+        allowed = conversion.gate("candidate", candidate)
+        snapshot.require(not allowed and max(expected) not in conversion.PINNED,
+                         "extended E8 state checks require a complete checkpoint")
         first = first_unsupported(expected, folder)
         boundaries = conversion.boundaries(expected)
-        allowed = conversion.gate("candidate", candidate)
-        snapshot.require(not allowed, "extended E8 state checks require a complete checkpoint")
         with snapshot.cluster(base) as env:
             postgres = snapshot.sql(env, "SHOW server_version_num").strip().decode()
             fwd = [forward(env, name) for name in ("baseline", "marker", "release_links")]

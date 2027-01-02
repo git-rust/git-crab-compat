@@ -39,9 +39,11 @@ the installed Rails marker and profile. Reverse is blocked at migration 321
 even with zero rows in `project_daily_fetches`. All four native fixture counts
 differ from round A. The fresh database cannot establish checkpoint identity.
 
-Exit 1 reports a verified blocker. The current synthetic suite requires 321,
-which exceeds E8's reviewed limit of 320. Exit 2 covers inconsistent or
-unavailable evidence, including missing native observations. No result grants
+Exit 1 reports a verified blocker. The historical suite requires migrations
+310 and 321. Its ten reverse controls cannot certify the fresh 401–403
+baseline. Such a candidate needs a complete E8 checkpoint, and this
+historical verifier exits 2. Exit 2 also covers inconsistent or unavailable
+evidence, including missing native observations. No result grants
 permission to convert. The executable digest binds the retained runs only.
 Keep trusted build and capture records for provenance. Direct B/C, migration
 diagnostics, both conversions and replay remain unexecuted and earn no
@@ -149,6 +151,12 @@ exact attributes and pointer to the same payload. Moving an unchanged
 object to a foreign UUID, changing just the project's link or supplying
 valid replacement commits for a different payload must fail before import,
 even after refreshing the outer hashes.
+
+For GitCrab at SQLx 403, the probe matches the API ID to `projects.id`,
+the registry slug to `projects.path` and the repository UUID to
+`projects.storage_id`. The display title may differ from the slug.
+Earlier snapshots use `api_id`, `name` and `id` respectively. The probe
+rejects mixed column layouts.
 
 Only the single initial SHA-1 commit with four loose objects or one
 version 2 pack of four small, non-delta objects is supported. The probe
