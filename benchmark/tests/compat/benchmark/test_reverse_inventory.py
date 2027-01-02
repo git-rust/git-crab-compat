@@ -75,7 +75,7 @@ class ReverseInventory(unittest.TestCase):
     def test_current_server_history_cannot_use_the_historical_inventory(self):
         head = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
         current = schema.native_sources(head)
-        baselines = (conversion.BASELINE_SOURCES, conversion.SETTINGS_SOURCES, schema.REFERENCE_SOURCES)
+        baselines = schema.PROJECT_PROFILES.values()
         for fresh in baselines:
             archive = archive_for(fresh)
             self.assertTrue(conversion.history(fresh, archive["sqlx_applied"])["valid"])

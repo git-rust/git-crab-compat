@@ -12,10 +12,11 @@ from snapshot import CheckpointError
 
 class SchemaTests(unittest.TestCase):
     def test_project_profile_distinguishes_exact_histories(self):
-        histories = (schema.BASELINE_SOURCES, schema.SETTINGS_SOURCES, schema.REFERENCE_SOURCES)
+        histories = tuple(schema.PROJECT_PROFILES.values())
+        self.assertEqual([max(history) for history in histories], [403, 404, 405, 406])
         for end, expected in enumerate(histories, 403):
             self.assertEqual(list(expected), list(range(401, end+1)))
-            self.assertEqual({k: schema.REFERENCE_SOURCES[k] for k in expected}, expected)
+            self.assertEqual({k: histories[-1][k] for k in expected}, expected)
             self.assertEqual(schema.baseline_profile(expected), f"baseline_401_{end}")
             rows = [[version, True, row["sha384"]] for version, row in expected.items()]
             with patch.object(schema, "run_sql", return_value=json.dumps(["bigint", "uuid", rows])):

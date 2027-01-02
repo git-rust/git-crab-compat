@@ -274,7 +274,7 @@ class Workers(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
-    baselines = ((3, "403"), (4, "404"), (5, "405"))
+    baselines = ((3, "403"), (4, "404"), (5, "405"), (6, "406"))
 
     def setUp(self):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
@@ -441,7 +441,7 @@ class Runtime(unittest.TestCase):
                            dict(migrations=2), dict(migrations=float(count)),
                            *(dict(migrations=wrong) for wrong, _ in self.baselines if wrong != count),
                            dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
-                           dict(latest="406", migrations=6)):
+                           dict(latest="407", migrations=7)):
                 with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                     probe.verify(item | {"postgres": db | change}, "rust")
             del db["project_storage_id_type"]
@@ -468,7 +468,8 @@ class Runtime(unittest.TestCase):
                         docker.assert_not_called()
 
     def test_rails_and_legacy_sqlx_histories_cannot_change_sides(self):
-        for origin, count, latest, wrong in (("ce", 2071, "20261112221109", "403"), ("rust", 348, "400", "403")):
+        for origin, count, latest, wrong in (("ce", 2071, "20261112221109", "403"), ("rust", 347, "399", "403"),
+                                            ("rust", 348, "400", "403")):
             item = receipt(origin)
             db = item["postgres"]
             db.update(project_storage_id_type=None, latest=latest, migrations=count)

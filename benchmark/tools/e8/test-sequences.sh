@@ -77,3 +77,5 @@ restore_project_sequence snapshot_sql "$origin" writer_sql "$dest" "$dir/project
 [[ $(writer_sql -c "SELECT nextval('projects_id_seq')") == 10 ]]
 sql -c 'UPDATE forge._sqlx_migrations SET version=405'
 [[ $(project_sequence writer_sql forge) == 10 ]]
+sql -c 'UPDATE forge._sqlx_migrations SET version=406'
+[[ $(project_sequence writer_sql forge) == 10 ]]

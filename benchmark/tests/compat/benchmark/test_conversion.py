@@ -51,9 +51,11 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403, 404, 405):
+        for end in (387, 395, 399, 400, 403, 404, 405, 406):
+            self.assertIn(end, conversion.PINNED)
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 406):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 407):
+            self.assertNotIn(end, conversion.PINNED)
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
         for text, expected in ((help_text, True), (b"--preflight\n", False),
@@ -112,10 +114,14 @@ class Conversion(unittest.TestCase):
         references = settings | {405: dict(source="migrations/0405_project_references.sql",
                                           sha384="3b7e8481513ecd27402b375e6470ec901ea2b3255f66b524"
                                                  "cc78c8f96320567ae3b68ab668bf815a87a80cccf9064c53")}
-        for end, manifest in ((404, settings), (405, references)):
+        links = references | {406: dict(source="migrations/0406_project_group_links.sql",
+                                        sha384="99f607c4602e3b1a646c1d145ebafd7a8caa379158b6a75e"
+                                               "5dddf6cf478c36c1e8a6390fd6f4c36e54bb18788383b1b1")}
+        for manifest in (settings, references, links):
+            end = max(manifest)
             with self.subTest(end=end):
                 applied = [[v, True, item["sha384"]] for v, item in sorted(manifest.items())]
-                for other in (expected, settings, references):
+                for other in (expected, settings, references, links):
                     self.assertIs(conversion.history(other, applied)["valid"], max(other) == end)
                 self.assertFalse(conversion.history(manifest, rows)["valid"])
                 self.assertEqual(conversion.boundaries(manifest), [
@@ -201,6 +207,9 @@ class Conversion(unittest.TestCase):
         self.assertEqual(conversion.contents(query, 403), conversion.contents(query, 400))
         self.assertEqual(conversion.contents(query, 404)["nonreplayable"], [
             *conversion.contents(query, 403)["nonreplayable"], dict(version=404, table="application_settings", column=None)])
+        self.assertIn(dict(version=398, table="project_group_links", column=None),
+                      conversion.contents(lambda sql: b"t" if "project_group_links" in sql else query(sql),
+                                          406)["nonreplayable"])
 
     def test_failed_checks_are_not_driver_refusals(self):
         with patch.dict(conversion.GATES, {"reverse/schema.sh": "0"*64}):

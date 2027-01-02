@@ -47,22 +47,20 @@ class GrantImport(unittest.TestCase):
                 profile(key, storage, rows)
 
     def test_settings_history_has_its_own_profile_for_the_same_project_columns(self):
-        rows = [[n, True, item["sha384"]] for n, item in sorted(conversion.SETTINGS_SOURCES.items())]
-
         def profile(applied):
             with patch("schema.run_sql", return_value=ledger.encode(["bigint", "uuid", applied])):
                 return grants.project_profile({})
 
-        self.assertEqual(profile(rows), "baseline_401_404")
-        self.assertEqual(profile(rows[:-1]), "baseline_401_403")
-        self.assertEqual(grants.PROJECTS["baseline_401_404"], grants.PROJECTS["baseline_401_403"])
-        reference = [405, True, schema.REFERENCE_SOURCES[405]["sha384"]]
-        self.assertEqual(profile(rows+[reference]), "baseline_401_405")
-        self.assertEqual(grants.PROJECTS["baseline_401_405"], grants.PROJECTS["baseline_401_403"])
-        for invalid in (rows[1:], rows[:-1]+[[404, False, rows[-1][2]]], rows[:-1]+[[404, True, "0"*96]],
-                        rows[:-1]+[reference], rows+[[405, False, reference[2]]], rows+[[405, True, "0"*96]]):
-            with self.assertRaises(ValueError):
-                profile(invalid)
+        for manifest in schema.PROJECT_PROFILES.values():
+            applied = [[n, True, item["sha384"]] for n, item in sorted(manifest.items())]
+            latest, _, checksum = applied[-1]
+            name = f"baseline_401_{latest}"
+            self.assertEqual(profile(applied), name)
+            self.assertEqual(grants.PROJECTS[name], grants.PROJECTS["baseline_401_403"])
+            for invalid in (applied[1:], applied[:-2]+applied[-1:], applied[:-1]+[[latest, False, checksum]],
+                            applied[:-1]+[[latest, True, "0"*96]]):
+                with self.assertRaises(ValueError):
+                    profile(invalid)
 
     def test_project_owners_and_members_are_distinct(self):
         expected = self.expected

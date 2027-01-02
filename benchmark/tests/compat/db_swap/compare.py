@@ -12,6 +12,7 @@ TARGETS = {
     "C": "CE on GitCrab data",
 }
 PAIRS = {"seed": ("ce", "rust"), "replay": ("B", "C")}
+MAX_NATIVE_VERSION = 406
 REST_CASES = frozenset(json.loads(Path(__file__).with_name("rest-cases.json").read_text()))
 PRIVATE = re.compile(
     r"(^|_)(emails?|password|passwd|secret|tokens?|credentials?|cookie|authorization|"
@@ -155,7 +156,7 @@ def valid_project_identity(origin, project_id_type, storage_type, count, latest)
         return (storage_type is None and re.fullmatch(r"[1-9][0-9]{0,2}", latest) is not None
                 and count <= int(latest) <= 400)
     return (project_id_type == "bigint" and storage_type == "uuid"
-            and (count, latest) in ((3, "403"), (4, "404"), (5, "405")))
+            and 403 <= 400 + count <= MAX_NATIVE_VERSION and latest == str(400 + count))
 
 
 def copy_error(label, witness):
