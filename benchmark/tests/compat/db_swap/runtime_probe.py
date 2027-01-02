@@ -10,7 +10,7 @@ import subprocess
 import time
 
 import lab
-from compare import MAX_NATIVE_VERSION, valid_project_identity
+from compare import MAX_NATIVE_VERSION, SETTINGS_VERSIONS, valid_project_identity
 
 SERVICES = {"gitaly", "gitlab-workhorse", "nginx", "postgresql", "puma", "redis", "sidekiq"}
 DATABASES = {"ce": lab.DB, "rust": "postgres"}
@@ -72,7 +72,7 @@ def cluster_id(value):
 def verify_catalog(pg, origin):
     extensions = pg["extensions"]
     if (not isinstance(extensions, dict) or not EXTENSIONS[origin].issubset(extensions)
-            or (origin == "rust" and pg.get("latest") == "410" and "pg_trgm" not in extensions)
+            or (origin == "rust" and pg.get("latest") in SETTINGS_VERSIONS and "pg_trgm" not in extensions)
             or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and re.fullmatch(r"\S+", v)
                        for k, v in extensions.items())):
         raise ValueError("missing or invalid PostgreSQL extensions")

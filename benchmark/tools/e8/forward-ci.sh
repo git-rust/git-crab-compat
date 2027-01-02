@@ -58,7 +58,7 @@ verify_rows() {
     (cd "$work" && sha256sum --quiet -c SHA256SUMS)
     [[ $(grep -Exc '^[0-9a-f]{64}  pipelines$' "$work/SHA256SUMS") == 1 ]]
     db -v project="$project" -v label="$E7_LABEL" <<'SQL' > "$work/target"
-SELECT CASE WHEN max(version) BETWEEN 403 AND 410 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
+SELECT CASE WHEN max(version) BETWEEN 403 AND 411 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 -- A successful subset would hide runnable work on the restored instance.
 WITH imported AS (
     SELECT p.id,p.iid,p.sha,p.before_sha,p.branch AS ref,p.tag,p.protected_ref AS protected,

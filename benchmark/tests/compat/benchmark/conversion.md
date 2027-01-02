@@ -8,13 +8,13 @@ and C, migration diagnostics, both conversions and the converted replay.
 
 Run from the prepared companion checkout. The candidate commit in
 `benchmark/server` must pin this companion HEAD under `tools/ce`. The
-preflight checks each of the four reviewed files against its SHA-256,
+preflight checks each reviewed file against its SHA-256,
 its companion Git blob under `benchmark/tools/e8/` and its local bytes.
 The importer must advertise both `--preflight` and `--preserve-source-ids`.
 
 The [schema gate](../../../tools/e8/reverse/schema.sh) accepts complete
 prefixes ending at 284–311 or 315–320. It also checks the exact server
-migration trees at 387, 395, 399, 400 and 403–410. Version 388 is rejected.
+migration trees at 387, 395, 399, 400 and 403–411. Version 388 is rejected.
 The historic inventory from
 `3e2b4bb9` describes a different migration at 388 and omits 384–387.
 Its offline checks cover that inventory only. The synthetic D05 projection
@@ -41,15 +41,21 @@ for each tree. A candidate at 407 requires all seven applied rows. A candidate
 at 408 requires all eight, even when the first seven match 407. The 409
 profile requires all nine, including `0409_feature_gates.sql`. The 410
 profile adds `0410_namespace_settings.sql` and requires all ten rows.
+The 411 profile requires eleven rows. Its migration `0411_group_archived.sql`
+makes `forge_group_archived` read the archive flags for the group and its
+ancestors from `namespace_settings`. D05 checks the migration file and its
+applied checksum. The [E8 restore check](../../../tools/e8/application-settings.sql)
+also verifies the installed function definition.
+
 Versions 401 and 402 are incomplete. A mixed history containing older
 rows, an unknown migration or a coordinated change to the SQL and its
 applied digest fails the check. These trees retain the content checks
 from 400, including the refusal of a non-null
-`namespaces.default_branch_name`. At 404–410 the native check also requires
-an empty `application_settings` table. At 409–410, `feature_gates` must
+`namespaces.default_branch_name`. At 404–411 the native check also requires
+an empty `application_settings` table. At 409–411, `feature_gates` must
 also be empty.
 
-At 410, GitCrab copies five fields from `namespaces` to `namespace_settings`
+From 410, GitCrab copies five fields from `namespaces` to `namespace_settings`
 on insert and propagates changes to those fields in one direction. D05
 checks both tables. Each user or group needs exactly one settings row with
 finite timestamps. All other columns except the namespace ID must match
@@ -61,7 +67,7 @@ preflight provides no evidence of CE startup.
 All these baseline trees store the numeric project ID in `projects.id`,
 the slug in `path`, the optional title in `name` and the repository UUID
 in `storage_id`. Through 407, `issues.project_id` stores the UUID directly.
-On 408–410, `forge_issues.project_id` exposes the UUID for existing import receipts.
+On 408–411, `forge_issues.project_id` exposes the UUID for existing import receipts.
 `issues.author_id` is a bigint. A different 403 tree with UUID project IDs
 fails the source check even if its applied checksums match its own files.
 

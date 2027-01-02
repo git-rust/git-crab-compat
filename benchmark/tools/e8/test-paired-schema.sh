@@ -17,7 +17,7 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 {383..386} {388..394} {396..398} 401 402 411; do
+for version in 312 313 314 321 {383..386} {388..394} {396..398} 401 402 412; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
@@ -33,7 +33,7 @@ check_pinned_history() (
     source_sql() { cat <<<"$rows"; }
     rows=$(LC_ALL=C sha384sum migrations/*.sql | awk -F '[ /]+' '{print $3+0, $1}')
     [[ $(check_sqlx_history migrations "$version") -eq $count ]]
-    if [[ $version == 40[3-9] || $version == 410 ]]; then
+    if [[ $version == 40[3-9] || $version == 41[01] ]]; then
         local good=$rows change
         for change in '1s/^401 /400 /' '2d' '2s/ .*/ /' '2s/ .*/ wrong/' '3p'; do
             rows=$(sed "$change" <<<"$good")
@@ -52,7 +52,7 @@ check_pinned_history() (
 # Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git -C server init -q --object-format=sha1
-if [[ $latest == 40[3-9] || $latest == 410 ]]; then
+if [[ $latest == 40[3-9] || $latest == 41[01] ]]; then
     check_sqlx_prefix "$latest" <versions
     reject_prefixes() {
         local version=$1 expected=$2 sequence
@@ -84,6 +84,9 @@ if [[ $latest == 40[3-9] || $latest == 410 ]]; then
     reject_prefixes 410 '401, 402, 403, 404, 405, 406, 407, 408, 409, 410' \
         '401 402 403 404 405 406 407 408 409' '401 402 403 404 405 406 407 408 410' \
         '401 402 403 404 405 406 407 408 410 409' '401 402 403 404 405 406 407 408 409 410 410'
+    reject_prefixes 411 '401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411' \
+        '401 402 403 404 405 406 407 408 409 410' '401 402 403 404 405 406 407 408 409 411' \
+        '401 402 403 404 405 406 407 408 409 411 410' '401 402 403 404 405 406 407 408 409 410 411 411'
     cp "$driver"/../../migrations/*.sql migrations/
     git -C server add migrations
     pinned=$(git -C server write-tree)
@@ -103,6 +106,7 @@ if [[ $latest == 40[3-9] || $latest == 410 ]]; then
         408) check_pinned_history 408 8 migrations/0408_issue_projects.sql ;;
         409) check_pinned_history 409 9 migrations/0409_feature_gates.sql ;;
         410) check_pinned_history 410 10 migrations/0410_namespace_settings.sql ;;
+        411) check_pinned_history 411 11 migrations/0411_group_archived.sql ;;
     esac
     git -C server add migrations
     altered=$(git -C server write-tree)
@@ -115,13 +119,13 @@ if [[ $latest == 40[3-9] || $latest == 410 ]]; then
     git -C server add migrations
     mixed=$(git -C server write-tree)
     git -C server restore --source="$pinned" --staged --worktree -- migrations
-    touch migrations/0411_future.sql
+    touch migrations/0412_future.sql
     git -C server add migrations
     future=$(git -C server write-tree)
     git -C server restore --source="$pinned" --staged --worktree -- migrations
     invalid=("$altered" "$renamed" "$mixed" "$future")
     bad_tree="Unexpected SQLx $latest migration tree"
-    reasons=("$bad_tree" "$bad_tree" "$bad_tree" 'Unsupported SQLx migration 411')
+    reasons=("$bad_tree" "$bad_tree" "$bad_tree" 'Unsupported SQLx migration 412')
 else
 [[ $latest == 399 || $latest == 400 ]]
 sed '${ /^400$/d; }' versions >complete
@@ -286,14 +290,14 @@ for mode in '' --from-checkpoint; do
         E8_FORGE_SHA=${invalid[i]} bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
         [[ $status == 1 ]]
         grep -Fxq "${reasons[i]}" error
-        if [[ $latest != 40[3-9] && $latest != 410 && $i == 0 ]]; then
+        if [[ $latest != 40[3-9] && $latest != 41[01] && $i == 0 ]]; then
             grep -Fq 'SQLx migration history does not match the supported GitCrab schema through 320' error
         fi
     done
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
-if [[ $latest == 40[3-9] || $latest == 410 ]]; then
+if [[ $latest == 40[3-9] || $latest == 41[01] ]]; then
     [[ $status == 1 ]]
     grep -Fq 'Candidate migrations unavailable locally' error
 else

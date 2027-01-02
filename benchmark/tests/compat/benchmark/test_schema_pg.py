@@ -211,6 +211,7 @@ class PostgreSQL(unittest.TestCase):
                 *(("column", "feature_gates", name, []) for name in
                   ("id", "feature_key", "key", "value", "created_at", "updated_at")),
             ]),
+            411: [("function", "", "forge_group_archived(group_id bigint)", ["definition_sha256"])],
         }
         previous = {}
         applied = {}
@@ -226,13 +227,20 @@ class PostgreSQL(unittest.TestCase):
                 delta = [(r["kind"], r["relation"], r["object"], r["fields"])
                          for r in schema.compare(previous, rows)["changes"]]
                 self.assertEqual(delta, deltas[version])
-            if version == 410:
+            if version >= 410:
                 self.check_namespace_settings(db, applied, previous, rows)
+            if version == 411:
+                key = ("function", "public", "", "forge_group_archived(group_id bigint)")
+                self.assertEqual(rows[key]["definition_sha256"], schema.ARCHIVE_411)
+                for invalid in ({k: v for k, v in rows.items() if k != key}, rows | {key: previous[key]}):
+                    with self.assertRaisesRegex(CheckpointError, "forge_group_archived"):
+                        schema.check_catalog(applied, invalid)
             previous = rows
             for other in schema.PROJECT_PROFILES.values():
                 changes = (applied.keys() ^ other.keys()) & (deltas.keys() | {410})
                 if changes:
-                    reason = {409: "feature_gates", 410: "namespace_settings"}.get(min(changes), "project_id")
+                    reason = {409: "feature_gates", 410: "namespace_settings",
+                              411: "forge_group_archived"}.get(min(changes), "project_id")
                     with self.assertRaisesRegex(CheckpointError, reason):
                         schema.check_catalog(other, rows)
             for table in (*tables, "project_group_links", "integrations", "issues"):
@@ -270,9 +278,10 @@ class PostgreSQL(unittest.TestCase):
                 self.check_feature_gates(db, applied, rows)
 
     def check_namespace_settings(self, db, applied, previous, rows):
-        changes = schema.compare(previous, rows)["changes"]
-        self.assertEqual(len(changes), 171)
-        self.assertTrue(all(change["status"] == "rust_only" for change in changes))
+        if max(applied) == 410:
+            changes = schema.compare(previous, rows)["changes"]
+            self.assertEqual(len(changes), 171)
+            self.assertTrue(all(change["status"] == "rust_only" for change in changes))
         for table, count in (("namespace_settings", 142), ("compliance_management_frameworks", 25),
                              ("feature_gates", 11)):
             entries = [key for key in rows if key[1] == "public" and key[2] in (table, table + "_id_seq")]
@@ -285,7 +294,8 @@ class PostgreSQL(unittest.TestCase):
         extension = ("extension", "public", "", "pg_trgm")
         with self.assertRaisesRegex(CheckpointError, "pg_trgm"):
             schema.check_catalog(applied, {k: v for k, v in rows.items() if k != extension})
-        sql(db, "INSERT INTO accounts(username, token_digest) VALUES('probe', sha256('probe'))")
+        if max(applied) == 410:
+            sql(db, "INSERT INTO accounts(username, token_digest) VALUES('probe', sha256('probe'))")
         self.assertEqual(sql(db, "SELECT count(*) FROM namespace_settings s JOIN namespaces n ON n.id=s.namespace_id "
                              "WHERE n.personal_owner='probe'").strip(), b"1")
         schema.check_catalog(applied, schema.inventory(db))

@@ -18,14 +18,15 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "bc25dba1930c9d425add05fda291c98fba787f47c2d8ed5c8fc03e339c85579a",
+    "reverse/schema.sh": "84ea5891d90885f82c3cd1d0bb6e346269d86d505c2ab815f071f3518db49580",
+    "application-settings.sql": "7731a0c23d2e3e0a09514ec0e3438d82a6f385811d21cc5e3a781ac3dea38a90",
     "namespace-settings.sql": "6f2ea1b88294d564d126364fc5529020cd15d94e076b541103e0f54bd201cb96",
     "forward.sh": "9b33d7c50f1a503088f152d30a23445ec8deff31855ffdcd63bc34ab393e571a",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES

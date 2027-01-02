@@ -274,7 +274,7 @@ class Workers(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
-    baselines = [(version - 400, str(version)) for version in range(403, 411)]
+    baselines = [(version - 400, str(version)) for version in range(403, 412)]
 
     def setUp(self):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
@@ -314,7 +314,7 @@ class Runtime(unittest.TestCase):
         args, kwargs = run.call_args
         self.assertIn("local", args[0])
         self.assertIn("public._sqlx_migrations", args[0][-1])
-        self.assertIn("max(version) BETWEEN 403 AND 410", args[0][-1])
+        self.assertIn("max(version) BETWEEN 403 AND 411", args[0][-1])
         self.assertEqual(kwargs["env"], env)
         self.assertEqual(kwargs["timeout"], 20)
 
@@ -432,11 +432,11 @@ class Runtime(unittest.TestCase):
                 probe.verify(item, origin)
 
     def test_numeric_gitcrab_ids_need_uuid_storage_and_complete_baseline(self):
-        item = receipt("rust")
-        db = item["postgres"]
         for count, latest in self.baselines:
+            item = receipt("rust")
+            db = item["postgres"]
             db.update(project_id_type="bigint", project_storage_id_type="uuid", latest=latest, migrations=count)
-            if latest == "410":
+            if int(latest) >= 410:
                 with self.assertRaisesRegex(ValueError, "extensions"):
                     probe.verify(item, "rust")
                 db["extensions"]["pg_trgm"] = "1.6"
@@ -446,7 +446,7 @@ class Runtime(unittest.TestCase):
                            dict(migrations=2), dict(migrations=float(count)),
                            *(dict(migrations=wrong) for wrong, _ in self.baselines if wrong != count),
                            dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
-                           dict(latest="411", migrations=11)):
+                           dict(latest="412", migrations=12)):
                 with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                     probe.verify(item | {"postgres": db | change}, "rust")
             del db["project_storage_id_type"]
@@ -460,12 +460,12 @@ class Runtime(unittest.TestCase):
         versions = [dict(row, migration_count=count, migration_latest=latest) for count, latest in self.baselines]
         settings = dict(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True)
         for source in versions:
-            extra = [json.dumps(settings)] if source["migration_latest"] == "410" else []
+            extra = [json.dumps(settings)] if int(source["migration_latest"]) >= 410 else []
             for dest in versions:
                 with (self.subTest(source=source["migration_latest"], dest=dest["migration_latest"]),
                       patch.object(exchange.subprocess, "check_output", side_effect=[json.dumps(source), *extra, b"dump"]),
                       patch.object(exchange, "docker") as docker, patch.object(exchange, "check_storage", return_value={})):
-                    restored = [json.dumps(settings)] if dest["migration_latest"] == "410" else []
+                    restored = [json.dumps(settings)] if int(dest["migration_latest"]) >= 410 else []
                     self.ce.pg.side_effect = [None, None, json.dumps(dest), *restored]
                     if source == dest:
                         result = exchange.copy_rust(self.ce, Path("fixture"), "local", {})
@@ -476,16 +476,18 @@ class Runtime(unittest.TestCase):
                             exchange.copy_rust(self.ce, Path("fixture"), "local", {})
                         docker.assert_not_called()
 
-        source = versions[-1]
-        for field in ("namespace_settings", "compliance_management_frameworks"):
-            with (self.subTest(field=field),
-                  patch.object(exchange.subprocess, "check_output",
-                               side_effect=[json.dumps(source), json.dumps(settings), b"dump"]),
-                  patch.object(exchange, "docker") as docker):
-                self.ce.pg.side_effect = [None, None, json.dumps(source), json.dumps(settings | {field: 2})]
-                with self.assertRaisesRegex(RuntimeError, "Rust copy mismatch"):
-                    exchange.copy_rust(self.ce, Path("fixture"), "local", {})
-                docker.assert_not_called()
+        for source in versions:
+            if int(source["migration_latest"]) < 410:
+                continue
+            for field in ("namespace_settings", "compliance_management_frameworks"):
+                with (self.subTest(version=source["migration_latest"], field=field),
+                      patch.object(exchange.subprocess, "check_output",
+                                   side_effect=[json.dumps(source), json.dumps(settings), b"dump"]),
+                      patch.object(exchange, "docker") as docker):
+                    self.ce.pg.side_effect = [None, None, json.dumps(source), json.dumps(settings | {field: 2})]
+                    with self.assertRaisesRegex(RuntimeError, "Rust copy mismatch"):
+                        exchange.copy_rust(self.ce, Path("fixture"), "local", {})
+                    docker.assert_not_called()
 
     def test_rails_and_legacy_sqlx_histories_cannot_change_sides(self):
         for origin, count, latest, wrong in (("ce", 2071, "20261112221109", "403"), ("rust", 347, "399", "403"),

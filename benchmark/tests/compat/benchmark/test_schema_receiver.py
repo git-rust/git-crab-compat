@@ -50,7 +50,7 @@ def catalog(native, *, end=0):
 
 
 def feature_gates():
-    # The 410 mismatch must pass the complete 409 inventory check first.
+    # The 410 and 411 controls both use a catalog ending at 409.
     yield ["table", "public", "feature_gates", "",
            dict(kind="r", key=None, bound=None, parents=None, partition=False, persistence="p")]
     yield ["sequence", "public", "feature_gates_id_seq", "",
@@ -289,7 +289,7 @@ class Receiver(unittest.TestCase):
         self.enterContext(patch.object(receiver, "evidence", return_value=files))
         self.enterContext(patch.object(schema, "git", return_value=b"3"*40))
         for expected in schema.PROJECT_PROFILES.values():
-            files["rust.jsonl"] = catalog(True, end=max(403, max(expected)-1))
+            files["rust.jsonl"] = catalog(True, end=min(409, max(403, max(expected)-1)))
             archive = dict(rails_source={}, sqlx_errors=[], sqlx_expected={str(n): r for n, r in expected.items()},
                            sqlx_applied=[[n, True, row["sha384"]] for n, row in expected.items()])
             self.report["control"]["after"], native = receiver.catalog(
@@ -304,7 +304,8 @@ class Receiver(unittest.TestCase):
                 if 404 in expected:
                     mismatch = {404: "application_settings", 405: "badges.project_id",
                                 406: "project_group_links.project_id", 407: "integrations.project_id",
-                                408: "issues.project_id", 409: "feature_gates", 410: "namespace_settings"}
+                                408: "issues.project_id", 409: "feature_gates", 410: "namespace_settings",
+                                411: "namespace_settings"}
                     with self.assertRaisesRegex(CheckpointError, mismatch[max(expected)]):
                         receiver.check(args)
                 else:
