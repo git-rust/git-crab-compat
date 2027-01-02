@@ -61,17 +61,21 @@ OBJECTS = {
     'column "author_id" of relation "issues" does not exist': "issues.author_id",
     "column issues.author_id does not exist": "issues.author_id",
 }
+C_RECEIVER_OBJECTS = OBJECTS | {
+    f'relation "{name}" does not exist': name for name in ("features", "feature_gates", "namespace_settings")
+}
 UNPROVEN = ["independent_receiver_identity", "matching_object_storage", "prior_deletions",
             "committed_database_transaction", "post_restart_api", "post_restart_git",
             "post_restart_browser", "pending_effects", "worker_controller_log_separation"]
 
 
-def diagnostics(lines):
+def diagnostics(lines, *, c_receiver=False):
     if not isinstance(lines, list) or not all(isinstance(item, str) for item in lines):
         return {"malformed": True}
+    objects = C_RECEIVER_OBJECTS if c_receiver else OBJECTS
     signals = sorted(name for name, markers in SIGNALS.items() if markers.intersection(lines))
     result = dict(classes=sorted(CATEGORIES.intersection(lines)),
-                  objects=sorted({OBJECTS[line] for line in lines if line in OBJECTS}),
+                  objects=sorted({objects[line] for line in lines if line in objects}),
                   sqlstates=sorted({match[1] for line in lines
                                     if (match := re.fullmatch(r"SQLSTATE[ :=]+([A-Z0-9]{5})", line))}))
     if signals:
@@ -225,7 +229,7 @@ def extract(raw, receipt, candidate):
     return dict(version=1, input_sha256=receipt, ce=lab.PIN, gitcrab=candidate, binary_sha256=data["binary_sha256"],
                 explicit_targets="target" in seed and "target" in receiver,
                 pinned_image=stages["pinned_image"], stages=stages, first_failed_requirement=first,
-                read_probe=read, write_probe=write, diagnostics=diagnostics(errors),
+                read_probe=read, write_probe=write, diagnostics=diagnostics(errors, c_receiver=receiver_identity),
                 seed_selectors=seed_status, seed_counts=dict(Counter(seed_status.values())),
                 http=code, recorded_selectors=recorded, selectors=statuses, counts=dict(Counter(statuses.values())),
                 application_readback=fields, supported_evidence_complete=complete,

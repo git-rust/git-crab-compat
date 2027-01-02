@@ -172,13 +172,32 @@ class RailsEvidence(unittest.TestCase):
         self.assertEqual(self.extract()["first_failed_requirement"], "rust_seed_workload")
 
     def test_no_sensitive_output_and_error_always_blocks(self):
+        missing = [f'relation "{name}" does not exist' for name in ("features", "namespace_settings", "feature_gates")]
         self.c["errors"] = ["PG::ForeignKeyViolation", "PG::PrivateText", "SQLSTATE 23503",
-                            'relation "PrivateText" does not exist']
+                            'relation "PrivateText" does not exist', *(line + " PrivateText" for line in missing)]
         self.c["cases"]["projects.read"]["body"]["note"] = "PrivateText"
         result = self.extract()
         self.assertEqual(result["diagnostics"]["classes"], ["PG::ForeignKeyViolation"])
+        self.assertEqual(result["diagnostics"]["objects"], [])
         self.assertEqual(result["first_failed_requirement"], "receiver_errors_clear")
         self.assertNotIn("PrivateText", json.dumps(result))
+
+        self.c["errors"] = [*missing, missing[0]]
+        result = self.extract()
+        self.assertEqual(result["diagnostics"]["objects"], ["feature_gates", "features", "namespace_settings"])
+        self.assertEqual(result["first_failed_requirement"], "receiver_errors_clear")
+        self.assertIs(result["stages"]["receiver_errors_clear"], False)
+        self.assertEqual(result["counts"], {"observed": 120})
+        self.assertIs(result["supported_evidence_complete"], False)
+        self.assertIs(result["phase_c_verified"], False)
+        self.assertEqual((result["behavioral_passes"], result["component_votes"]), (0, 0))
+        self.assertNotIn("PrivateText", json.dumps(result))
+        # Phase B and the rollback probes only use the shared diagnostic vocabulary.
+        self.assertEqual(direct_c.diagnostics(missing)["objects"], [])
+        for name in ("read", "write"):
+            self.assertEqual(direct_c.probe(missing, name)["diagnostics"]["objects"], [])
+        self.raw["runs"]["rust"]["target"], self.c["target"] = "rust", "B"
+        self.assertEqual(self.extract()["diagnostics"]["objects"], [])
 
     def test_reject_altered_receipts_pins_and_duplicate_json_fields(self):
         data = direct_c.ledger.encode(self.raw)
