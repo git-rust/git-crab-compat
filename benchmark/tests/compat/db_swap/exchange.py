@@ -12,6 +12,7 @@ from compare import (
     LEGACY_PROJECT_ERROR,
     PROJECT_STORAGE_ERROR,
     SETTINGS_COUNTS,
+    SETTINGS_VERSIONS,
     valid_project_identity,
     valid_settings,
 )
@@ -110,7 +111,7 @@ def read_witness(query, origin):
                                           row.get("migration_count"), row.get("migration_latest"))):
         raise RuntimeError("unexpected project storage or migration history")
     # PostgreSQL resolves table names before evaluating CASE, even on pre-410 databases.
-    if origin == "ce" or row["migration_latest"] == "410":
+    if origin == "ce" or row["migration_latest"] in SETTINGS_VERSIONS:
         settings = json.loads(query(SETTINGS_WITNESS))
         if set(settings) != {*SETTINGS_COUNTS, "pg_trgm"} or not valid_settings(settings):
             raise RuntimeError("invalid namespace settings counts or pg_trgm")

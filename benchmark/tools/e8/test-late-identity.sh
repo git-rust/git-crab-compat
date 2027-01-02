@@ -305,7 +305,7 @@ elif [[ $legacy == false ]]; then
     expected_schema=403
     src -c 'UPDATE _sqlx_migrations SET version=403'
     bash "$driver" verify
-    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects 0409_feature_gates 0410_namespace_settings; do
+    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects 0409_feature_gates 0410_namespace_settings 0411_group_archived; do
         [[ -f migrations/$step.sql ]] || break
         expected_schema=${step:1:3}
         src -1 -f "migrations/$step.sql" -c "UPDATE _sqlx_migrations SET version=$expected_schema"
@@ -332,6 +332,8 @@ CREATE TABLE compliance_management_frameworks(namespace_id bigint);
 INSERT INTO namespace_settings(namespace_id,created_at,updated_at)
 SELECT id,now(),now() FROM namespaces WHERE type IN ('User','Group');
 SQL
+        fi
+        if [[ $expected_schema == 41[01] ]]; then
             ce -c 'DELETE FROM namespace_settings WHERE namespace_id=51'
             reject verify 'missing CE personal namespace settings'
             grep -Fq 'Unsupported SQLx 410 namespace settings' "$root/error"
@@ -378,7 +380,7 @@ ALTER TABLE projects ADD COLUMN creator_id bigint DEFAULT 41;
 ALTER TABLE users ADD COLUMN external boolean DEFAULT false, ADD COLUMN user_type int DEFAULT 0;
 ALTER TABLE members ADD COLUMN type text DEFAULT 'ProjectMember';
 SQL
-if [[ $expected_schema != 410 ]]; then
+if [[ $expected_schema != 41[01] ]]; then
     ce -c 'CREATE TABLE namespace_settings(namespace_id bigint PRIMARY KEY, default_branch_name text)'
 fi
 if [[ -n ${FORGE_BIN:-} ]]; then
@@ -462,7 +464,7 @@ refuse_forward() {
     [[ $(forge_digest) == "$before" ]]
 }
 refuse_forward verify 'no input'
-if [[ $expected_schema == 409 || $expected_schema == 410 ]]; then
+if [[ $expected_schema == 409 || $expected_schema == 41[01] ]]; then
     ce -c "INSERT INTO feature_gates VALUES(9,'example','boolean','true',now(),now())"
     refuse_forward import 'populated CE feature gates'
     grep -Fq 'Missing proof of empty CE feature_gates' "$root/error"
@@ -470,9 +472,9 @@ if [[ $expected_schema == 409 || $expected_schema == 410 ]]; then
     ce -c 'DELETE FROM feature_gates'
 fi
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
-if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 410 ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 41[01] ]]; then
     capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
-    if [[ $expected_schema == 410 ]]; then
+    if [[ $expected_schema == 41[01] ]]; then
         ce -c 'INSERT INTO compliance_management_frameworks VALUES(55)'
         refuse_forward import 'unsupported CE compliance framework'
         ce -c 'DELETE FROM compliance_management_frameworks'
@@ -542,13 +544,13 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
-if [[ $expected_schema == 40[4-9] || $expected_schema == 410 ]]; then
+if [[ $expected_schema == 40[4-9] || $expected_schema == 41[01] ]]; then
     src -c 'INSERT INTO public.application_settings(id, signup_enabled) VALUES (9,false)'
     refuse_forward verify 'populated target application settings'
     refuse_forward import 'populated target application settings on retry'
     src -c 'DELETE FROM public.application_settings'
 fi
-if [[ $expected_schema == 409 || $expected_schema == 410 ]]; then
+if [[ $expected_schema == 409 || $expected_schema == 41[01] ]]; then
     src -c "INSERT INTO public.feature_gates VALUES(9,'example','boolean','true',now(),now())"
     refuse_forward verify 'populated target feature gates'
     refuse_forward import 'populated target feature gates on retry'
@@ -559,7 +561,7 @@ if [[ $expected_schema == 409 || $expected_schema == 410 ]]; then
         work=$root/no-gates-proof refuse_forward verify 'snapshot without confirmed empty CE feature gates'
     done
 fi
-if [[ $expected_schema == 410 ]]; then
+if [[ $expected_schema == 41[01] ]]; then
     src -c "DELETE FROM public.namespace_settings WHERE namespace_id IN (SELECT id FROM public.namespaces WHERE kind='group')"
     refuse_forward verify 'missing target group settings'
     src -c "INSERT INTO public.namespace_settings(namespace_id,created_at,updated_at)
@@ -576,18 +578,18 @@ if [[ $expected_schema == 410 ]]; then
         work=$root/no-settings-proof refuse_forward import 'retry missing namespace settings proof'
     done
 fi
-if [[ $expected_schema == 40[5-9] || $expected_schema == 410 ]]; then
+if [[ $expected_schema == 40[5-9] || $expected_schema == 41[01] ]]; then
     references=(snippets)
-    if [[ $expected_schema == 40[6-9] || $expected_schema == 410 ]]; then references+=(project_group_links); fi
-    if [[ $expected_schema == 40[7-9] || $expected_schema == 410 ]]; then references+=(integrations); fi
-    if [[ $expected_schema == 40[89] || $expected_schema == 410 ]]; then references+=(issues); fi
+    if [[ $expected_schema == 40[6-9] || $expected_schema == 41[01] ]]; then references+=(project_group_links); fi
+    if [[ $expected_schema == 40[7-9] || $expected_schema == 41[01] ]]; then references+=(integrations); fi
+    if [[ $expected_schema == 40[89] || $expected_schema == 41[01] ]]; then references+=(issues); fi
     for table in "${references[@]}"; do
         src -c "ALTER TABLE public.$table DROP CONSTRAINT ${table}_project_id_fkey"
         refuse_forward verify "missing numeric $table project reference"
         src -c "ALTER TABLE public.$table ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE"
     done
 fi
-if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 410 ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] || $expected_schema == 41[01] ]]; then
     mkdir "$root/legacy"
     for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
         jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"

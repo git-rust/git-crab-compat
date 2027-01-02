@@ -1,16 +1,16 @@
 -- Resolve numeric references to the storage UUID used by the E8 map.
-SELECT CASE WHEN max(version) BETWEEN 403 AND 410 THEN 'forge_projects' ELSE 'projects' END AS native_projects,
-       CASE WHEN max(version) BETWEEN 405 AND 410 THEN 'api_id' ELSE 'id' END AS snippet_ref,
-       CASE WHEN max(version) BETWEEN 407 AND 410 THEN 'api_id' ELSE 'id' END AS integration_ref,
-       CASE WHEN max(version) BETWEEN 408 AND 410 THEN 'api_id' ELSE 'id' END AS issue_ref,
-       CASE WHEN max(version) BETWEEN 408 AND 410 THEN 'forge_issues' ELSE 'issues' END AS native_issues
+SELECT CASE WHEN max(version) BETWEEN 403 AND 411 THEN 'forge_projects' ELSE 'projects' END AS native_projects,
+       CASE WHEN max(version) BETWEEN 405 AND 411 THEN 'api_id' ELSE 'id' END AS snippet_ref,
+       CASE WHEN max(version) BETWEEN 407 AND 411 THEN 'api_id' ELSE 'id' END AS integration_ref,
+       CASE WHEN max(version) BETWEEN 408 AND 411 THEN 'api_id' ELSE 'id' END AS issue_ref,
+       CASE WHEN max(version) BETWEEN 408 AND 411 THEN 'forge_issues' ELSE 'issues' END AS native_issues
 FROM public._sqlx_migrations WHERE success \gset
 
 DO $$
 DECLARE
     version bigint := (SELECT max(version) FROM public._sqlx_migrations WHERE success);
 BEGIN
-    IF version BETWEEN 403 AND 410 AND (
+    IF version BETWEEN 403 AND 411 AND (
         SELECT count(*)
         FROM pg_catalog.pg_constraint c
         JOIN pg_catalog.pg_class t ON t.oid=c.conrelid
@@ -32,7 +32,7 @@ BEGIN
     ) <> 6 THEN
         RAISE EXCEPTION 'Invalid SQLx % project references', version;
     END IF;
-    IF version BETWEEN 408 AND 410 AND (
+    IF version BETWEEN 408 AND 411 AND (
         NOT EXISTS (SELECT FROM pg_catalog.pg_class v JOIN pg_catalog.pg_attribute a ON a.attrelid=v.oid
                     WHERE v.oid=to_regclass('public.forge_issues') AND v.relkind='v'
                       AND v.reloptions @> ARRAY['security_invoker=true']

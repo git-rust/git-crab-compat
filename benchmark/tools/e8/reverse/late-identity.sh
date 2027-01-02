@@ -8,12 +8,12 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 case $schema in
     28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) exit 0 ;;
     387) current=false ;;
-    395|399|400|40[3-9]|410) current=true ;;
+    395|399|400|40[3-9]|41[01]) current=true ;;
     *) echo 'Unsupported SQLx history for identity recovery.' >&2; exit 1 ;;
 esac
 [[ $(<version) == "1-$E7_LABEL" ]]
 require_parked_slot
-if [[ $schema == 409 || $schema == 410 ]]; then
+if [[ $schema == 409 || $schema == 41[01] ]]; then
     gates_empty=$(target_sql -c 'SET row_security=off; SELECT NOT EXISTS (SELECT FROM public.feature_gates)') || exit 1
     [[ $gates_empty == t ]] || {
         echo 'Cannot replay SQLx 409 populated CE feature_gates' >&2
@@ -90,7 +90,7 @@ if [[ -z $snapshot ]]; then
     echo 'Incomplete identity mapping or unsupported account history, membership, theme or project policy.' >&2
     exit 1
 fi
-if [[ $schema == 410 ]]; then
+if [[ $schema == 41[01] ]]; then
     source_sql -v ce=false < "$base/../namespace-settings.sql"
     target_sql -v ce=true -v snapshot="$snapshot" < "$base/../namespace-settings.sql"
 fi
