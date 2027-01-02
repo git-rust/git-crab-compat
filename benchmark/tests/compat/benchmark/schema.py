@@ -19,6 +19,8 @@ ROOT = HERE.parents[2]
 CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 STRUCTURE = "3d3c22e67ba3c734aa181f7de0c762aff8cae0ee8279f3fd268dcbd619ae0aa8"
 SETTINGS_COLUMNS = "593038073f837d66c4ed04874366e7e8537f8b924ff2ae7ad83b28beb85456c8"
+# CE 19.6.2 inventory of the table, six columns, owned sequence, primary key and both indexes.
+GATE_CATALOG = "76e15d7deffc2db3493f28b96c78a1d94506c7b06ea5f6c22bef251ad7feb8b2"
 BACKGROUND = {
     "batched_migration": ("ac3c8cb33f0b586e590470368cea4e40fdf04cc26c90063829de7fe594a01b45",
                           {0: "paused", 1: "active", 3: "finished", 4: "failed", 5: "finalizing", 6: "finalized"}),
@@ -54,9 +56,13 @@ ISSUE_SOURCES = INTEGRATION_SOURCES | {
     408: dict(source="migrations/0408_issue_projects.sql",
               sha384="1d1d29d08e51e8531205b27465ccc8ca03e4097529cf9786ee7f1589a20180521e780564185c2f250c3b56b5de35fd5e"),
 }
+GATE_SOURCES = ISSUE_SOURCES | {
+    409: dict(source="migrations/0409_feature_gates.sql",
+              sha384="84e5433b5fb76216bfe8459c9702e34942efcbca87c15b99369b4521ffc7aea1c632ca4c41b2c764b2bcee0910a49a18"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
                     (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES,
-                     INTEGRATION_SOURCES, ISSUE_SOURCES)}
+                     INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -276,7 +282,19 @@ def check_catalog(expected, rows):
                              "project_id, project_storage_id", "id, storage_id")
         else:
             require(key not in rows, "unexpected issues.project_storage_id")
+        gates = sorted((key, facts) for key, facts in rows.items()
+                       if key[1] == "public" and key[2] in ("feature_gates", "feature_gates_id_seq"))
+        if 409 in expected:
+            require(digest(json.dumps(gates, sort_keys=True, separators=(",", ":")).encode()) == GATE_CATALOG,
+                    "feature_gates catalog mismatch")
+        else:
+            require(not gates, "unexpected feature_gates")
     check_settings(expected, rows)
+
+
+def check_empty_feature_gates(env):
+    require(sql(env, "SELECT EXISTS (SELECT FROM public.feature_gates)").strip() == b"f",
+            "feature_gates populated on fresh bootstrap")
 
 
 def compare(ce, rust):
@@ -583,6 +601,9 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
         ce, rust = bootstrap(env, structure, binary)
         catalogs = [inventory(item) for item in (ce, rust)]
         check_catalog(expected, catalogs[1])
+        if 409 in expected:
+            for item in (ce, rust):
+                check_empty_feature_gates(item)
         parent = ("id", "storage_id") if 408 in expected else "storage_id"
         native = scope(rust, "id", parent=parent) if baseline else scope(rust, "api_id")
         integrity = dict(ce=scope(ce, "id"), rust=native)

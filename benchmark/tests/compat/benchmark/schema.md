@@ -98,6 +98,12 @@ The PostgreSQL control pairs a valid ID with another project's UUID.
 The integrity check must count one orphan even though both projects exist.
 Reusing an issue IID across different projects remains valid.
 
+The 409 profile requires the full history from 401 through 409.
+`migrations/0409_feature_gates.sql` creates an empty `public.feature_gates`
+table with a bigint primary key and a unique index on
+`(feature_key, key, value)`. Schema checks do not establish that populated
+gates transfer correctly or that GitLab CE can start on this database.
+
 The background migration test uses small local tables by default. To run the same
 control on the complete pinned CE DDL, with real Rails source markers and synthetic
 rows, supply the local CE checkout. This requires space for an extra CE catalog.
@@ -161,7 +167,7 @@ use explicit read-only transactions. Teardown happens before any report is writt
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
   Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
   `projects.api_id` for allocation and `projects.name` for the slug. For
-  complete histories starting at 401 and ending at 403–408, B probes
+  complete histories starting at 401 and ending at 403–409, B probes
   the internal aliases in `forge_projects`. The physical `projects.id`
   allocates bigint IDs. C reads `projects.id`, `projects.path` and
   `issues.author_id` directly. A prepared query leaves the correctness of

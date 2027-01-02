@@ -9,7 +9,7 @@ import conversion
 import conversion_checkpoint as checkpoint
 import snapshot
 
-PINNED_COUNTS = ((400, 348), (403, 3), (404, 4), (405, 5), (406, 6), (407, 7), (408, 8))
+PINNED_COUNTS = ((400, 348), (403, 3), (404, 4), (405, 5), (406, 6), (407, 7), (408, 8), (409, 9))
 
 
 def response(code, stdout=b"", stderr=b""):
@@ -40,13 +40,13 @@ class CheckpointControls(unittest.TestCase):
 
     def test_refusal_is_specific_to_the_selected_version(self):
         err = (b"Unsupported SQLx migration 321\nReverse conversion requires a complete SQLx "
-               b"history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406, 407 or 408.\n")
+               b"history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406, 407, 408 or 409.\n")
         self.assertEqual(checkpoint.classify(response(1, stderr=err), 321, 292), "unsupported")
         self.assertEqual(checkpoint.classify(response(1, stderr=err.replace(b"321", b"401")), 401, 349), "unsupported")
         with self.assertRaises(snapshot.CheckpointError):
             checkpoint.classify(response(1, stderr=err), 320, 291)
         with self.assertRaises(snapshot.CheckpointError):
-            checkpoint.classify(response(1, stderr=err.replace(b", 407 or 408", b" or 407")), 321, 292)
+            checkpoint.classify(response(1, stderr=err.replace(b", 408 or 409", b" or 408")), 321, 292)
         branch = response(1, stderr=b"Cannot replay namespaces.default_branch_name on CE\n")
         for version, count in PINNED_COUNTS:
             self.assertEqual(checkpoint.classify(branch, version, count), "nonreplayable")
@@ -59,7 +59,8 @@ class CheckpointControls(unittest.TestCase):
                                       (405, 5, b"Invalid SQLx 405 project references\n"),
                                       (406, 6, b"Invalid SQLx 406 project references\n"),
                                       (407, 7, b"Invalid SQLx 407 project references\n"),
-                                      (408, 8, b"Invalid SQLx 408 project references\n")):
+                                      (408, 8, b"Invalid SQLx 408 project references\n"),
+                                      (409, 9, b"Invalid SQLx 409 feature_gates shape\n")):
             with self.assertRaises(snapshot.CheckpointError):
                 checkpoint.classify(response(1, stderr=error), version, count)
         for result in (response(1, stderr=b"ERROR: relation does not exist\n"),

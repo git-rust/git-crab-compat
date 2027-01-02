@@ -62,7 +62,7 @@ offline test checks source lines on a checkout containing those migrations.
 Verifying an applied history still requires the candidate's own D02 receipt and files.
 
 The offline checks compare each complete history starting at 401 and ending
-at 403–408 with the [migration pins](schema.py) and the server commit.
+at 403–409 with the [migration pins](schema.py) and the server commit.
 Migration 404 adds `application_settings`. Migration 405 changes the project
 references in `badges`, `deploy_tokens`, `pages_deployments` and `snippets`
 to `bigint` keys referencing `public.projects.id`. Migration 406 changes
@@ -70,6 +70,7 @@ to `bigint` keys referencing `public.projects.id`. Migration 406 changes
 in the `project_grants` view. Migration 407 uses a nullable `bigint` reference
 for `integrations.project_id`. Migration 408 pairs the bigint `issues.project_id`
 with the UUID `issues.project_storage_id` using a composite foreign key.
+Migration 409 creates the empty `public.feature_gates` table.
 The historical review has no object anchors
 for these profiles. Even a valid SQLx history and an accepted E8 source gate
 leave this inventory unreviewed (exit 2).

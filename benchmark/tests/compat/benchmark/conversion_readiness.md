@@ -41,7 +41,7 @@ differ from round A. The fresh database cannot establish checkpoint identity.
 
 Exit 1 reports a verified blocker. The historical suite requires migrations
 310 and 321. Its ten reverse controls cannot certify a fresh history ending
-at 403–408. Such a candidate needs a complete E8 checkpoint, and this
+at 403–409. Such a candidate needs a complete E8 checkpoint, and this
 historical verifier exits 2. Exit 2 also covers inconsistent or unavailable
 evidence, including missing native observations. No result grants
 permission to convert. The executable digest binds the retained runs only.
@@ -152,7 +152,7 @@ object to a foreign UUID, changing just the project's link or supplying
 valid replacement commits for a different payload must fail before import,
 even after refreshing the outer hashes.
 
-For GitCrab at SQLx 403–408, the probe matches the API ID to `projects.id`,
+For GitCrab at SQLx 403–409, the probe matches the API ID to `projects.id`,
 the registry slug to `projects.path` and the repository UUID to
 `projects.storage_id`. The display title may differ from the slug.
 Earlier snapshots use `api_id`, `name` and `id` respectively. The probe
