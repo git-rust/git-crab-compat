@@ -371,6 +371,9 @@ class Comparison(unittest.TestCase):
                 with self.subTest(origin=origin, copied=copied):
                     witness["migration_count"], witness["migration_latest"] = copied
                     self.runs["C"]["witness"] = witness | settings if copied[1] == "410" else witness
+                    self.runs["B"]["witness"] = copy_witness("B")
+                    if "410" in (origin[1], copied[1]):
+                        self.runs["B"]["witness"].update(settings)
                     if origin == copied:
                         self.assertTrue(self.evaluate()["passed"])
                     else:
@@ -395,7 +398,28 @@ class Comparison(unittest.TestCase):
                     self.assert_copy_blocked(target, "origin")
             self.runs[origin]["runtime"]["postgres"] = pg
 
+    def test_gitcrab_410_requires_ce_settings_even_when_the_whole_set_is_absent(self):
+        witness = self.runs["C"]["witness"]
+        witness.update(project_id_type="bigint", project_storage_id_type="uuid",
+                       rails_table_before=False, migration_successful=True,
+                       migration_count=10, migration_latest="410", namespace_settings=3,
+                       compliance_management_frameworks=0, pg_trgm=True)
+        self.runs["B"]["witness"].update(project_storage_id_type=None, rails_table_before=True,
+                                         migration_count=2071, migration_latest="20261112221109",
+                                         migration_successful=True)
+        with self.subTest(source="copy"):
+            self.assert_copy_blocked("B", "namespace settings")
+        self.runs["rust"]["runtime"] = dict(origin="rust", postgres=dict(
+            project_id_type="bigint", project_storage_id_type="uuid", projects=True,
+            migrations=10, latest="410", successful=True, server_version_num=170012))
+        del self.runs["C"]
+        with self.subTest(source="runtime"):
+            result = self.evaluate()
+            self.assertIn("namespace settings", " ".join(result["runs"]["B"]["errors"]))
+            self.assertEqual(result["pairs"]["replay"]["cases"]["git"]["B"]["result"], "blocked")
+
     def test_numeric_gitcrab_id_requires_storage_and_complete_history(self):
+        self.runs["B"]["witness"].update(namespace_settings=4, compliance_management_frameworks=1, pg_trgm=True)
         witness = self.runs["C"]["witness"]
         witness["project_id_type"] = "bigint"
         self.assert_copy_blocked("C", "project_id_type")

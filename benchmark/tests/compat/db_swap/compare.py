@@ -212,6 +212,14 @@ def _replay_copy_error(label, runs):
     witness = runs[label].get("witness")
     if reason := copy_error(label, witness):
         return reason
+    if label == "B" and not valid_settings(witness):
+        # B carries the CE migration timestamp. The GitCrab version comes from C or its seed.
+        copied = runs.get("C", {}).get("witness")
+        runtime = runs.get("rust", {}).get("runtime")
+        pg = runtime.get("postgres") if isinstance(runtime, dict) else None
+        if ((isinstance(copied, dict) and copied.get("migration_latest") == "410")
+                or (isinstance(pg, dict) and pg.get("latest") == "410")):
+            return "Missing namespace settings counts or pg_trgm in CE copy witness"
     origin = "ce" if label == "B" else "rust"
     seed = runs.get(origin, {})
     if "runtime" not in seed:
