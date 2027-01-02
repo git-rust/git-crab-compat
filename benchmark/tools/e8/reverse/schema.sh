@@ -38,7 +38,7 @@ check_candidate_schema() {
             395:a3f1e6bbc79dba8e37b0745b9ad778d13217ea35) ;;
             399:2f00e67e3423e67d8c10a8269d0050c4f15f7163) ;;
             400:03f7786c88ff1463ac928dc6d852d6fbcb25ecd8) ;;
-            403:dd5acbab9ffb5b179f4282d0a776a4a77e66a378) ;;
+            403:fb6855a40b1f622d3c50633dc36ef0bbc6c74310) ;;
             *) echo "Unexpected SQLx $version migration tree" >&2; return 1 ;;
         esac
     fi
@@ -219,7 +219,7 @@ check_sqlx_history() {
             395:d2c643c5049b1d94ddfe8277c70128fbd1a8581538ebe27a176d7f8133909996) ;;
             399:f7c67ce52e931e20be50aabb83c5bfb151e4f82c333917a31659651387723ef3) ;;
             400:521509d4d9bf557cef223b682b8793aac2b464c3808779277169083bfee3ebde) ;;
-            403:762a03174eb6ebd62cd4a435ae141f2f1798ed975cfdc644638cd50555a15bfe) ;;
+            403:b401787677da964f9ba24fa33981a0edfab038b8acfc237c6a5e9d1830af25a0) ;;
             *) echo "Unexpected SQLx $version checksums" >&2; return 1 ;;
         esac
     fi
