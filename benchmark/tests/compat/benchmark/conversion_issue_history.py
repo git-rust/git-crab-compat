@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 
 import conversion_copies as copies
+import conversion_grants as grants
 import conversion_issue_counter as counter
 from conversion_issues import check, instant, matches
 import conversion_readers as readers
@@ -22,7 +23,7 @@ SELECT json_build_object(
       'author',i.author,'title',i.title,'description',i.description,'null_description',i.description_is_null,
       'created',i.created_at,'updated',i.updated_at,'closed',i.is_closed,'closed_at',i.closed_at,'by',i.closed_by
     ) ORDER BY i.iid)
-    FROM issues i JOIN projects p ON p.id=i.project_id
+    FROM public.issues i JOIN {projects} p ON {parent}
     JOIN gitlab_issue_imports m ON m.issue_id=i.id AND m.target_project=p.id AND m.source_project=p.api_id
     JOIN gitlab_repository_import_projects r ON r.target_project=p.id AND r.source_id=p.api_id
     WHERE p.ready AND NOT i.confidential),
@@ -87,7 +88,7 @@ def reconcile(item, observed):
 
 def control(home, env, item, before):
     local.verify_database(home, env)
-    changed = ledger.decode(local.pg(env, MOVE_ONE))
+    changed = ledger.decode(local.pg(env, grants.issue_sql(env, MOVE_ONE)))
     expected = deepcopy(before)
     expected["events"][0]["issue"] = expected["issues"][1]["id"]
     ledger.require(ledger.encode(changed) == ledger.encode(expected), "wrong event control")
@@ -185,7 +186,7 @@ def exercise(home, env, binary, folder, raw, accounts, mapping, *, high=None, mo
 
     def read():
         local.verify_database(home, env)
-        return ledger.decode(local.pg(env, READBACK))
+        return ledger.decode(local.pg(env, grants.issue_sql(env, READBACK)))
 
     apply(2)
     original = read()

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import conversion_copies as copies
+import conversion_grants as grants
 from conversion_issues import instant, matches
 from conversion_packages import copy_rows
 import conversion_readers as readers
@@ -52,17 +53,17 @@ def read_source(folder, raw, item):
 
 COUNTERS = """
 SELECT json_agg(json_build_array(p.api_id,c.last_iid))
-FROM issue_counters c JOIN projects p ON p.id=c.project_id
+FROM issue_counters c JOIN {projects} p ON p.id=c.project_id
 """
-TRANSFER = b"""
+TRANSFER = """
 UPDATE issue_counters c SET last_iid=:'high'::bigint
-FROM projects p WHERE p.id=c.project_id AND p.api_id=:'project'::bigint
+FROM {projects} p WHERE p.id=c.project_id AND p.api_id=:'project'::bigint
   AND c.last_iid=:'visible'::bigint AND c.last_iid < :'high'::bigint
 RETURNING c.last_iid;
 """
 FRESH = """
 SELECT json_agg(json_build_array(i.id,p.api_id,i.iid,i.author,i.title,i.created_at,i.updated_at))
-FROM issues i JOIN projects p ON p.id=i.project_id
+FROM public.issues i JOIN {projects} p ON {parent}
 WHERE NOT EXISTS (SELECT FROM gitlab_issue_imports m WHERE m.issue_id=i.id)
   AND NOT i.is_closed AND NOT i.confidential AND i.description_is_null
 """
@@ -70,7 +71,7 @@ WHERE NOT EXISTS (SELECT FROM gitlab_issue_imports m WHERE m.issue_id=i.id)
 
 def verify(home, env, item, expected):
     local.verify_database(home, env)
-    rows = ledger.decode(local.pg(env, COUNTERS))
+    rows = ledger.decode(local.pg(env, grants.issue_sql(env, COUNTERS)))
     ledger.require(ledger.encode(rows) == ledger.encode([[item.project, expected]]), "wrong target counter")
 
 
@@ -81,7 +82,8 @@ def reserve(home, env, item, high, mode):
     if mode == "omit-control":
         return visible
     observed = snapshot.invoke(env, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", f"high={high}",
-                               "-v", f"visible={visible}", "-v", f"project={item.project}", data=TRANSFER)
+                               "-v", f"visible={visible}", "-v", f"project={item.project}",
+                               data=grants.issue_sql(env, TRANSFER).encode())
     ledger.require(observed == f"{high}\n".encode(), "counter transfer failed")
     verify(home, env, item, high)
     return high
@@ -125,7 +127,7 @@ def allocation(app, tokens, names, ids, item, iid, *, create):
 
 def readback(home, env, item, issue):
     verify(home, env, item, issue.iid)
-    (row,) = ledger.decode(local.pg(env, FRESH))
+    (row,) = ledger.decode(local.pg(env, grants.issue_sql(env, FRESH)))
     expected = [issue.id, item.project, issue.iid, item.owner, TITLE]
     ledger.require(ledger.encode(row[:-2]) == ledger.encode(expected)
                    and (instant(row[-2]), instant(row[-1])) == (issue.created, issue.updated), "wrong local issue")

@@ -4,10 +4,13 @@ source "$(dirname "$0")/env.sh"
 base=$(cd "$(dirname "$0")" && pwd)
 cd "$FBASE"
 [[ $# == 1 && ( $1 == import || $1 == verify ) ]]
-expected=$(source_sql -c "SELECT json_agg(x) FROM (
-    SELECT 'issues' AS kind,id::text AS original,project_id AS project,iid,time_estimate AS seconds FROM issues
+expected=$(source_sql -f "$base/../project-references.sql" -f - <<'SQL'
+SELECT json_agg(x) FROM (
+    SELECT 'issues' AS kind,id::text AS original,project_id AS project,iid,time_estimate AS seconds FROM :"native_issues"
     UNION ALL SELECT 'merge_requests',id::text,project_id,iid,time_estimate FROM reviews
-) x WHERE NOT EXISTS (SELECT FROM timelogs)")
+) x WHERE NOT EXISTS (SELECT FROM timelogs);
+SQL
+)
 mapped=$(jq -ce --slurpfile projects "$MAP" --slurpfile issues issue-map --slurpfile review review-map '
     def positive: type=="number" and floor==. and .>0 and .<=9007199254740991;
     select(length==4 and ($issues|length)==1 and ($issues[0]|length)==3 and ($review|length)==1)

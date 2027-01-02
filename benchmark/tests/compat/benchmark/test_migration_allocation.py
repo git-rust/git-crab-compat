@@ -72,8 +72,10 @@ class Allocation(unittest.TestCase):
         self.assertNotIn("storage_id", old)
         self.assertNotIn("author_id", old)
         fresh = allocation.item_query("baseline_401_403")
-        for profile in allocation.schema.PROJECT_PROFILES:
-            self.assertEqual(allocation.item_query(profile), fresh)
+        paired = fresh.replace("FROM issues i", "FROM public.forge_issues i")
+        self.assertNotEqual(paired, fresh)
+        for profile, sources in allocation.schema.PROJECT_PROFILES.items():
+            self.assertEqual(allocation.item_query(profile), paired if 408 in sources else fresh)
         self.assertEqual(fresh.count("storage_id AS id,id AS api_id"), 2)
         self.assertIn("a.api_id=i.author_id", fresh)
         self.assertIn("a.username=i.author", fresh)

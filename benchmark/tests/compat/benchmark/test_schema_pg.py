@@ -149,6 +149,8 @@ class PostgreSQL(unittest.TestCase):
             self.assertIsNone(schema.baseline_profile(sources))
             return
         tables = ("badges", "deploy_tokens", "pages_deployments", "snippets")
+        children = ("issue_assignees", "issue_labels", "notification_deliveries", "personal_todos",
+                    "thread_subscriptions")
         deltas = {
             405: [("column", t, "project_id", ["type"]) for t in tables] +
                  [("foreign_key", t, t + "_project_id_fkey", ["definition"]) for t in tables],
@@ -168,6 +170,32 @@ class PostgreSQL(unittest.TestCase):
                 ("function", "", "invalidate_integration_hook_logs()", ["definition_sha256"]),
                 ("function", "", "invalidate_mattermost_command_accounts()", ["definition_sha256"]),
             ],
+            408: sorted([
+                ("column", "issues", "project_id", ["ordinal", "type"]),
+                ("column", "issues", "project_storage_id", []),
+                ("foreign_key", "issues", "issues_project_id_fkey", ["definition"]),
+                ("foreign_key", "issues", "issues_project_storage_id_fkey", []),
+                ("foreign_key", "issues", "issues_project_pair_fkey", []),
+                ("function", "", "issue_project_pair()", []),
+                ("trigger", "issues", "assign_issue_project", []),
+                ("trigger", "issues", "check_issue_milestone_scope", ["definition"]),
+                ("view", "forge_issues", "", []),
+                *(("foreign_key", t, t + "_project_id_issue_iid_fkey", ["definition"]) for t in children),
+                *((kind, table, key, []) for kind in ("constraint", "index") for table, key in (
+                    ("issues", "issues_project_storage_id_iid_key"), ("projects", "projects_id_storage_id_key"))),
+                *(("function", "", name, ["definition_sha256"]) for name in (
+                    "forge_check_planning_milestone()", "forge_project_open_issues_count(pid uuid, viewer text)",
+                    "forge_record_project_activity()", "forge_thread_subscribed(viewer text, pid uuid, issue bigint, "
+                    "review bigint)", "invalidate_issue_hook_logs()", "revoke_public_issue_deliveries()")),
+                *(("index", "issues", name, ["definition"]) for name in ("issues_by_milestone", "issues_by_updated")),
+                *(("view", name, "", ["definition"]) for name in (
+                    "issue_activity_with_reviews", "issue_core", "issue_details", "personal_targets")),
+                *(("view_column", "forge_issues", name, []) for name in (
+                    "author", "author_id", "closed_at", "closed_by", "confidential", "created_at", "description",
+                    "description_is_null", "discussion_locked", "due_date", "id", "iid", "is_closed", "issue_type",
+                    "last_state_change", "milestone_id", "project_id", "start_date", "state_version", "time_estimate",
+                    "title", "updated_at")),
+            ]),
         }
         previous = {}
         applied = {}
@@ -188,13 +216,87 @@ class PostgreSQL(unittest.TestCase):
                 if (applied.keys() ^ other.keys()) & deltas.keys():
                     with self.assertRaisesRegex(CheckpointError, "project_id"):
                         schema.check_catalog(other, rows)
-            for table in (*tables, "project_group_links", "integrations"):
+            for table in (*tables, "project_group_links", "integrations", "issues"):
                 key = ("foreign_key", "public", table, table + "_project_id_fkey")
                 column = ("column", "public", table, "project_id")
                 for item, change in ((column, dict(type="text")), (column, dict(nullable=not rows[column]["nullable"])),
                                      (key, dict(validated=False)), (key, dict(definition="REFERENCES other(id)"))):
                     with self.subTest(table=table, version=version, change=change), self.assertRaises(CheckpointError):
                         schema.check_catalog(applied, rows | {item: rows[item] | change})
+
+            fks = [("issues_project_id_fkey", "project_id", "id" if 408 in applied else "storage_id")]
+            if 408 in applied:
+                fks.append(("issues_project_storage_id_fkey", "project_storage_id", "storage_id"))
+                fks.append(("issues_project_pair_fkey", "project_id, project_storage_id", "id, storage_id"))
+            for name, child, parent in fks:
+                key = ("foreign_key", "public", "issues", name)
+                definition = f"FOREIGN KEY ({child}) REFERENCES projects({parent}) ON DELETE CASCADE"
+                self.assertEqual(rows[key]["definition"], definition)
+                sql(db, f"ALTER TABLE issues DROP CONSTRAINT {name}; "
+                        f"ALTER TABLE issues ADD CONSTRAINT {name} {definition} NOT VALID")
+                unvalidated = schema.inventory(db)
+                sql(db, f"ALTER TABLE issues VALIDATE CONSTRAINT {name}")
+                with self.subTest(version=version, constraint=name), self.assertRaises(CheckpointError):
+                    schema.check_catalog(applied, unvalidated)
+            storage = ("column", "public", "issues", "project_storage_id")
+            if 408 not in applied:
+                self.assertNotIn(storage, rows)
+                continue
+            self.assertEqual((rows[storage]["type"], rows[storage]["nullable"]), ("uuid", False))
+            for change in (dict(type="bigint"), dict(nullable=True)):
+                with self.subTest(version=version, change=change), self.assertRaises(CheckpointError):
+                    schema.check_catalog(applied, rows | {storage: rows[storage] | change})
+
+    def test_unique_id_is_not_a_primary_key(self):
+        server = schema.ROOT / "server"
+        revision = schema.git(server, "rev-parse", "HEAD").decode().strip()
+        sources = schema.native_sources(revision)
+        if not schema.project_baseline(sources):
+            self.assertIsNone(schema.baseline_profile(sources))
+            return
+        for table in ("projects", "issues"):
+            sql(self.env, f"CREATE DATABASE unique_{table} TEMPLATE template0")
+            db = dict(self.env, PGDATABASE=f"unique_{table}")
+            name = table + "_pkey"
+            for version, source in sources.items():
+                statement = schema.git(server, "cat-file", "blob", revision + ":" + source["source"])
+                if version == 402:
+                    pk = f"ADD CONSTRAINT {name} PRIMARY KEY (id)".encode()
+                    self.assertEqual(statement.count(pk), 1)
+                    statement = statement.replace(pk, f"ADD CONSTRAINT {name} UNIQUE (id)".encode())
+                schema.run_sql(db, b"BEGIN;\n" + statement + b"\nCOMMIT;")
+            rows = schema.inventory(db)
+            self.assertEqual(rows["constraint", "public", table, name]["definition"], "UNIQUE (id)")
+            with self.subTest(table=table), self.assertRaisesRegex(CheckpointError, table + ".*primary key"):
+                schema.check_catalog(sources, rows)
+
+    def test_issue_parent_keys_must_identify_the_same_project(self):
+        sql(self.env, """
+            ALTER TABLE projects ADD PRIMARY KEY(id), ADD COLUMN storage_id uuid UNIQUE;
+            UPDATE projects SET storage_id=lpad(id::text,32,'0')::uuid;
+            ALTER TABLE projects ALTER COLUMN storage_id SET NOT NULL;
+            ALTER TABLE issues ALTER COLUMN project_id SET NOT NULL,
+                ADD FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+                ADD COLUMN project_storage_id uuid REFERENCES projects(storage_id) ON DELETE CASCADE;
+            UPDATE issues i SET project_storage_id=p.storage_id FROM projects p WHERE p.id=i.project_id;
+            ALTER TABLE issues ALTER COLUMN project_storage_id SET NOT NULL;
+        """)
+        frozen = dict(self.env, PGOPTIONS="-c default_transaction_read_only=on")
+        keys = ("id", "storage_id")
+        before = schema.scope(frozen, "id")
+        self.assertEqual((before["orphans"], before["iids_in_multiple_projects"], before["risks"]), (0, 1, []))
+        with self.subTest(state="matched"):
+            self.assertEqual(schema.scope(frozen, "id", parent=keys), before)
+        # Both foreign keys still resolve individually, but they name different projects.
+        sql(self.env, """UPDATE issues SET project_storage_id=(SELECT storage_id FROM projects WHERE id=2)
+                         WHERE project_id=1""")
+        self.assertEqual(schema.scope(frozen, "id")["orphans"], 0)
+        mismatch = sql(frozen, """SELECT count(*) FROM issues i JOIN projects p ON p.id=i.project_id
+                                  WHERE i.project_storage_id IS DISTINCT FROM p.storage_id""")
+        self.assertEqual(mismatch.strip(), b"1")
+        after = schema.scope(frozen, "id", parent=keys)
+        self.assertEqual((after["orphans"], after["duplicate_iids"]), (1, 0))
+        self.assertTrue(after["risks"])
 
     def test_sqlx_checksum_change_in_fixture(self):
         expected = {1: dict(sha384="01"*48)}

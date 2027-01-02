@@ -37,7 +37,9 @@ omits account details, record IDs, response bodies and transaction numbers.
    the receiver restart.
 2. Restore onto an independent empty PostgreSQL 17 cluster. Compare the
    project UUID, public ID, issue and note IDs, authors, parent links,
-   counters and sequences. Restored rows acquire new transaction IDs.
+   counters and sequences. On SQLx 408 the read matches each issue's numeric
+   project ID and storage UUID to the same project and reads `xmin` from
+   the physical issue row. Restored rows acquire new transaction IDs.
    Observe a fresh baseline on this cluster.
 3. Insert an issue and deliberately roll it back. A separate connection
    must see the returned transaction as `aborted`. The insertion consumes

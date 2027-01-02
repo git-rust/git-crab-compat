@@ -2,9 +2,9 @@
 # Sourced by test-schema.sh for the isolated databases.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
-[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 || $PGDATABASE == current_40[3-7] ) &&
+[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 || $PGDATABASE == current_40[3-8] ) &&
    $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
-source_sql <<'SQL'
+source_sql -f tools/e8/project-references.sql -f - <<'SQL'
 INSERT INTO accounts(username,token_digest) VALUES ('reader',sha256(gen_random_uuid()::text::bytea));
 INSERT INTO :"native_projects"(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','e7aabbccdd-git',true);
 INSERT INTO members(project_id,username,role,created_by_id)
@@ -13,7 +13,7 @@ INSERT INTO wiki_commits(project_id,sha) SELECT id,repeat('a',40) FROM :"native_
 INSERT INTO wiki_edits(seq,project_id,file_path,slug,page_id,title,format,content,front_matter,removed)
 SELECT seq,project_id,'Guide.md','Guide',nextval('wiki_page_ids'),'Guide','markdown','Review steps','{}',false
 FROM wiki_commits;
-INSERT INTO issues(project_id,iid,title,author) SELECT id,1,'Issue',owner FROM :"native_projects";
+INSERT INTO issues(project_id,iid,title,author) SELECT :"issue_ref",1,'Issue',owner FROM :"native_projects";
 INSERT INTO reviews(id,project_id,iid,title,author,source_branch,target_branch)
 SELECT gen_random_uuid(),id,1,'Review',owner,'topic','main' FROM :"native_projects";
 INSERT INTO project_webhooks(project_id,url,pipeline_events,enable_ssl_verification,issues_events)
@@ -22,7 +22,7 @@ INSERT INTO project_webhook_events(hook_id,url,trigger,request_headers,request_d
                                    response_body,execution_duration,response_status)
 SELECT h.id,h.url,'issue_hooks','{"Idempotency-Key":"00000000-0000-4000-8000-000000000001","webhook-id":"00000000-0000-4000-8000-000000000001"}',
     jsonb_build_object('object_attributes',jsonb_build_object('title',i.title,'id',i.id)),
-    '{}','OK',0.1,'200' FROM project_webhooks h JOIN issues i USING (project_id);
+    '{}','OK',0.1,'200' FROM project_webhooks h JOIN :"native_issues" i USING (project_id);
 INSERT INTO delivery_effects(destination,queue_id,source_id,object_kind,object_id,payload_sha256,state,receipt)
 SELECT 'project_hook',1,'00000000-0000-4000-8000-000000000001','issue_hooks',id,
     sha256(convert_to(format('{"object_attributes":{"id":%s,"title":"Issue"}}',id),'UTF8')),

@@ -65,6 +65,7 @@ CI history table in 401, its constraints in 402 and instance defaults in
 `baseline_401_405` requires all four files plus `0405_project_references.sql`.
 `baseline_401_406` adds `0406_project_group_links.sql` to those five files.
 `baseline_401_407` requires all six plus `0407_integration_project_id.sql`.
+`baseline_401_408` requires all seven plus `0408_issue_projects.sql`.
 Each file path and SHA-384 must match the [reviewed profile](schema.py)
 exactly. A partial or mixed baseline stops the probe before it opens a lab.
 The probe checks the applied history and project column types against the

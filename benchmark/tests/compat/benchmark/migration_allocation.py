@@ -27,7 +27,7 @@ PROJECT_IDS = {"legacy_0239": "api_id", **dict.fromkeys(schema.PROJECT_PROFILES,
 ITEMS = """
  SELECT 'issues' AS kind, p.api_id AS project, i.iid, i.id, {author} AS author, i.title, c.last_iid,
         x.source_issue AS source
- FROM issues i JOIN {projects} p ON p.id=i.project_id
+ FROM {issues} i JOIN {projects} p ON p.id=i.project_id
  LEFT JOIN issue_counters c ON c.project_id=p.id
  LEFT JOIN gitlab_issue_imports x ON x.target_project=p.id AND x.issue_id=i.id AND x.source_project=p.api_id
  UNION ALL
@@ -81,7 +81,7 @@ def item_query(profile):
     author = "i.author"
     if profile in schema.PROJECT_PROFILES:
         author = "(SELECT a.username FROM public.accounts a WHERE a.api_id=i.author_id AND a.username=i.author)"
-    return ITEMS.format(projects=grants.PROJECTS[profile], author=author)
+    return ITEMS.format(projects=grants.PROJECTS[profile], issues=migration.issue_relation(profile), author=author)
 
 
 def title(kind, project):

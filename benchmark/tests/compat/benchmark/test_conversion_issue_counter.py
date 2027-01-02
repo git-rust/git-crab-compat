@@ -106,6 +106,7 @@ class CounterDump(unittest.TestCase):
 
 class CounterTarget(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("conversion_grants.project_profile", return_value="baseline_401_408"))
         self.verify = self.enterContext(patch.object(counter.local, "verify_database"))
         self.pg = self.enterContext(patch.object(counter.local, "pg"))
         self.invoke = self.enterContext(patch.object(counter.snapshot, "invoke", return_value=b"3\n"))
@@ -121,6 +122,10 @@ class CounterTarget(unittest.TestCase):
         for pin in ("project=12", "visible=2", "high=3"):
             self.assertIn(pin, self.invoke.call_args.args)
         self.assertIn(b"c.last_iid=:'visible'", self.invoke.call_args.kwargs["data"])
+        self.assertIn(b"storage_id AS id,id AS api_id", self.invoke.call_args.kwargs["data"])
+        for call in self.pg.call_args_list:
+            self.assertIn("storage_id AS id,id AS api_id", call.args[-1])
+            self.assertIn("p.id=c.project_id", call.args[-1])
 
     def test_stale_missing_or_foreign_counter_blocks_a_write(self):
         for data in (None, [[12, 3]], [[11, 2]], [[12, 2.0]], [[12, 2], [12, 2]]):
@@ -232,9 +237,15 @@ class FreshIssue(unittest.TestCase):
         self.exchange.return_value = (201, self.headers, ledger.encode(self.row))
         created = counter.allocation(*self.session, ITEM, 4, create=True)
         row = [103, 12, 4, "owner", "Write after migration", self.stamp, "2026-03-03T13:34:56.123456+01:00"]
+        profile = self.enterContext(patch("conversion_grants.project_profile", return_value="baseline_401_408"))
         with patch.object(counter.local, "verify_database"), patch.object(counter.local, "pg") as pg:
             pg.side_effect = [b"[[12,4]]", ledger.encode([row])]
             counter.readback("home", {}, ITEM, created)
+            self.assertIn("p.id=i.project_storage_id AND p.api_id=i.project_id", pg.call_args.args[-1])
+            profile.return_value = "legacy_0239"
+            pg.side_effect = [b"[[12,4]]", ledger.encode([row])]
+            counter.readback("home", {}, ITEM, created)
+            self.assertIn("JOIN public.projects p ON p.id=i.project_id", pg.call_args.args[-1])
             for last, data in ((3, [row]), (4, []), (4, [row, row]), (4, [[104, *row[1:]]]),
                                (4, [[*row[:2], 3, *row[3:]]]), (4, [[*row[:-1], "2026-03-03T12:34:56.123Z"]])):
                 pg.side_effect = [ledger.encode([[12, last]]), ledger.encode(data)]

@@ -14,13 +14,15 @@ verify_edit() {
 if [[ ${1:-} == verify-edit ]]; then verify_edit; exit; fi
 # A completed import must still match before a retry restores timestamps.
 if [[ -f relations.json ]]; then verify_edit; fi
-source_sql -c "SELECT json_build_object('id',i.id,'iid',i.iid,'uuid',i.project_id,'author',i.author,
+source_sql -f "$base/../project-references.sql" -f - <<'SQL' >issues
+SELECT json_build_object('id',i.id,'iid',i.iid,'uuid',i.project_id,'author',i.author,
     'title',i.title,'description',CASE WHEN i.description_is_null THEN NULL ELSE i.description END,
     'created_at',i.created_at,'updated_at',i.updated_at,'last_iid',c.last_iid,'version',i.state_version,
     'subscribed',(SELECT subscribed FROM thread_subscriptions WHERE username=i.author AND project_id=i.project_id AND issue_iid=i.iid))
-    FROM issues i JOIN issue_counters c ON c.project_id=i.project_id
+    FROM :"native_issues" i JOIN issue_counters c ON c.project_id=i.project_id
     WHERE NOT i.is_closed AND NOT i.confidential AND i.milestone_id IS NULL
-        AND isfinite(i.created_at) AND isfinite(i.updated_at) ORDER BY i.id" > issues
+        AND isfinite(i.created_at) AND isfinite(i.updated_at) ORDER BY i.id;
+SQL
 [[ $(source_sql -c 'SELECT count(*) FROM issues') == 3 && $(wc -l <issues) == 3 ]]
 jq -se --arg label "$E7_LABEL" 'map(select(.title==($label+"-forge")))|length==1' issues >/dev/null
 : > estimate-created

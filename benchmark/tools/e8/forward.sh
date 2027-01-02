@@ -91,9 +91,9 @@ forward_base() {
         target_db -v label="$E7_LABEL" -v edit="$(<"$source/edit")" -v write=true <tools/e8/forward-edit.sql
     done
     target_db -v project="$(jq -er .projects.ui "$manifest")" -v issue="$(jq -er .marker.id "$manifest")" \
-        -v iid="$(jq -er .marker.iid "$manifest")" <<'SQL' > "$work/marker.json"
+        -v iid="$(jq -er .marker.iid "$manifest")" -f tools/e8/project-references.sql -f - <<'SQL' > "$work/marker.json"
 SELECT json_build_object('origin',i.title,'events',(SELECT count(*) FROM issue_state_events))
-FROM gitlab_issue_imports receipt JOIN issues i ON i.id=receipt.issue_id AND i.project_id=receipt.target_project
+FROM gitlab_issue_imports receipt JOIN :"native_issues" i ON i.id=receipt.issue_id AND i.project_id=receipt.target_project
 WHERE receipt.source_project=:'project' AND receipt.source_issue=:'issue' AND i.iid=:'iid';
 SQL
     jq -es --slurpfile m "$manifest" 'length==1 and .[0].origin==$m[0].origin
