@@ -119,7 +119,14 @@ class Comparison(unittest.TestCase):
             self.assertNotIn("codes", summary["runs"][label])
 
     def test_ci_summary_classifies_only_known_rails_relations_on_target_c(self):
-        self.runs["C"] = dict(started=False, errors=[])
+        pg = dict(project_id_type="bigint", project_storage_id_type="uuid", projects=True,
+                  migrations=8, latest="408", successful=True, server_version_num=170012)
+        self.runs["rust"]["runtime"] = dict(origin="rust", postgres=pg)
+        self.runs["C"]["witness"].update(project_id_type="bigint", project_storage_id_type="uuid",
+                                         rails_table_before=False, migration_count=8,
+                                         migration_latest="408", migration_successful=True)
+        self.assertTrue(self.evaluate()["passed"])
+        self.runs["C"].update(started=False, cases={}, errors=[])
         result = self.evaluate()
         marker = "synthetic_private_42"
         for table in ("users", "application_setting_terms", "schema_migrations", "organizations",
@@ -147,6 +154,24 @@ class Comparison(unittest.TestCase):
         self.assertNotIn("codes", summary["runs"]["B"])
         self.assertEqual(summary["runs"]["C"]["codes"], ["undefined_table"])
         self.assertNotIn(marker, json.dumps(summary))
+
+        gates = 'relation "feature_gates" does not exist'
+        settings = 'relation "namespace_settings" does not exist'
+        self.runs["B"]["errors"] = [gates, settings]
+        self.runs["C"]["probes"] = dict(read=[gates], write=[settings])
+        for log, expected in (
+            (gates+"\n"+settings, ["missing_feature_gates", "missing_namespace_settings"]),
+            (settings, ["missing_namespace_settings"]),
+            (gates, ["missing_feature_gates"]),
+            ('column "name" of '+gates+'\nrelation "namespace_settings" already exists', []),
+            ("", []),
+        ):
+            with self.subTest(expected=expected, log=log):
+                self.runs["C"]["errors"] = signatures(log)
+                summary = ci_summary(self.evaluate())
+                self.assertEqual(summary["runs"]["C"].get("codes", []), expected)
+                self.assertNotIn("codes", summary["runs"]["B"])
+                self.assertFalse(summary["passed"])
 
     def test_ci_summary_distinguishes_project_schema_refusals(self):
         legacy = "incompatible schema: projects.id is bigint, GitCrab requires UUID"
