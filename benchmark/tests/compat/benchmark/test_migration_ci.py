@@ -85,7 +85,7 @@ class History(unittest.TestCase):
                  "migrations/0408_issue_projects.sql", "migrations/0409_feature_gates.sql",
                  "migrations/0410_namespace_settings.sql", "migrations/0411_group_archived.sql",
                  "migrations/0412_namespace_details.sql", "migrations/0413_project_namespaces.sql",
-                 "migrations/0414_features.sql")
+                 "migrations/0414_features.sql", "migrations/0415_issue_namespaces.sql")
         for count in range(3, len(paths) + 1):
             end = 400 + count
             profile = f"baseline_401_{end}"

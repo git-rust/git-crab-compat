@@ -2,7 +2,8 @@
 BEGIN READ ONLY;
 SET LOCAL search_path=pg_catalog,public;
 SET LOCAL row_security=off;
-SELECT :'schema' IN ('412','413','414') AS details, :'schema' IN ('413','414') AS project_namespaces \gset
+SELECT :'schema' IN ('412','413','414','415') AS details, :'schema' IN ('413','414','415') AS project_namespaces,
+       :'schema'='415' AND :'ce'::boolean AS issue_namespaces \gset
 WITH selected AS (
 \if :ce
     SELECT n.id,n.type,n.type='Project' AS is_project,true AS supported
@@ -78,6 +79,10 @@ SELECT
 \endif
     ) IS TRUE) AS details_supported
 \endif
+\if :issue_namespaces
+    ,bool_and(NOT EXISTS (SELECT FROM public.issues i WHERE i.project_id=p.id
+                          AND i.namespace_id IS DISTINCT FROM n.id)) AS issue_namespaces_supported
+\endif
 FROM selected n LEFT JOIN public.namespace_settings s ON s.namespace_id=n.id
 \if :details
 LEFT JOIN public.namespace_details d ON d.namespace_id=n.id
@@ -97,6 +102,12 @@ DO $$ BEGIN RAISE EXCEPTION 'Unsupported SQLx 410 namespace settings'; END $$;
 \if :details_supported
 \else
 DO $$ BEGIN RAISE EXCEPTION 'Unsupported SQLx 412 namespace details'; END $$;
+\endif
+\endif
+\if :issue_namespaces
+\if :issue_namespaces_supported
+\else
+DO $$ BEGIN RAISE EXCEPTION 'Unsupported SQLx 415 CE issue namespace'; END $$;
 \endif
 \endif
 ROLLBACK;

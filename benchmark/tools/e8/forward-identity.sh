@@ -84,7 +84,7 @@ SQL
 check_forward_receipts() {
     local schema
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[0-4] ]] || return 0
+    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[0-5] ]] || return 0
     [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
        $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
         echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
@@ -102,15 +102,15 @@ forward_identity() {
         387) current=false ;;
         395|399) current=true ;;
         400) current=true; branches=true ;;
-        40[3-9]|41[0-4]) current=true; branches=true; native_projects=forge_projects ;;
+        40[3-9]|41[0-5]) current=true; branches=true; native_projects=forge_projects ;;
         *) echo 'Unsupported target schema for CE identity recovery.' >&2; return 1 ;;
     esac
-    if [[ $schema == 40[3-9] || $schema == 41[0-4] ]]; then
+    if [[ $schema == 40[3-9] || $schema == 41[0-5] ]]; then
         target_db -f tools/e8/application-settings.sql -f tools/e8/project-references.sql || return 1
     fi
-    if [[ $schema == 409 || $schema == 41[0-4] ]]; then gates=true; fi
-    if [[ $schema == 41[34] ]]; then project_namespaces=true; fi
-    if [[ $schema == 414 ]]; then features=true; fi
+    if [[ $schema == 409 || $schema == 41[0-5] ]]; then gates=true; fi
+    if [[ $schema == 41[3-5] ]]; then project_namespaces=true; fi
+    if [[ $schema == 41[45] ]]; then features=true; fi
     if [[ -e $file ]]; then
         [[ -s $file ]] || return 1
         snapshot=$(<"$file")
@@ -138,14 +138,18 @@ forward_identity() {
             return 1
         }
     fi
-    if [[ $schema == 41[0-4] ]]; then
+    if [[ $schema == 41[0-5] ]]; then
         target_db -v schema="$schema" -v ce=false <tools/e8/namespace-settings.sql || return 1
         if [[ $fresh == true ]]; then
             ce -v schema="$schema" -v ce=true -v snapshot="$snapshot" <tools/e8/namespace-settings.sql || return 1
             snapshot=$(jq -ce --arg version "$schema" '.namespace_settings_default=true | .project_settings_absent=true
-                | if $version=="412" or $version=="413" or $version=="414" then .namespace_details_checked=true else . end' <<<"$snapshot") || return 1
+                | if $version>="412" then .namespace_details_checked=true else . end
+                | if $version=="415" then .issue_namespaces_checked=true else . end' <<<"$snapshot") || return 1
         fi
-        if [[ $schema == 41[2-4] ]]; then
+        if [[ $schema == 415 ]]; then
+            jq -e '.issue_namespaces_checked == true' <<<"$snapshot" >/dev/null || return 1
+        fi
+        if [[ $schema == 41[2-5] ]]; then
             jq -e '.namespace_details_checked == true and (.users | length) == 4 and (.projects | length) == 4
                 and ([.group, .users[].parent, .projects[].own] |
                     all(.[]; type == "number" and . > 0 and . == floor and . <= 9223372036854775807)

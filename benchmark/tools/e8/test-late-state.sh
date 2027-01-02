@@ -2,7 +2,7 @@
 # Sourced by test-schema.sh for the isolated databases.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
-[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 || $PGDATABASE == current_40[3-9] || $PGDATABASE == current_41[0-4] ) &&
+[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 || $PGDATABASE == current_40[3-9] || $PGDATABASE == current_41[0-5] ) &&
    $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
 source_sql -f tools/e8/project-references.sql -f - <<'SQL'
 INSERT INTO accounts(username,token_digest) VALUES ('reader',sha256(gen_random_uuid()::text::bytea));

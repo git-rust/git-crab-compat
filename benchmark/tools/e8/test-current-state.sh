@@ -6,7 +6,7 @@ set -euo pipefail
 case $fixture_version in
     399) fixture_count=347 ;;
     400) fixture_count=348 ;;
-    40[3-9]|41[0-4]) fixture_count=$((fixture_version-400)) ;;
+    40[3-9]|41[0-5]) fixture_count=$((fixture_version-400)) ;;
     *) exit 2 ;;
 esac
 source_sql <<'SQL'
@@ -24,7 +24,7 @@ export PGDATABASE=$copy
 source_inventory | cmp - "$root/current.counts"
 [[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 [[ $(source_sql -c "SELECT updated_at=created_at+interval '1 microsecond' FROM accounts WHERE username='reader'") == t ]]
-if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
+if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-5] ]]; then
     source_sql -f tools/e8/project-references.sql -f - <<'SQL'
 UPDATE forge_projects SET display_name='Different display name' WHERE name='e7aabbccdd-git';
 SELECT true AS identity_checked FROM projects p
@@ -114,12 +114,12 @@ deny_current '395 CI job retry_remaining' 'UPDATE ci_jobs SET retry_remaining=1'
 deny_current 'additional project data' \
     "INSERT INTO project_avatars VALUES ('$git_id','image/png','x')" 'DELETE FROM project_avatars'
 native_issues=issues
-if [[ $fixture_version == 40[89] || $fixture_version == 41[0-4] ]]; then native_issues=forge_issues; fi
+if [[ $fixture_version == 40[89] || $fixture_version == 41[0-5] ]]; then native_issues=forge_issues; fi
 deny_current 'additional project data' \
     "INSERT INTO review_work_items(review_id,issue_id,closes) SELECT r.id,i.id,true FROM reviews r JOIN $native_issues i USING(project_id)" \
     'DELETE FROM review_work_items'
 link_ref=id
-if [[ $fixture_version == 40[6-9] || $fixture_version == 41[0-4] ]]; then link_ref=api_id; fi
+if [[ $fixture_version == 40[6-9] || $fixture_version == 41[0-5] ]]; then link_ref=api_id; fi
 deny_current 'additional project data' \
     "INSERT INTO project_group_links(project_id,group_id,group_access)
      SELECT p.$link_ref,n.id,20 FROM $native_projects p CROSS JOIN namespaces n WHERE p.id='$git_id' LIMIT 1" \
@@ -139,10 +139,10 @@ for field in projects.remove_source_branch_after_merge namespaces.request_access
     deny_current "$column" "ALTER TABLE $table RENAME COLUMN $column TO absent" \
         "ALTER TABLE $table RENAME COLUMN absent TO $column"
 done
-if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
+if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-5] ]]; then
     deny_current '403 project identity' 'ALTER VIEW forge_projects SET (security_invoker=false)' \
         'ALTER VIEW forge_projects SET (security_invoker=true)'
-    if [[ $fixture_version == 40[89] || $fixture_version == 41[0-4] ]]; then
+    if [[ $fixture_version == 40[89] || $fixture_version == 41[0-5] ]]; then
         invalid="Invalid SQLx $fixture_version project references"
         deny_current "$invalid" 'ALTER VIEW forge_issues SET (security_invoker=false)' \
             'ALTER VIEW forge_issues SET (security_invoker=true)'
@@ -156,7 +156,7 @@ if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
     fi
     deny_current 'author_id' 'ALTER TABLE issues RENAME COLUMN author_id TO absent' \
         'ALTER TABLE issues RENAME COLUMN absent TO author_id'
-    if [[ $fixture_version == 40[4-9] || $fixture_version == 41[0-4] ]]; then
+    if [[ $fixture_version == 40[4-9] || $fixture_version == 41[0-5] ]]; then
         deny_current '404 populated application_settings' \
             'INSERT INTO application_settings(id,signup_enabled,default_projects_limit) VALUES (9,false,10)' \
             'DELETE FROM application_settings'
@@ -173,7 +173,7 @@ if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
         deny_current 'Unexpected application_settings before SQLx 404' \
             'CREATE TABLE application_settings(id bigint)' 'DROP TABLE application_settings'
     fi
-    if [[ $fixture_version == 409 || $fixture_version == 41[0-4] ]]; then
+    if [[ $fixture_version == 409 || $fixture_version == 41[0-5] ]]; then
         deny_current 'Cannot replay SQLx 409 populated feature_gates' \
             "INSERT INTO feature_gates VALUES(9,'example','boolean','true',now(),now())" \
             'DELETE FROM feature_gates'
@@ -187,7 +187,7 @@ if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
             'ALTER SEQUENCE feature_gates_id_seq OWNED BY NONE' \
             'ALTER SEQUENCE feature_gates_id_seq OWNED BY feature_gates.id'
     fi
-    if [[ $fixture_version == 41[0-4] ]]; then
+    if [[ $fixture_version == 41[0-5] ]]; then
         deny_current 'Invalid SQLx 410 namespace settings' \
             'ALTER TABLE namespace_settings RENAME COLUMN jobs_to_be_done TO absent' \
             'ALTER TABLE namespace_settings RENAME COLUMN absent TO jobs_to_be_done'
@@ -199,7 +199,23 @@ if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
             'INSERT INTO namespace_settings(namespace_id,created_at,updated_at)
              SELECT id,created_at,updated_at FROM namespaces WHERE id=(SELECT min(id) FROM namespaces)'
     fi
-    if [[ $fixture_version == 414 ]]; then
+    if [[ $fixture_version == 415 ]]; then
+        deny_current 'Invalid SQLx 415 issue namespaces' \
+            'ALTER TABLE issues DISABLE TRIGGER assign_issue_namespace_guard' \
+            'ALTER TABLE issues ENABLE TRIGGER assign_issue_namespace_guard'
+        deny_current 'Invalid SQLx 415 issue namespaces' \
+            'DROP INDEX index_issues_on_namespace_id_iid_unique' \
+            'CREATE UNIQUE INDEX index_issues_on_namespace_id_iid_unique ON issues(namespace_id,iid)'
+        deny_current 'Invalid SQLx 415 issue namespaces' \
+            'ALTER TABLE issues DROP CONSTRAINT fk_c78fbacd64' \
+            'ALTER TABLE issues ADD CONSTRAINT fk_c78fbacd64 FOREIGN KEY(namespace_id) REFERENCES namespaces(id) ON DELETE CASCADE'
+        deny_current 'Inconsistent SQLx 415 issue namespace' \
+            'ALTER TABLE issues DISABLE TRIGGER assign_issue_project;
+             UPDATE issues i SET namespace_id=p.namespace_id FROM projects p WHERE p.id=i.project_id;
+             ALTER TABLE issues ENABLE TRIGGER assign_issue_project' \
+            'UPDATE issues i SET namespace_id=p.project_namespace_id FROM projects p WHERE p.id=i.project_id'
+    fi
+    if [[ $fixture_version == 41[45] ]]; then
         deny_current 'Cannot replay SQLx 414 populated features' \
             "INSERT INTO features VALUES(9,'example',now(),now())" \
             'DELETE FROM features'
@@ -213,7 +229,7 @@ if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
             'ALTER SEQUENCE features_id_seq OWNED BY NONE' \
             'ALTER SEQUENCE features_id_seq OWNED BY features.id'
     fi
-    if [[ $fixture_version == 41[34] ]]; then
+    if [[ $fixture_version == 41[3-5] ]]; then
         deny_current 'Invalid SQLx 413 project namespaces' \
             'ALTER TABLE projects DISABLE TRIGGER "Maintain_project_namespace"' \
             'ALTER TABLE projects ENABLE TRIGGER "Maintain_project_namespace"'
@@ -224,7 +240,7 @@ if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
             "UPDATE namespaces SET name='wrong' WHERE kind='project'" \
             "UPDATE namespaces n SET name=coalesce(p.name,p.path) FROM projects p WHERE p.project_namespace_id=n.id"
     fi
-    if [[ $fixture_version == 41[2-4] ]]; then
+    if [[ $fixture_version == 41[2-5] ]]; then
         deny_current 'Invalid SQLx 412 namespace details' \
             'ALTER TABLE namespaces DISABLE TRIGGER sync_namespace_details' \
             'ALTER TABLE namespaces ENABLE TRIGGER sync_namespace_details'
@@ -236,7 +252,7 @@ if [[ $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
             'INSERT INTO namespace_details(namespace_id,created_at,updated_at,description,deletion_scheduled_at)
              SELECT id,created_at,updated_at,description,deletion_marked_at FROM namespaces WHERE id=(SELECT min(id) FROM namespaces)'
     fi
-    if [[ $fixture_version == 41[1-4] ]]; then
+    if [[ $fixture_version == 41[1-5] ]]; then
         source_sql <<'SQL'
 BEGIN;
 INSERT INTO namespaces(kind,path,name) VALUES('group','archive-parent','Parent') RETURNING id AS parent_id \gset
@@ -255,11 +271,11 @@ SQL
     failed=402
     missing=401
     gap=400
-    if [[ $fixture_version == 40[5-9] || $fixture_version == 41[0-4] ]]; then
+    if [[ $fixture_version == 40[5-9] || $fixture_version == 41[0-5] ]]; then
         references=(badges deploy_tokens pages_deployments snippets)
-        if [[ $fixture_version == 40[6-9] || $fixture_version == 41[0-4] ]]; then references+=(project_group_links); fi
-        if [[ $fixture_version == 40[7-9] || $fixture_version == 41[0-4] ]]; then references+=(integrations); fi
-        if [[ $fixture_version == 40[89] || $fixture_version == 41[0-4] ]]; then references+=(issues); fi
+        if [[ $fixture_version == 40[6-9] || $fixture_version == 41[0-5] ]]; then references+=(project_group_links); fi
+        if [[ $fixture_version == 40[7-9] || $fixture_version == 41[0-5] ]]; then references+=(integrations); fi
+        if [[ $fixture_version == 40[89] || $fixture_version == 41[0-5] ]]; then references+=(issues); fi
         for table in "${references[@]}"; do
             deny_current "Invalid SQLx $fixture_version project references" \
                 "ALTER TABLE $table DROP CONSTRAINT ${table}_project_id_fkey" \
@@ -275,7 +291,7 @@ SQL
         change="ALTER TABLE $table DROP CONSTRAINT ${table}_project_id_fkey,
             ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES"
         parent='projects(storage_id)'
-        if [[ $fixture_version == 40[7-9] || $fixture_version == 41[0-4] || $fixture_version == 406 && $table == project_group_links ]]; then
+        if [[ $fixture_version == 40[7-9] || $fixture_version == 41[0-5] || $fixture_version == 406 && $table == project_group_links ]]; then
             parent='projects(id)'
             deny_current "$invalid" "$change namespaces(id) ON DELETE CASCADE" "$change $parent ON DELETE CASCADE"
         fi
@@ -284,7 +300,7 @@ SQL
             deny_current "$invalid" "$change $parent $clause" "$change $parent ON DELETE CASCADE"
         done
     done
-    future=415
+    future=416
 else
     failed=388
     missing=394
@@ -295,7 +311,7 @@ deny_current 'history does not match' "UPDATE _sqlx_migrations SET success=false
     "UPDATE _sqlx_migrations SET success=true WHERE version=$failed"
 deny_current 'history does not match' "UPDATE _sqlx_migrations SET version=$gap WHERE version=$missing" \
     "UPDATE _sqlx_migrations SET version=$missing WHERE version=$gap"
-if [[ $fixture_version == 400 || $fixture_version == 40[3-9] || $fixture_version == 41[0-4] ]]; then
+if [[ $fixture_version == 400 || $fixture_version == 40[3-9] || $fixture_version == 41[0-5] ]]; then
     for branch in trunk ''; do
         deny_current 'Cannot replay namespaces.default_branch_name on CE' \
             "INSERT INTO namespaces(kind,path,name,default_branch_name) VALUES('group','fixture','Fixture','$branch')" \

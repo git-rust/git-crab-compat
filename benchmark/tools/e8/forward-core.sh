@@ -14,7 +14,7 @@ cmp "$work/expected-keys" "$work/actual-keys" >&2
 # Reserve the CE group's explicit ID before the server allocates namespaces for repositories.
 if [[ ${1:-} == --full ]]; then
     target_schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
-    if [[ $target_schema == 41[34] ]]; then
+    if [[ $target_schema == 41[3-5] ]]; then
         source tools/e8/forward-group.sh
         group_loaded=true
     fi

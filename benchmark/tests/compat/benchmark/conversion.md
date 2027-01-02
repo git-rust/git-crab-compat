@@ -14,7 +14,7 @@ The importer must advertise both `--preflight` and `--preserve-source-ids`.
 
 The [schema gate](../../../tools/e8/reverse/schema.sh) accepts complete
 prefixes ending at 284–311 or 315–320. It also checks the exact server
-migration trees at 387, 395, 399, 400 and 403–414. Version 388 is rejected.
+migration trees at 387, 395, 399, 400 and 403–415. Version 388 is rejected.
 The historic inventory from
 `3e2b4bb9` describes a different migration at 388 and omits 384–387.
 Its offline checks cover that inventory only. The synthetic D05 projection
@@ -49,14 +49,15 @@ also verifies the installed function definition. The 412 profile adds
 `0412_namespace_details.sql` and requires all twelve checksums. The 413
 profile adds `0413_project_namespaces.sql` and requires all thirteen.
 The 414 profile adds `0414_features.sql` and requires all fourteen.
+The 415 profile adds `0415_issue_namespaces.sql` and requires all fifteen.
 
 Versions 401 and 402 are incomplete. A mixed history containing older
 rows, an unknown migration or a coordinated change to the SQL and its
 applied digest fails the check. These trees retain the content checks
 from 400, including the refusal of a non-null
-`namespaces.default_branch_name`. At 404–414 the native check also requires
-an empty `application_settings` table. At 409–414, `feature_gates` must
-also be empty. At 414 a single row in `features` blocks replay even when
+`namespaces.default_branch_name`. At 404–415 the native check also requires
+an empty `application_settings` table. At 409–415, `feature_gates` must
+also be empty. From 414 a single row in `features` blocks replay even when
 `feature_gates` is empty. On a fresh GitCrab installation at 403–413,
 the presence of `public.features` conflicts with the recorded version.
 This earlier-version check does not apply to CE or converted copies.
@@ -82,11 +83,15 @@ scheduled deletion. The parent must be the user or group identified by
 `projects.namespace_id` and `owner`. The route, path, traversal, title and
 visibility must agree with the project. Its description must match both
 namespace rows, preserving the difference between null and empty text.
+At 415 each project issue must reference the same project by numeric ID
+and storage UUID. Its `namespace_id` must match that project's
+`project_namespace_id`. A fresh 403–414 installation must not have
+`issues.namespace_id`. This check does not cover group issues.
 
 All these baseline trees store the numeric project ID in `projects.id`,
 the slug in `path`, the optional title in `name` and the repository UUID
 in `storage_id`. Through 407, `issues.project_id` stores the UUID directly.
-On 408–414, `forge_issues.project_id` exposes the UUID for existing import receipts.
+On 408–415, `forge_issues.project_id` exposes the UUID for existing import receipts.
 `issues.author_id` is a bigint. A different 403 tree with UUID project IDs
 fails the source check even if its applied checksums match its own files.
 

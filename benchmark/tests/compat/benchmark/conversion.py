@@ -18,15 +18,15 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "1281a2b2e4fb66934a43abec3cde1246d994f003002bec90a1ac2d85154de1de",
-    "application-settings.sql": "4aa8cb99ab8d04f814308652bce92ef75e72c2c4af12fedff6dc5fcbeb3bdcd1",
-    "namespace-settings.sql": "96ecf6668c93cf0f96fda99354744bdbe60f34fb917d72ca2ed5183c49f751a7",
+    "reverse/schema.sh": "80722f8daf235fc685d3f949fdf09c05cfa53d60a3d506db5aeda5c893e76078",
+    "application-settings.sql": "1fd18a26e1d3674e510a0572f59024845047f0465dfa741527d8ab698f2c237b",
+    "namespace-settings.sql": "dbf6e3b0d2eaecae92fdb80df4bcd3e42c25653fa1022925745c48776bbedc93",
     "forward.sh": "66d1a607e172cfa9dd59e8afd041a9bc90d92369906bd49b0cbc7fb0b8739de7",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES
@@ -212,6 +212,12 @@ def contents(query, end, *, fresh_native=False):
         check(412, "namespace_details", None, UNSUPPORTED_DETAILS)
     if end >= 413:
         check(413, "projects", "project_namespace_id", f"SELECT ({schema.PROJECT_NAMESPACES_VALID}) IS NOT TRUE")
+    if end >= 415:
+        check(415, "issues", "namespace_id", f"SELECT ({schema.ISSUE_NAMESPACES_VALID}) IS NOT TRUE")
+    elif fresh_native and end >= 403:
+        check(415, "issues", "namespace_id", """SELECT EXISTS (
+            SELECT FROM pg_catalog.pg_attribute WHERE attrelid='public.issues'::regclass
+            AND attname='namespace_id' AND NOT attisdropped)""")
     counts = {name: int(query(f"SELECT count(*) FROM public.{name}")) for name in COUNTS
               if end >= 319 or not name.startswith("wiki_")}
     extra = {}

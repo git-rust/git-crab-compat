@@ -122,6 +122,12 @@ FEATURES_WITNESS = """,
     json_build_array(id,key,extract(epoch FROM created_at),extract(epoch FROM updated_at))::text,
     chr(10) ORDER BY id), ''), 'UTF8')), 'hex') FROM public.features)
 """
+ISSUE_NAMESPACE_WITNESS = """,
+ 'issue_links_sha256',(SELECT encode(sha256(convert_to(coalesce(string_agg(
+    json_build_array(i.id,i.project_id,i.namespace_id)::text,chr(10) ORDER BY i.id), ''), 'UTF8')), 'hex')
+    FROM public.issues i LEFT JOIN public.projects p ON p.id=i.project_id
+    HAVING count(*) FILTER (WHERE (i.namespace_id=p.project_namespace_id %s) IS NOT TRUE)=0)
+"""
 
 
 def read_witness(query, origin):
@@ -143,6 +149,12 @@ def read_witness(query, origin):
         features = origin == "ce" or int(row["migration_latest"]) >= 414
         if features:
             extra += FEATURES_WITNESS
+        issues = origin == "ce" or int(row["migration_latest"]) >= 415
+        if issues:
+            scope = ("OR (i.project_id IS NULL AND EXISTS (SELECT FROM public.namespaces n "
+                     "WHERE n.id=i.namespace_id AND n.type='Group'))" if origin == "ce"
+                     else "AND i.project_storage_id=p.storage_id")
+            extra += ISSUE_NAMESPACE_WITNESS % scope
         settings = json.loads(query(SETTINGS_WITNESS % extra))
         keys = {*SETTINGS_COUNTS, "pg_trgm"}
         if details:
@@ -155,11 +167,12 @@ def read_witness(query, origin):
             if (not valid_project_namespaces(row | settings) or not isinstance(digest, str)
                     or not re.fullmatch("[a-f0-9]{64}", digest)):
                 raise RuntimeError("invalid project_namespaces links")
-        if features:
-            keys.add("features_sha256")
-            digest = settings.get("features_sha256")
-            if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
-                raise RuntimeError("invalid features digest")
+        for key, required in (("features_sha256", features), ("issue_links_sha256", issues)):
+            if required:
+                keys.add(key)
+                digest = settings.get(key)
+                if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+                    raise RuntimeError(f"invalid {key} digest")
         if set(settings) != keys or not valid_settings(settings):
             raise RuntimeError("invalid namespace settings counts or pg_trgm")
         row.update(settings)
@@ -196,6 +209,7 @@ def copy_ce(lab, dest):
         raise RuntimeError("CE copy mismatch")
     witness.pop("project_links_sha256")
     witness.pop("features_sha256")
+    witness.pop("issue_links_sha256")
     witness.update(check_storage(lab, dest))
     return witness
 
@@ -222,6 +236,7 @@ def copy_rust(lab, root, dsn, env):
     lab.cmd("chown", "-R", "git:git", REPOS)
     copied.pop("project_links_sha256", None)
     copied.pop("features_sha256", None)
+    copied.pop("issue_links_sha256", None)
     copied.update(check_storage(lab, root/"repos"))
     copied["source_postgres"] = witness["postgres"]
     return copied

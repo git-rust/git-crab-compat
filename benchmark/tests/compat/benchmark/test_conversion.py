@@ -57,10 +57,10 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414):
+        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415):
             self.assertIn(end, conversion.PINNED)
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 415):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 416):
             self.assertNotIn(end, conversion.PINNED)
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
@@ -147,8 +147,11 @@ class Conversion(unittest.TestCase):
         features = project_namespaces | {414: dict(source="migrations/0414_features.sql",
                                                    sha384="d6ec4f3ac6868299f1e3995378cc531834b0a6c607862812"
                                                           "c570df7d382214ef3219be0eeeb4f806a544e281d0d1289f")}
+        issue_namespaces = features | {415: dict(source="migrations/0415_issue_namespaces.sql",
+                                                sha384="a39bb65713580c9316edd61a76fb538eb2f5ce842ebc8dec"
+                                                       "00c4c805115a8c8818fc4bb2d6593a9e195c4c0f981648bf")}
         extensions = (settings, references, links, integrations, issues, gates, namespaces, archive, details,
-                      project_namespaces, features)
+                      project_namespaces, features, issue_namespaces)
         for manifest in extensions:
             end = max(manifest)
             with self.subTest(end=end):
@@ -259,9 +262,9 @@ class Conversion(unittest.TestCase):
 
             return conversion.contents(probe, end, **mode)["nonreplayable"]
 
-        self.assertEqual(blocked(412, "project_namespace_id"), [])
-        for end in (413, 414):
-            self.assertEqual(blocked(end, "project_namespace_id"), [
+        self.assertEqual(blocked(412, conversion.schema.PROJECT_NAMESPACES_VALID), [])
+        for end in (413, 414, 415):
+            self.assertEqual(blocked(end, conversion.schema.PROJECT_NAMESPACES_VALID), [
                 dict(version=413, table="projects", column="project_namespace_id")])
         features_table = "to_regclass('public.features')"
         for end in (403, 413):
@@ -271,13 +274,21 @@ class Conversion(unittest.TestCase):
         for end in (400, 414):
             self.assertEqual(blocked(end, features_table, fresh_native=True), [])
         self.assertEqual(blocked(413, "FROM public.features"), [])
-        self.assertEqual(blocked(414, "FROM public.features"), [
-            dict(version=414, table="features", column=None)])
-        for end in (410, 411, 412, 413, 414):
+        for end in (414, 415):
+            self.assertEqual(blocked(end, "FROM public.features"), [
+                dict(version=414, table="features", column=None)])
+        issue_mismatch = [dict(version=415, table="issues", column="namespace_id")]
+        self.assertEqual(blocked(414, conversion.schema.ISSUE_NAMESPACES_VALID), [])
+        self.assertEqual(blocked(415, conversion.schema.ISSUE_NAMESPACES_VALID), issue_mismatch)
+        issue_column = "attname='namespace_id'"
+        self.assertEqual(blocked(414, issue_column), [])
+        self.assertEqual(blocked(414, issue_column, fresh_native=True), issue_mismatch)
+        self.assertEqual(blocked(415, issue_column, fresh_native=True), [])
+        for end in (410, 411, 412, 413, 414, 415):
             clean = conversion.contents(lambda sql: b"0" if sql.startswith("SELECT count") else b"f", end)
             self.assertEqual(clean["nonreplayable"], [])
             self.assertEqual(clean["complete_shape"], "not_checked")
-        for end in (406, 407, 408, 409, 410, 411, 412, 413, 414):
+        for end in (406, 407, 408, 409, 410, 411, 412, 413, 414, 415):
             self.assertIn(dict(version=398, table="project_group_links", column=None),
                           conversion.contents(lambda sql: b"t" if "project_group_links" in sql else query(sql),
                                               end)["nonreplayable"])
