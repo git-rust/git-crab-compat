@@ -104,6 +104,19 @@ table with a bigint primary key and a unique index on
 `(feature_key, key, value)`. Schema checks do not establish that populated
 gates transfer correctly or that GitLab CE can start on this database.
 
+The 410 profile requires all ten migrations from 401 through 410, including
+`0410_namespace_settings.sql`. D02 and D03 retain the 409 checks and verify
+`pg_trgm` in `public` and the catalogs of `namespace_settings` and
+`compliance_management_frameworks`. Creating an account can populate settings.
+
+E8 refuses conversion if a CE project namespace has a settings row. The
+transfer would drop it. E8 also rejects unsupported group settings. During
+[group creation](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/services/groups/create_service.rb#L58-65),
+CE can [set values](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/services/groups/create_service.rb#L184-199)
+that differ from SQL defaults, including `jwt_ci_cd_job_token_enabled=true`
+and `require_sha_for_merge=false`. A catalog match cannot establish that
+these values survive transfer.
+
 The background migration test uses small local tables by default. To run the same
 control on the complete pinned CE DDL, with real Rails source markers and synthetic
 rows, supply the local CE checkout. This requires space for an extra CE catalog.
@@ -167,7 +180,7 @@ use explicit read-only transactions. Teardown happens before any report is writt
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
   Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
   `projects.api_id` for allocation and `projects.name` for the slug. For
-  complete histories starting at 401 and ending at 403–409, B probes
+  complete histories starting at 401 and ending at 403–410, B probes
   the internal aliases in `forge_projects`. The physical `projects.id`
   allocates bigint IDs. C reads `projects.id`, `projects.path` and
   `issues.author_id` directly. A prepared query leaves the correctness of

@@ -72,6 +72,7 @@ def cluster_id(value):
 def verify_catalog(pg, origin):
     extensions = pg["extensions"]
     if (not isinstance(extensions, dict) or not EXTENSIONS[origin].issubset(extensions)
+            or (origin == "rust" and pg.get("latest") == "410" and "pg_trgm" not in extensions)
             or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and re.fullmatch(r"\S+", v)
                        for k, v in extensions.items())):
         raise ValueError("missing or invalid PostgreSQL extensions")

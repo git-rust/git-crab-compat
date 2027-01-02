@@ -44,7 +44,33 @@ def catalog(native, *, end=0):
                     rows.append(["foreign_key", "public", "issues", f"issues_project_{name}_fkey",
                                  {"type": "f", "validated": True, "definition":
                                   f"FOREIGN KEY ({child}) REFERENCES projects({parent}) ON DELETE CASCADE"}])
+            if end >= 409:
+                rows.extend(feature_gates())
     return b"".join(ledger.encode(row) for row in rows)
+
+
+def feature_gates():
+    # The 410 mismatch must pass the complete 409 inventory check first.
+    yield ["table", "public", "feature_gates", "",
+           dict(kind="r", key=None, bound=None, parents=None, partition=False, persistence="p")]
+    yield ["sequence", "public", "feature_gates_id_seq", "",
+           dict(max=2**63-1, min=1, step=1, type="bigint", cache=1, cycle=False, start=1,
+                owned_by="feature_gates.id")]
+    yield ["constraint", "public", "feature_gates", "feature_gates_pkey",
+           dict(type="p", validated=True, definition="PRIMARY KEY (id)")]
+    for index, keys in (("feature_gates_pkey", "id"),
+                        ("index_feature_gates_on_feature_key_and_key_and_value", "feature_key, key, value")):
+        yield ["index", "public", "feature_gates", index,
+               dict(primary=keys == "id", unique=True, valid=True,
+                    definition=f"CREATE UNIQUE INDEX {index} ON public.feature_gates USING btree ({keys})")]
+    varchar, timestamp = "character varying", "timestamp without time zone"
+    columns = (("id", "bigint"), ("feature_key", varchar), ("key", varchar), ("value", varchar),
+               ("created_at", timestamp), ("updated_at", timestamp))
+    for ordinal, (name, datatype) in enumerate(columns, 1):
+        yield ["column", "public", "feature_gates", name,
+               dict(type=datatype, ordinal=ordinal, identity="", generated="", dimensions=0, nullable=name == "value",
+                    collation='"default"' if datatype == varchar else None,
+                    default="nextval('feature_gates_id_seq'::regclass)" if name == "id" else None)]
 
 
 class Receiver(unittest.TestCase):
@@ -278,7 +304,7 @@ class Receiver(unittest.TestCase):
                 if 404 in expected:
                     mismatch = {404: "application_settings", 405: "badges.project_id",
                                 406: "project_group_links.project_id", 407: "integrations.project_id",
-                                408: "issues.project_id", 409: "feature_gates"}
+                                408: "issues.project_id", 409: "feature_gates", 410: "namespace_settings"}
                     with self.assertRaisesRegex(CheckpointError, mismatch[max(expected)]):
                         receiver.check(args)
                 else:

@@ -88,7 +88,9 @@ PY
     echo 'Verified the empty 0302 fixture and rejected missing tables and migration state.'
     exit 0
 fi
-if [[ -f migrations/0409_feature_gates.sql ]]; then
+if [[ -f migrations/0410_namespace_settings.sql ]]; then
+    first_fixture=410
+elif [[ -f migrations/0409_feature_gates.sql ]]; then
     first_fixture=409
 elif [[ -f migrations/0408_issue_projects.sql ]]; then
     first_fixture=408
@@ -143,7 +145,7 @@ create_user tester
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
 current_count=$(check_sqlx_history migrations "$current_version")
-if [[ $first_fixture == 40[3-9] ]]; then
+if [[ $first_fixture == 40[3-9] || $first_fixture == 410 ]]; then
     [[ $current_version:$current_count == "$first_fixture:$((first_fixture - 400))" ]] || exit 1
     native_projects=forge_projects
 elif [[ -f migrations/0400_group_default_branch.sql ]]; then
@@ -153,7 +155,7 @@ else
 fi
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
 grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
-if [[ $current_version == 40[4-9] ]]; then
+if [[ $current_version == 40[4-9] || $current_version == 410 ]]; then
 (
     # Rebuild the 403 schema from the pinned SQL and only its matching ledger rows.
     mkdir "$root/baseline"
@@ -324,7 +326,7 @@ echo 'Verified dump recovery for projects, requests, repository health, daily fe
 # Migration 393 is absent. A failed row above the previous endpoint must
 # invalidate that prefix even when its last successful migration is correct.
 echo "Verified $current_count SQLx rows through $current_version."
-if [[ $current_version == 40[3-9] ]]; then
+if [[ $current_version == 40[3-9] || $current_version == 410 ]]; then
     ledger() { source_sql -c 'SELECT * FROM _sqlx_migrations ORDER BY version'; }
     before=$(ledger)
     create_user second

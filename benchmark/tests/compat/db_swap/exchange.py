@@ -8,7 +8,13 @@ import threading
 import time
 
 import runtime_probe
-from compare import LEGACY_PROJECT_ERROR, PROJECT_STORAGE_ERROR, valid_project_identity
+from compare import (
+    LEGACY_PROJECT_ERROR,
+    PROJECT_STORAGE_ERROR,
+    SETTINGS_COUNTS,
+    valid_project_identity,
+    valid_settings,
+)
 from lab import DB, PG, REPOS, SOCKET, docker, readiness_timer
 
 
@@ -87,14 +93,28 @@ WITNESS = _WITNESS % ("merge_requests", runtime_probe.CE_SUCCESS, "schema_migrat
 RUST_WITNESS = _WITNESS % ("reviews", runtime_probe.NATIVE_SUCCESS, "_sqlx_migrations")
 
 
-def read_witness(raw, origin):
-    row = json.loads(raw)
+SETTINGS_WITNESS = """
+SELECT json_build_object(
+ 'namespace_settings',(SELECT count(*) FROM public.namespace_settings),
+ 'compliance_management_frameworks',(SELECT count(*) FROM public.compliance_management_frameworks),
+ 'pg_trgm',EXISTS(SELECT FROM pg_catalog.pg_extension WHERE extname='pg_trgm'))
+"""
+
+
+def read_witness(query, origin):
+    row = json.loads(query(WITNESS if origin == "ce" else RUST_WITNESS))
     if (row.get("sqlx_table_before") is not (origin == "rust")
             or row.get("rails_table_before") is not (origin == "ce")
             or row.get("migration_successful") is not True or "project_storage_id_type" not in row
             or not valid_project_identity(origin, row.get("project_id_type"), row["project_storage_id_type"],
                                           row.get("migration_count"), row.get("migration_latest"))):
         raise RuntimeError("unexpected project storage or migration history")
+    # PostgreSQL resolves table names before evaluating CASE, even on pre-410 databases.
+    if origin == "ce" or row["migration_latest"] == "410":
+        settings = json.loads(query(SETTINGS_WITNESS))
+        if set(settings) != {*SETTINGS_COUNTS, "pg_trgm"} or not valid_settings(settings):
+            raise RuntimeError("invalid namespace settings counts or pg_trgm")
+        row.update(settings)
     return row
 
 
@@ -123,24 +143,27 @@ def check_storage(lab, path):
 def copy_ce(lab, dest):
     lab.verify()
     docker("cp", lab.cid+":"+REPOS, str(dest))
-    witness = read_witness(lab.pg(WITNESS, "swap_b"), "ce")
-    if witness != read_witness(lab.pg(WITNESS), "ce"):
+    witness = read_witness(lambda sql: lab.pg(sql, "swap_b"), "ce")
+    if witness != read_witness(lab.pg, "ce"):
         raise RuntimeError("CE copy mismatch")
     witness.update(check_storage(lab, dest))
     return witness
 
 
 def copy_rust(lab, root, dsn, env):
+    def source(sql):
+        return subprocess.check_output(["psql", "-XAtq", dsn, "-c", sql], env=env,
+                                       stderr=subprocess.PIPE, timeout=30)
+
     lab.verify()
-    witness = read_witness(subprocess.check_output(
-        ["psql", "-XAtq", dsn, "-c", RUST_WITNESS], env=env, stderr=subprocess.PIPE, timeout=30), "rust")
+    witness = read_witness(source, "rust")
     dump = subprocess.check_output(["pg_dump", "--no-owner", "--no-acl", dsn], env=env,
                                    stderr=subprocess.PIPE, timeout=150)
     lab.pg("ALTER DATABASE gitlabhq_production RENAME TO swap_ce_source", "postgres")
     lab.pg("CREATE DATABASE gitlabhq_production OWNER gitlab TEMPLATE template0", "postgres")
     lab.cmd(PG+"psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-h", SOCKET, "-d", DB,
             user="gitlab-psql", stdin=b"SET ROLE gitlab;\n"+dump)
-    copied = read_witness(lab.pg(RUST_WITNESS), "rust")
+    copied = read_witness(lab.pg, "rust")
     if any(witness[k] != copied[k] for k in witness if k != "postgres"):
         raise RuntimeError("Rust copy mismatch")
     lab.cmd("mv", REPOS, REPOS+".ce-source")
