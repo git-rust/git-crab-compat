@@ -11,6 +11,24 @@ from snapshot import CheckpointError
 
 
 class SchemaTests(unittest.TestCase):
+    def test_project_profile_distinguishes_settings_from_the_three_migration_baseline(self):
+        baseline = schema.BASELINE_SOURCES
+        settings = schema.SETTINGS_SOURCES
+        self.assertEqual(list(settings), [401, 402, 403, 404])
+        self.assertEqual({k: settings[k] for k in baseline}, baseline)
+        for expected, other in ((settings, baseline), (baseline, settings)):
+            rows = [[version, True, row["sha384"]] for version, row in expected.items()]
+            with patch.object(schema, "run_sql", return_value=json.dumps(["bigint", "uuid", rows])):
+                self.assertEqual(schema.project_profile({}, expected), f"baseline_401_{max(expected)}")
+                self.assertEqual(schema.project_relation({}), "public.forge_projects")
+                with self.assertRaises(CheckpointError):
+                    schema.project_profile({}, other)
+            for row in rows:
+                updated = [r if r is not row else [r[0], True, "f"*96] for r in rows]
+                with (patch.object(schema, "run_sql", return_value=json.dumps(["bigint", "uuid", updated])),
+                      self.assertRaises(ValueError)):
+                    schema.project_profile({})
+
     def test_candidate_migrations_come_from_the_linked_server_commit(self):
         with tempfile.TemporaryDirectory() as work:
             benchmark = Path(work) / "companion/benchmark"

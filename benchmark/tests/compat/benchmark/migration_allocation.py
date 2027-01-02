@@ -68,7 +68,7 @@ def first_project(state):
 
 
 def next_project(env, profile):
-    column = {"legacy_0239": "api_id", "baseline_401_403": "id"}[profile]
+    column = {"legacy_0239": "api_id", "baseline_401_403": "id", "baseline_401_404": "id"}[profile]
     row, = migration.records(env, f"SELECT pg_get_serial_sequence('public.projects','{column}') AS relation")
     sequence = row["relation"]
     snapshot.require(sequence == f"public.projects_{column}_seq", "unexpected project sequence")
@@ -78,7 +78,7 @@ def next_project(env, profile):
 
 def item_query(profile):
     author = "i.author"
-    if profile == "baseline_401_403":
+    if profile in ("baseline_401_403", "baseline_401_404"):
         author = "(SELECT a.username FROM public.accounts a WHERE a.api_id=i.author_id AND a.username=i.author)"
     return ITEMS.format(projects=grants.PROJECTS[profile], author=author)
 

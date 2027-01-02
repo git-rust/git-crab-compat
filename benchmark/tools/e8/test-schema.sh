@@ -88,7 +88,9 @@ PY
     echo 'Verified the empty 0302 fixture and rejected missing tables and migration state.'
     exit 0
 fi
-if [[ -f migrations/0403_defaults.sql ]]; then
+if [[ -f migrations/0404_application_settings.sql ]]; then
+    first_fixture=404
+elif [[ -f migrations/0403_defaults.sql ]]; then
     first_fixture=403
 else
     first_fixture=399
@@ -131,8 +133,8 @@ create_user tester
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
 current_count=$(check_sqlx_history migrations "$current_version")
-if [[ $first_fixture == 403 ]]; then
-    [[ $current_version:$current_count == 403:3 ]]
+if [[ $first_fixture == 403 || $first_fixture == 404 ]]; then
+    [[ $current_version:$current_count == "$first_fixture:$((first_fixture - 400))" ]] || exit 1
     native_projects=forge_projects
 elif [[ -f migrations/0400_group_default_branch.sql ]]; then
     [[ $current_version:$current_count == 400:348 ]]
@@ -141,6 +143,30 @@ else
 fi
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
 grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
+if [[ $current_version == 404 ]]; then
+(
+    # Rebuild the 403 schema from the pinned SQL and only its matching ledger rows.
+    mkdir "$root/baseline"
+    cp migrations/{0401_schema,0402_integrity,0403_defaults}.sql "$root/baseline/"
+    source_sql -d template1 -c 'CREATE DATABASE upgrade_403 TEMPLATE template0'
+    pg_dump --schema-only --no-owner --no-acl -t public._sqlx_migrations -d postgres | source_sql -d upgrade_403
+    source_sql -d upgrade_403 -1 -f "$root/baseline/0401_schema.sql" \
+        -f "$root/baseline/0402_integrity.sql" -f "$root/baseline/0403_defaults.sql" >/dev/null
+    source_sql -c 'COPY (SELECT * FROM _sqlx_migrations WHERE version<=403) TO STDOUT' |
+        source_sql -d upgrade_403 -c 'COPY _sqlx_migrations FROM STDIN'
+    export PGDATABASE=upgrade_403
+    [[ $(check_sqlx_history "$root/baseline" 403) == 3 ]] || exit 1
+    [[ $(source_sql -c "SELECT to_regclass('public.application_settings') IS NULL") == t ]] || exit 1
+    source_sql -f tools/e8/application-settings.sql
+    source_sql -c "INSERT INTO accounts(username,token_digest) VALUES ('prior',sha256(gen_random_uuid()::text::bytea))"
+    before=$(source_sql -c 'SELECT * FROM _sqlx_migrations ORDER BY version')
+    create_user nextuser
+    [[ $(source_sql -c 'SELECT * FROM _sqlx_migrations WHERE version<=403 ORDER BY version') == "$before" ]] || exit 1
+    [[ $(check_sqlx_history migrations 404) == 4 ]] || exit 1
+    [[ $(source_sql -c "SELECT count(*) FROM accounts WHERE username IN ('prior','nextuser')") == 2 ]] || exit 1
+    source_sql -f tools/e8/application-settings.sql
+)
+fi
 for ((fixture_version=first_fixture; fixture_version<=current_version; fixture_version++)); do
 (
     export PGDATABASE=current_$fixture_version
@@ -288,11 +314,11 @@ echo 'Verified dump recovery for projects, requests, repository health, daily fe
 # Migration 393 is absent. A failed row above the previous endpoint must
 # invalidate that prefix even when its last successful migration is correct.
 echo "Verified $current_count SQLx rows through $current_version."
-if [[ $current_version == 403 ]]; then
+if [[ $current_version == 403 || $current_version == 404 ]]; then
     ledger() { source_sql -c 'SELECT * FROM _sqlx_migrations ORDER BY version'; }
     before=$(ledger)
     create_user second
-    [[ $(ledger) == "$before" && $(check_sqlx_history migrations 403) == 3 ]]
+    [[ $(ledger) == "$before" && $(check_sqlx_history migrations "$current_version") == "$current_count" ]]
     reject_start() {
         local before
         before=$(ledger)
@@ -312,7 +338,7 @@ INSERT INTO _sqlx_migrations VALUES(400,true,decode(
 SQL
     reject_start 'migration 400 was previously applied but is missing in the resolved migrations'
     [[ $(source_sql -c "SELECT to_regclass('public.accounts') IS NULL") == t ]]
-    echo 'Verified SQLx 403 restart and rejection of changed and old histories without migration.'
+    echo "Verified SQLx $current_version restart and rejection of changed and old histories without migration."
     exit 0
 fi
 for previous in {399..394} {392..383}; do

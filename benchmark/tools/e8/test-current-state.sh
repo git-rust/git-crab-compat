@@ -7,6 +7,7 @@ case $fixture_version in
     399) fixture_count=347 ;;
     400) fixture_count=348 ;;
     403) fixture_count=3 ;;
+    404) fixture_count=4 ;;
     *) exit 2 ;;
 esac
 source_sql <<'SQL'
@@ -24,7 +25,7 @@ export PGDATABASE=$copy
 source_inventory | cmp - "$root/current.counts"
 [[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 [[ $(source_sql -c "SELECT updated_at=created_at+interval '1 microsecond' FROM accounts WHERE username='reader'") == t ]]
-if [[ $fixture_version == 403 ]]; then
+if [[ $fixture_version == 403 || $fixture_version == 404 ]]; then
     source_sql <<'SQL'
 UPDATE forge_projects SET display_name='Different display name' WHERE name='e7aabbccdd-git';
 SELECT true AS identity_checked FROM projects p
@@ -112,17 +113,34 @@ for field in projects.remove_source_branch_after_merge namespaces.request_access
     deny_current "$column" "ALTER TABLE $table RENAME COLUMN $column TO absent" \
         "ALTER TABLE $table RENAME COLUMN absent TO $column"
 done
-if [[ $fixture_version == 403 ]]; then
+if [[ $fixture_version == 403 || $fixture_version == 404 ]]; then
     deny_current '403 project identity' 'ALTER VIEW forge_projects SET (security_invoker=false)' \
         'ALTER VIEW forge_projects SET (security_invoker=true)'
     deny_current '403 project identity' 'ALTER TABLE issues DROP CONSTRAINT issues_project_id_fkey' \
         'ALTER TABLE issues ADD CONSTRAINT issues_project_id_fkey FOREIGN KEY(project_id) REFERENCES projects(storage_id) ON DELETE CASCADE'
     deny_current 'author_id' 'ALTER TABLE issues RENAME COLUMN author_id TO absent' \
         'ALTER TABLE issues RENAME COLUMN absent TO author_id'
+    if [[ $fixture_version == 404 ]]; then
+        deny_current '404 populated application_settings' \
+            'INSERT INTO application_settings(id,signup_enabled,default_projects_limit) VALUES (9,false,10)' \
+            'DELETE FROM application_settings'
+        deny_current '404 application_settings shape' \
+            'ALTER TABLE application_settings RENAME COLUMN signup_enabled TO absent' \
+            'ALTER TABLE application_settings RENAME COLUMN absent TO signup_enabled'
+        deny_current '404 application_settings shape' \
+            'ALTER TABLE application_settings DROP CONSTRAINT fk_0acf967cd9' \
+            'ALTER TABLE application_settings ADD CONSTRAINT fk_0acf967cd9 FOREIGN KEY(duo_template_project_id) REFERENCES projects(id) ON DELETE SET NULL'
+        deny_current '404 application_settings shape' \
+            'ALTER SEQUENCE application_settings_id_seq OWNED BY NONE' \
+            'ALTER SEQUENCE application_settings_id_seq OWNED BY application_settings.id'
+    else
+        deny_current 'Unexpected application_settings before SQLx 404' \
+            'CREATE TABLE application_settings(id bigint)' 'DROP TABLE application_settings'
+    fi
     failed=402
     missing=401
     gap=400
-    future=404
+    future=405
 else
     failed=388
     missing=394
@@ -133,7 +151,7 @@ deny_current 'history does not match' "UPDATE _sqlx_migrations SET success=false
     "UPDATE _sqlx_migrations SET success=true WHERE version=$failed"
 deny_current 'history does not match' "UPDATE _sqlx_migrations SET version=$gap WHERE version=$missing" \
     "UPDATE _sqlx_migrations SET version=$missing WHERE version=$gap"
-if [[ $fixture_version == 400 || $fixture_version == 403 ]]; then
+if [[ $fixture_version == 400 || $fixture_version == 403 || $fixture_version == 404 ]]; then
     for branch in trunk ''; do
         deny_current 'Cannot replay namespaces.default_branch_name on CE' \
             "INSERT INTO namespaces(kind,path,name,default_branch_name) VALUES('group','fixture','Fixture','$branch')" \

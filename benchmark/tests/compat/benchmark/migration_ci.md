@@ -61,11 +61,12 @@ The receipt records the candidate's migration profile and SHA-256 file
 digests. `legacy_0239` retains `migrations/0239_import_ci_history.sql` for
 older candidates. `baseline_401_403` binds all three files, including the
 CI history table in 401, its constraints in 402 and instance defaults in
-403. Their paths and SHA-384 hashes must match the [reviewed baseline](conversion.py)
+403. `baseline_401_404` also requires `0404_application_settings.sql`.
+Each file path and SHA-384 must match the [reviewed profile](conversion.py)
 exactly. A partial or mixed baseline stops the probe before it opens a lab.
-The probe checks the applied history and project column types against this
-profile. On 401–403 it reads numeric project IDs from `public.projects.id`
-and joins pipeline and repository records by the UUID `storage_id`.
+The probe checks the applied history and project column types against the
+candidate profile. Both baselines read numeric IDs from `public.projects.id`
+and join pipeline and repository records by the UUID `storage_id`.
 
 ## Counterexamples and limits
 

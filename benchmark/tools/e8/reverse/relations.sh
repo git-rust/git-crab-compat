@@ -15,7 +15,7 @@ for kind in git registry ui ci; do
         | [.key,$p.id,$p.path] | @tsv' "$kind.map"
 done | cmp - projects >&2
 source_sql >links.source <<'SQL'
-SELECT CASE WHEN max(version)=403 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
+SELECT CASE WHEN max(version) IN (403,404) THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 SELECT json_build_object(
  'users',(SELECT json_agg(json_build_object('name',a.username,'id',a.api_id,'namespace',n.id) ORDER BY a.api_id)
           FROM accounts a JOIN namespaces n ON n.personal_owner=a.username JOIN namespace_routes r

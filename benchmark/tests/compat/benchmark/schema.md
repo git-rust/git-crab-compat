@@ -58,11 +58,20 @@ maximum raises `2200H`. The serial controls also replace, remove and redirect
 the default while retaining ownership. A separate control damages two
 API IDs without changing project counts, the maximum or UUID joins.
 
-The 401–403 fixture separates the numeric allocator from the UUID used by
+Both the 401–403 and 401–404 fixtures separate the numeric allocator from the UUID used by
 issues. A restricted role exercises the `forge_projects` view before and
 after receiving table grants. The test rolls back a write with distinct
 slug and title values. It then removes physical columns while keeping
 the view, and finally removes the view to isolate each query dependency.
+
+D02 and the D03 receiver select these histories by exact SQLx paths and
+SHA-384 checksums. Migration 404 requires a persistent `public.application_settings`
+table. Earlier histories reject that relation. The column fingerprint is the
+SHA-256 of compact JSON containing the 607 `[name, type, nullable]` triples
+from the pinned CE declaration, sorted by name. PostgreSQL supplies each
+type through `format_type`. Defaults, constraints and indexes have separate
+inventory entries. The check makes no claim about stored values or which
+settings the application uses.
 
 The background migration test uses small local tables by default. To run the same
 control on the complete pinned CE DDL, with real Rails source markers and synthetic
@@ -127,7 +136,7 @@ use explicit read-only transactions. Teardown happens before any report is writt
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
   Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
   `projects.api_id` for allocation and `projects.name` for the slug. For
-  401–403, B probes the internal aliases in `forge_projects`. The physical
+  both 401–403 and 401–404, B probes the internal aliases in `forge_projects`. The physical
   `projects.id` allocates bigint IDs and `issues.project_id` references
   `projects.storage_id`. C reads `projects.id`, `projects.path` and
   `issues.author_id` directly. A prepared query leaves the correctness of

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import unittest
@@ -430,16 +431,39 @@ class Runtime(unittest.TestCase):
     def test_numeric_gitcrab_ids_need_uuid_storage_and_complete_baseline(self):
         item = receipt("rust")
         db = item["postgres"]
-        db.update(project_id_type="bigint", project_storage_id_type="uuid", latest="403", migrations=3)
-        probe.verify(item, "rust")
-        for change in (dict(project_storage_id_type=None), dict(project_storage_id_type="bigint"),
-                       dict(project_id_type="uuid"), dict(latest="400"), dict(latest="20261112221109"),
-                       dict(migrations=2), dict(migrations=3.0), dict(successful=False)):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                probe.verify(item | {"postgres": db | change}, "rust")
-        del db["project_storage_id_type"]
-        with self.assertRaises(ValueError):
+        for latest, count, wrong in (("403", 3, 4), ("404", 4, 3)):
+            db.update(project_id_type="bigint", project_storage_id_type="uuid", latest=latest, migrations=count)
             probe.verify(item, "rust")
+            for change in (dict(project_storage_id_type=None), dict(project_storage_id_type="bigint"),
+                           dict(project_id_type="uuid"), dict(latest="400"), dict(latest="20261112221109"),
+                           dict(migrations=2), dict(migrations=float(count)), dict(migrations=wrong),
+                           dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
+                           dict(latest="405", migrations=5)):
+                with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
+                    probe.verify(item | {"postgres": db | change}, "rust")
+            del db["project_storage_id_type"]
+            with self.assertRaises(ValueError):
+                probe.verify(item, "rust")
+
+    def test_rust_copy_requires_the_same_migration_history_on_both_sides(self):
+        self.ce.cid = "disposable"
+        row = dict(postgres="160016", project_id_type="bigint", project_storage_id_type="uuid",
+                   sqlx_table_before=True, rails_table_before=False, migration_successful=True)
+        versions = [dict(row, migration_count=3, migration_latest="403"),
+                    dict(row, migration_count=4, migration_latest="404")]
+        for source in versions:
+            for dest in versions:
+                with (self.subTest(source=source["migration_latest"], dest=dest["migration_latest"]),
+                      patch.object(exchange.subprocess, "check_output", side_effect=[json.dumps(source), b"dump"]),
+                      patch.object(exchange, "docker") as docker, patch.object(exchange, "check_storage", return_value={})):
+                    self.ce.pg.return_value = json.dumps(dest)
+                    if source == dest:
+                        result = exchange.copy_rust(self.ce, Path("fixture"), "local", {})
+                        self.assertEqual(result, dest | {"source_postgres": source["postgres"]})
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "Rust copy mismatch"):
+                            exchange.copy_rust(self.ce, Path("fixture"), "local", {})
+                        docker.assert_not_called()
 
     def test_rails_and_legacy_sqlx_histories_cannot_change_sides(self):
         for origin, count, latest, wrong in (("ce", 2071, "20261112221109", "403"), ("rust", 348, "400", "403")):

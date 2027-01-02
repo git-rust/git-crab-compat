@@ -37,9 +37,11 @@ class Migration(unittest.TestCase):
     def test_issue_receipts_use_the_applied_project_identity(self):
         baseline = [[version, True, row["sha384"]]
                     for version, row in sorted(schema.BASELINE_SOURCES.items())]
+        settings = baseline + [[404, True, schema.SETTINGS_SOURCES[404]["sha384"]]]
         for key, storage, rows, profile in (
                 ("uuid", None, [[400, True, "a"*96]], "legacy_0239"),
-                ("bigint", "uuid", baseline, "baseline_401_403")):
+                ("bigint", "uuid", baseline, "baseline_401_403"),
+                ("bigint", "uuid", settings, "baseline_401_404")):
             with (self.subTest(profile=profile),
                   patch.object(schema, "run_sql", return_value=ledger.encode([key, storage, rows])),
                   patch.object(snapshot, "sql", return_value=b"[]") as query):

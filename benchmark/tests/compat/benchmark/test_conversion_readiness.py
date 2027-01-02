@@ -124,7 +124,7 @@ class Readiness(unittest.TestCase):
         self.assertEqual([(r["version"], r["history"]["rows"]) for r in baseline],
                          [(311, 285), (315, 286), (320, 291), (321, 292), (383, 332)])
         self.assertEqual([r["gate"] for r in baseline], ["accepted"]*3 + ["unsupported"]*2)
-        for versions in ([401, 402, 403], [401, 403], [*self.versions, 403]):
+        for versions in ([401, 402, 403], [401, 402, 403, 404], [401, 403], [*self.versions, 403], [*self.versions, 404]):
             with self.assertRaisesRegex(ValueError, "unsupported control set"):
                 readiness.projections(versions)
 

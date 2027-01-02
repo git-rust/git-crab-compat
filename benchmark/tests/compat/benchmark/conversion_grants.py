@@ -8,9 +8,11 @@ import ledger
 from schema import project_profile
 import snapshot
 
+BASELINE_PROJECTS = "(SELECT storage_id AS id,id AS api_id,path AS name,owner,ready,visibility FROM public.projects)"
 PROJECTS = {
     "legacy_0239": "public.projects",
-    "baseline_401_403": "(SELECT storage_id AS id,id AS api_id,path AS name,owner,ready,visibility FROM public.projects)",
+    "baseline_401_403": BASELINE_PROJECTS,
+    "baseline_401_404": BASELINE_PROJECTS,
 }
 
 READBACK = """

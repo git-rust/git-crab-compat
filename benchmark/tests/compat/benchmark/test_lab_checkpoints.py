@@ -109,13 +109,19 @@ class Checkpoints(fixture.Laboratory):
         self.assert_unverified(["allocation", "owned", "ready"])
 
     def test_changed_creator_after_moving_repos_blocks_installing_the_copy(self):
+        self.check_creator_after_move(3, "403")
+
+    def test_changed_creator_after_moving_repos_blocks_installing_the_404_copy(self):
+        self.check_creator_after_move(4, "404")
+
+    def check_creator_after_move(self, count, latest):
         def command(name, *args, **kwargs):
             if name == "mv":
                 self.replace_creator()
 
         witness = json.dumps(dict(postgres="170012", project_id_type="bigint", project_storage_id_type="uuid",
-                                  sqlx_table_before=True, rails_table_before=False, migration_count=3,
-                                  migration_latest="403", migration_successful=True))
+                                  sqlx_table_before=True, rails_table_before=False, migration_count=count,
+                                  migration_latest=latest, migration_successful=True))
         self.pg.return_value = witness
         with (patch.object(exchange.subprocess, "check_output", side_effect=[witness, b"dump"]),
               patch.object(self.lab, "cmd", side_effect=command), patch.object(exchange, "docker") as copy,
