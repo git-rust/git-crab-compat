@@ -50,6 +50,13 @@ that a receiver can read existing projects.
   row count hidden by a false flag invalidate the evidence. A valid sequence-only
   change on refusal yields `refusal_with_changes`. Older v1 receipts lack this
   evidence and require a fresh capture.
-* All ten query shapes are required on both engines. Native and shared probes are controls. The reported opposite-schema SQLSTATEs describe read-only PostgreSQL preparation, independently of any first error at application startup.
+* The verifier derives the project layout from the pinned SQLx history. Through
+  migration 400 it expects mapping version 1 and UUID project IDs. The 401–403
+  baseline requires version 2 and bigint project IDs. It recomputes types and
+  nullability from physical catalog columns, excluding view aliases.
+* All ten query shapes are required on both engines. Only the two B project
+  probes switch to `forge_projects` on 401–403. Native and shared probes are
+  controls. The reported opposite-schema SQLSTATEs describe read-only PostgreSQL
+  preparation, independently of any first error at application startup.
 * The D03 verdict is recomputed. A repeated refusal identifying `projects.id` must match both catalogs. An example negative control is a native ledger with the correct row count and a different checksum. Tests also cover a future ready receiver, mismatched source revisions, missing probes and writes incorrectly marked as exercised.
 * Exit 0 means verified startup on two empty-schema copies. Exit 1 means a verified repeated refusal. Exit 2 means invalid, incomplete or inconsistent evidence. All outcomes leave populated Phase B, previous data, mutations, restart and performance unverified. A valid refusal does not establish that an application can read or write opposite-origin data.

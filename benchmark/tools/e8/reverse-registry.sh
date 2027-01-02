@@ -15,6 +15,7 @@ esac
 docker exec "$E7_CE_CONTAINER" cat /opt/gitlab/embedded/service/gitlab-rails/REVISION | grep -q '^1d622aeef06'
 [[ $E7_LABEL =~ ^e7[a-f0-9]{8}$ ]]
 psql -XAtq -v ON_ERROR_STOP=1 -v name="$E7_LABEL-registry" <<'SQL' |
+SELECT CASE WHEN max(version)=403 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 SELECT json_build_object('uuid',pr.id,'path',pr.owner||'/'||pr.name,'visibility',pr.visibility,
     'images',(SELECT json_agg(json_build_object('id',r.id,'name',r.name,'created',r.created_at,
       'pending',r.cleanup_requested_at)) FROM container_registry_repositories r WHERE r.project_id=pr.id),
@@ -25,7 +26,7 @@ SELECT json_build_object('uuid',pr.id,'path',pr.owner||'/'||pr.name,'visibility'
         'pending',f.pending_delete_at,'pipeline',f.pipeline_id))
         FROM generic_package_files f WHERE f.package_id=p.id)) ORDER BY p.id)
       FROM generic_packages p WHERE p.project_id=pr.id))
-  FROM projects pr WHERE pr.name=:'name' AND pr.ready;
+  FROM :"native_projects" pr WHERE pr.name=:'name' AND pr.ready;
 SQL
 jq -ces --slurpfile map "$MAP" '
     select(length==1) | .[0] |

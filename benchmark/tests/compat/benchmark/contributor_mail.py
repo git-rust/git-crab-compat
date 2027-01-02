@@ -61,7 +61,7 @@ class Observer:
         self.notes = {}
 
     def rows(self):
-        return [ledger.decode(row) for row in local.sql(self.env, local.QUERY)]
+        return [ledger.decode(row) for row in local.sql(self.env, local.notification_query(self.env))]
 
     def capture(self):
         try:

@@ -25,11 +25,28 @@ BACKGROUND = {
                     {0: "pending", 1: "running", 2: "failed", 3: "succeeded"}),
 }
 KEY = ("kind", "schema", "relation", "object")
+BASELINE_SOURCES = {
+    401: dict(source="migrations/0401_schema.sql",
+              sha384="658bf3cffea7ddd406ddac8880806c178b229761e50532c88aebe0d85522df913e58dd9c7f6d8e527f0c0a0857c80ff0"),
+    402: dict(source="migrations/0402_integrity.sql",
+              sha384="c56b0bf338ec79bbc5e1e8ef963edd3c432052daa3531262472af1d73ff2263f43a867c9fb3356b9300bb667c7a602ae"),
+    403: dict(source="migrations/0403_defaults.sql",
+              sha384="7401453f64fb1aeb28ccd0eafb10398e441e0e821b69132f92fdfcaeb9f407755e2bf6def03a3169f3c0b3c15f796cd4"),
+}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
-MAPPING = (
+LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
     ("projects.id", "projects.api_id", "project lookup", "external id translation"),
     ("projects.path", "projects.name", "project routing", "namespace and slug reconstruction"),
+)
+BASELINE_PROJECTS = (
+    ("projects.id", "projects.id", "project lookup", "public project number"),
+    ("projects.id", "projects.storage_id", "project lookup", "internal issue parent key"),
+    ("projects.path", "projects.path", "project routing", "namespace and slug reconstruction"),
+    ("projects.name", "projects.name", "project lookup", "display name"),
+    ("issues.author_id", "issues.author_id", "issue creation", "author number"),
+)
+MAPPING = (
     ("namespaces.path", "namespaces.path", "group routing", "ancestor scope"),
     ("users.id", "accounts.api_id", "author attribution", "user id translation"),
     ("issues.project_id", "issues.project_id", "issue lookup", "parent key type"),
@@ -49,6 +66,48 @@ PROBES = {
     "C.issues.author_id": "SELECT author_id FROM public.issues",
     "C.resource_milestone_events": "SELECT user_id,action,state FROM public.resource_milestone_events",
 }
+PROJECT_PROBES = PROBES | {
+    "B.projects.uuid": "SELECT id FROM public.forge_projects WHERE id=$1::uuid",
+    "B.projects.api_id": "SELECT api_id FROM public.forge_projects",
+}
+
+
+def project_baseline(expected):
+    """Choose project keys from the pinned SQLx sources before inspecting either database."""
+    if expected and max(expected) <= 400:
+        return False
+    require(set(expected) == {401, 402, 403}, "unsupported SQLx project history")
+    return True
+
+
+def project_profile(env, expected=None):
+    """Resolve the installed project layout only on the client's disposable database."""
+    key, storage, rows = json.loads(run_sql(env, b"""
+        SELECT json_build_array(
+            id.atttypid::regtype::text,
+            CASE WHEN s.attnotnull THEN s.atttypid::regtype::text
+                 WHEN s.attnum IS NOT NULL THEN 'nullable' END,
+            (SELECT json_agg(json_build_array(version,success,encode(checksum,'hex')) ORDER BY version)
+             FROM public._sqlx_migrations))
+        FROM pg_class p JOIN pg_attribute id ON id.attrelid=p.oid
+        LEFT JOIN pg_attribute s ON s.attrelid=p.oid AND s.attname='storage_id' AND NOT s.attisdropped
+        WHERE p.oid='public.projects'::regclass AND p.relkind IN ('r','p') AND p.relpersistence='p'
+          AND id.attname='id' AND NOT id.attisdropped AND id.attnotnull"""))
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("missing applied project history")
+    if expected is not None:
+        require(not check_history(expected, rows), "unexpected SQLx history")
+    if (key, storage) == ("uuid", None):
+        if not all(0 < version <= 400 and success is True for version, success, _ in rows):
+            raise ValueError("unexpected legacy project history")
+        return "legacy_0239"
+    if (key, storage) != ("bigint", "uuid") or check_history(BASELINE_SOURCES, rows):
+        raise ValueError("project identity or baseline mismatch")
+    return "baseline_401_403"
+
+
+def project_relation(env, expected=None):
+    return "public.forge_projects" if project_profile(env, expected) == "baseline_401_403" else "public.projects"
 
 
 def git(repo, *args, data=b""):
@@ -155,16 +214,21 @@ def compare(ce, rust):
     return dict(totals=dict(totals), changes=changes)
 
 
-def map_fields(ce, rust):
+def map_fields(ce, rust, *, baseline=False):
     def column(rows, name):
-        return rows.get(("column", "public", *name.split(".")), {}).get("type")
+        return rows.get(("column", "public", *name.split(".")), {})
 
-    return [dict(ce=left, rust=right, ce_type=column(ce, left), rust_type=column(rust, right),
-                 scenario=scenario, review=impact, state="unverified")
-            for left, right, scenario, impact in MAPPING]
+    projects = BASELINE_PROJECTS if baseline else LEGACY_PROJECTS
+    mappings = []
+    for left, right, scenario, impact in projects + MAPPING:
+        source, target = column(ce, left), column(rust, right)
+        mappings.append(dict(ce=left, rust=right, ce_type=source.get("type"), rust_type=target.get("type"),
+                             ce_nullable=source.get("nullable"), rust_nullable=target.get("nullable"),
+                             scenario=scenario, review=impact, state="unverified"))
+    return mappings
 
 
-def check_issue_attribution(ce, rust):
+def check_issue_attribution(ce, rust, *, baseline=False):
     """Check populated snapshot projections for the ID-preserving mapping only."""
     def number(value):
         require(type(value) is int and value > 0, "invalid issue mapping ID")
@@ -173,11 +237,11 @@ def check_issue_attribution(ce, rust):
     def projection(rows, native):
         projects, authors, issues = {}, {}, {}
         for row in rows["projects"]:
-            key = row["id"]
+            key = row.get("storage_id" if native and baseline else "id")
             if native:
                 require(isinstance(key, str) and key, "missing native project key")
             require(key not in projects, "duplicate project key")
-            projects[key] = number(row["api_id"] if native else key)
+            projects[key] = number(row.get("api_id" if native and not baseline else "id"))
         require(len(set(projects.values())) == len(projects), "duplicate public project ID")
         for row in rows["accounts" if native else "users"]:
             uid, name = number(row["api_id" if native else "id"]), row["username"]
@@ -190,6 +254,8 @@ def check_issue_attribution(ce, rust):
             project = row["project_id"] if native else number(row["project_id"])
             author = row["author"] if native else number(row["author_id"])
             require(project in projects and author in authors, "unresolved issue relationship")
+            if native and baseline:
+                require(number(row.get("author_id")) == authors[author][0], "changed issue author")
             key = (projects[project], number(row["iid"]))
             require(key not in issues, "duplicate issue in project")
             issues[key] = authors[author]
@@ -220,9 +286,9 @@ def check_history(expected, applied):
     return failures
 
 
-def probe(env):
+def probe(env, queries=PROBES):
     return {name: run_sql(env, f"BEGIN READ ONLY; PREPARE shape AS {query}; ROLLBACK;".encode(),
-                           allow_failure=True) for name, query in PROBES.items()}
+                           allow_failure=True) for name, query in queries.items()}
 
 
 def sqlx_history(env):
@@ -368,9 +434,9 @@ def project_allocation(env, field, sequence):
     return next_id, occupied, risk
 
 
-def scope(env, field):
+def scope(env, field, *, parent="id"):
     """Check project-scoped IDs without calling nextval or treating empty data as tested."""
-    require(field in ("id", "api_id"), "unknown project key")
+    require((field, parent) in (("id", "id"), ("api_id", "id"), ("id", "storage_id")), "unknown project key")
     require(sql(env, "SHOW transaction_read_only").strip() == b"on", "project catalog is writable")
     facts = json.loads(sql(env, f"""
         BEGIN READ ONLY;
@@ -383,8 +449,8 @@ def scope(env, field):
             'duplicate_ids',(SELECT count(*) FROM (SELECT {field} FROM public.projects
                              WHERE {field} IS NOT NULL GROUP BY {field} HAVING count(*)>1) duplicates),
             'issues',(SELECT count(*) FROM public.issues),
-            'orphans',(SELECT count(*) FROM public.issues i LEFT JOIN public.projects p ON p.id=i.project_id
-                       WHERE i.project_id IS NOT NULL AND p.id IS NULL),
+            'orphans',(SELECT count(*) FROM public.issues i LEFT JOIN public.projects p ON p.{parent}=i.project_id
+                       WHERE i.project_id IS NOT NULL AND p.{parent} IS NULL),
             'duplicate_iids',(SELECT count(*) FROM scopes WHERE n>1),
             'iids_in_multiple_projects',(SELECT count(*) FROM
                 (SELECT iid FROM scopes GROUP BY iid HAVING count(DISTINCT project_id)>1) x),
@@ -412,6 +478,8 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
     with binary.open("rb") as stream:
         require(hashlib.file_digest(stream, "sha256").hexdigest() == binary_sha256, "candidate binary mismatch")
     structure, rails, expected = sources(ce_repo, candidate)
+    baseline = project_baseline(expected)
+    queries = PROJECT_PROBES if baseline else PROBES
     models = background_sources(ce_repo)
     implementation = [HERE / name for name in ("schema.py", "schema_inventory.sql", "snapshot.py")]
     metadata = dict(ce=CE, version="19.6.2", structure_sha256=STRUCTURE, candidate=candidate,
@@ -422,8 +490,9 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
     with tempfile.TemporaryDirectory(prefix="d02-") as scratch, cluster(Path(scratch)) as env:
         ce, rust = bootstrap(env, structure, binary)
         catalogs = [inventory(item) for item in (ce, rust)]
-        integrity = dict(ce=scope(ce, "id"), rust=scope(rust, "api_id"))
-        prepared = {side: probe(item) for side, item in (("ce", ce), ("rust", rust))}
+        native = scope(rust, "id", parent="storage_id") if baseline else scope(rust, "api_id")
+        integrity = dict(ce=scope(ce, "id"), rust=native)
+        prepared = {side: probe(item, queries) for side, item in (("ce", ce), ("rust", rust))}
         applied = sqlx_history(rust)
         background = background_history(ce, rails)
     ce_counts = {k: background[k] for k in ("schema_migrations", "background_rows")}
@@ -431,8 +500,9 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
                       background_models=models, ce_ddl_background=background,
                       sqlx_expected=expected, sqlx_applied=applied, sqlx_errors=check_history(expected, applied))
     comparison = compare(*catalogs)
-    comparison.update(metadata=metadata, mapping_version=1, mappings=map_fields(*catalogs),
-                      sql_shapes=PROBES, read_only_prepare=prepared, integrity=integrity, behavior="not_measured")
+    comparison.update(metadata=metadata, mapping_version=2 if baseline else 1,
+                      mappings=map_fields(*catalogs, baseline=baseline),
+                      sql_shapes=queries, read_only_prepare=prepared, integrity=integrity, behavior="not_measured")
     return comparison, migrations, catalogs
 
 

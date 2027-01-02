@@ -41,8 +41,14 @@ class ReverseInventory(unittest.TestCase):
         rows = reverse.review()
         # The 3e2b4bb9 inventory ends with its own 388 after a gap at 384–387.
         server = schema.ROOT / "server"
-        files = {str(p.relative_to(server)): p.read_bytes() for p in (server / "migrations").rglob("*.sql")
-                 if int(p.name.split("_")[0]) <= 383}
+        files = {str(p.relative_to(server)): p.read_bytes() for p in (server / "migrations").rglob("*.sql")}
+        self.assertEqual(len(keys()), sum(len(item["objects"]) for item in rows))
+        if "migrations/0401_schema.sql" in files:
+            self.assertEqual({path: sha384(sql).hexdigest() for path, sql in files.items()},
+                             {item["source"]: item["sha384"] for item in conversion.BASELINE_SOURCES.values()})
+            self.assertTrue(set(files).isdisjoint(item["source"] for item in rows))
+            return
+        files = {path: sql for path, sql in files.items() if int(Path(path).name.split("_")[0]) <= 383}
         files["migrations/0388_ci_skip_branch_pipelines_for_mrs.sql"] = (
             b"ALTER TABLE projects ADD COLUMN ci_skip_branch_pipelines_for_mrs boolean NOT NULL DEFAULT false;\n")
         expected = {}
@@ -53,7 +59,6 @@ class ReverseInventory(unittest.TestCase):
         self.assertEqual([item["version"] for item in rows], sorted(n for n in expected if n > 320))
         result = reverse.inspect(expected, archive_for(expected), {}, keys(), False)
         self.assertEqual(result["impact"], rows)
-        self.assertEqual(len(keys()), sum(len(item["objects"]) for item in rows))
         for item in rows:
             path = Path(item["source"])
             self.assertEqual(path.parent, Path("migrations"))
@@ -68,6 +73,15 @@ class ReverseInventory(unittest.TestCase):
     def test_current_server_history_cannot_use_the_historical_inventory(self):
         head = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
         current = schema.native_sources(head)
+        fresh = conversion.BASELINE_SOURCES
+        archive = archive_for(fresh)
+        self.assertTrue(conversion.history(fresh, archive["sqlx_applied"])["valid"])
+        for supported in (False, True):
+            with self.assertRaisesRegex(ValueError, "unreviewed SQLx sequence"):
+                reverse.inspect(fresh, archive, {}, keys(), supported)
+        if max(current) >= 401:
+            self.assertEqual(current, fresh)
+            return
         self.assertEqual(current[388]["source"], "migrations/0388_project_remove_source_branch.sql")
         self.assertNotEqual(current[388]["sha384"], reverse.review()[-1]["sha384"])
         self.assertNotIn(393, current)

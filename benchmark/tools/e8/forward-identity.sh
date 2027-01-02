@@ -72,7 +72,7 @@ SQL
 check_forward_receipts() {
     local schema
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 ]] || return 0
+    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 403 ]] || return 0
     [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
        $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
         echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
@@ -81,6 +81,7 @@ check_forward_receipts() {
 }
 
 forward_identity() {
+    local native_projects=projects
     local schema snapshot current branches=false fresh=false file=${work:?}/identity.json
     [[ $# == 1 && ( $1 == import || $1 == verify ) ]] || return 2
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
@@ -89,6 +90,7 @@ forward_identity() {
         387) current=false ;;
         395|399) current=true ;;
         400) current=true; branches=true ;;
+        403) current=true; branches=true; native_projects=forge_projects ;;
         *) echo 'Unsupported target schema for CE identity recovery.' >&2; return 1 ;;
     esac
     if [[ -e $file ]]; then
@@ -110,7 +112,7 @@ forward_identity() {
         # The driver seals this private file in SHA256SUMS before restart.
         (set -o noclobber; printf '%s\n' "$snapshot" > "$file") || return 1
     fi
-    target_db -v snap="$snapshot" -v label="$E7_LABEL" -v fresh="$fresh" -v current="$current" -v branches="$branches" <<'SQL'
+    target_db -v snap="$snapshot" -v label="$E7_LABEL" -v fresh="$fresh" -v current="$current" -v branches="$branches" <<SQL
 \if :fresh
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 \else
@@ -122,12 +124,12 @@ SET LOCAL e8.label = :'label';
 SET LOCAL e8.fresh = :'fresh';
 SET LOCAL e8.current = :'current';
 \if :branches
-DO $$ BEGIN
+DO \$\$ BEGIN
     IF EXISTS (SELECT FROM namespaces WHERE default_branch_name IS NOT NULL)
     THEN RAISE EXCEPTION 'Unsupported target group default branch'; END IF;
-END $$;
+END \$\$;
 \endif
-DO $$
+DO \$\$
 DECLARE
     snapshot jsonb := current_setting('e8.snapshot')::jsonb;
     label text := current_setting('e8.label');
@@ -145,7 +147,7 @@ BEGIN
           AND shared_runners_enabled AND NOT allow_descendants_override_disabled_shared_runners)
        OR (SELECT count(*) FROM jsonb_to_recordset(snapshot->'projects') r(id bigint,owner text,path text)
             JOIN gitlab_repository_import_projects i ON i.source_id=r.id AND i.source_instance=label
-            JOIN projects p ON p.id=i.target_project AND p.api_id=i.source_id AND p.name=r.path
+            JOIN $native_projects p ON p.id=i.target_project AND p.api_id=i.source_id AND p.name=r.path
                AND p.owner=r.owner AND p.shared_runners_enabled
             JOIN namespaces n ON n.id=p.namespace_id AND n.kind='user' AND n.personal_owner=p.owner)<>4
        OR (SELECT count(DISTINCT id) FROM jsonb_to_recordset(snapshot->'users') a(id bigint))<>4
@@ -200,7 +202,7 @@ BEGIN
         created_by_id bigint,created_at timestamptz,access_level integer)
     LOOP
         SELECT p.id,i.username,creator.api_id INTO STRICT target,principal,actor
-        FROM gitlab_member_imports i JOIN projects p ON p.id=i.project_id AND p.api_id=i.source_container
+        FROM gitlab_member_imports i JOIN $native_projects p ON p.id=i.project_id AND p.api_id=i.source_container
         JOIN gitlab_account_imports a ON a.source_instance=label AND a.source_user=i.source_user AND a.username=i.username
         LEFT JOIN gitlab_account_imports g ON g.source_instance=label AND g.source_user=m.created_by_id AND NOT g.restricted
         LEFT JOIN accounts creator ON creator.username=g.username
@@ -217,7 +219,7 @@ BEGIN
             AND created_by_id IS NOT DISTINCT FROM actor)
         THEN RAISE EXCEPTION 'Divergent member creator'; END IF;
     END LOOP;
-END $$;
+END \$\$;
 COMMIT;
 SQL
 }

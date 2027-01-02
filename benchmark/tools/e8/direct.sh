@@ -23,12 +23,19 @@ pool.with_connection do |db|
   pending = ActiveRecord::MigrationContext.new("db/migrate").pending_migration_versions.sort
   raise unless pending.first == 20211202041233
   titles = %w[ce forge].map { |side| db.quote("#{ENV.fetch('E7_LABEL')}-#{side}") }
+  columns = db.columns("projects").to_h { |column| [column.name, column.sql_type] }
+  versions = db.select_values("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
+  if versions == [401, 402, 403]
+    raise unless columns.fetch("id") == "bigint" && columns.fetch("storage_id") == "uuid"
+  else
+    raise unless versions.last <= 400 && columns.fetch("id") == "uuid"
+  end
   result = {
     target_pg: db.select_value("SHOW server_version_num"),
     origins: db.select_values("SELECT title FROM issues WHERE title IN (#{titles.join(',')})"),
-    projects_id: db.columns("projects").find { |c| c.name == "id" }.sql_type,
+    projects_id: columns.fetch("id"),
     projects: db.select_value("SELECT count(*) FROM projects"),
-    migrations: db.select_value("SELECT count(*) FROM _sqlx_migrations WHERE success"),
+    migrations: versions.length,
     pending_main_migrations: pending.size, first_pending: pending.first,
     startup: "blocked before Rails boot", passed: false
   }
@@ -125,7 +132,7 @@ jq -ne --slurpfile ce "$work/ce.json" --slurpfile forge "$work/forge.json" \
     def checked($i):
         select(.projects == $src[0][$i].projects and .migrations == $src[0][$i].migrations)
         | . + {source_sha256:$sha[$i], source_pg:$src[0][$i].pg, restore:"passed", compatible:false};
-    select($ce[0].projects_id == "uuid" and $forge[0].projects_id == "bigint") |
+    select($forge[0].projects_id == "bigint") |
     select($ce[0].origins == [$label + "-forge"] and $forge[0].origins == [$label + "-ce"]) |
     {ce_to_forge:{direct:($forge[0] | checked(0))},
      forge_to_ce:{direct:($ce[0] | checked(1))}}' > "$out"

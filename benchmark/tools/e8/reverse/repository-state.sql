@@ -1,13 +1,13 @@
 -- Validate the only variable parts of the frozen workload before adding
 -- their counts to the schema manifest. No write access to the source.
 WITH populated AS (
-    SELECT id, name FROM projects WHERE name IN (:'label'||'-git', :'label'||'-registry', :'label'||'-ci')
+    SELECT id, name FROM :"native_projects" WHERE name IN (:'label'||'-git', :'label'||'-registry', :'label'||'-ci')
 ), measurements AS (
     SELECT p.name, t.kind, t.job_id, t.generation, t.due_at, u.*
     FROM populated p FULL JOIN project_repository_usage u ON u.project_id=p.id
     FULL JOIN project_repository_tasks t ON t.project_id=p.id
 ), granted AS (
-    SELECT e.* FROM push_events e JOIN projects p ON p.id=e.project_id
+    SELECT e.* FROM push_events e JOIN :"native_projects" p ON p.id=e.project_id
     WHERE p.name=:'label'||'-git' AND e.branch=:'label'||'-granted'
       AND NOT e.tag AND e.commit_count=0
 ), ci_proof AS (

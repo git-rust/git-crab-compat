@@ -142,6 +142,21 @@ def _observation(name, case):
     return summary, normalize(payload, "")
 
 
+def valid_project_identity(origin, project_id_type, storage_type, count, latest):
+    """Distinguish CE's numeric key from GitCrab's separate repository UUID."""
+    if type(count) is not int or count <= 0 or not isinstance(latest, str):
+        return False
+    if origin == "ce":
+        return (project_id_type == "bigint" and storage_type is None
+                and re.fullmatch(r"[1-9][0-9]{13}", latest) is not None)
+    if origin != "rust":
+        return False
+    if project_id_type == "uuid":
+        return (storage_type is None and re.fullmatch(r"[1-9][0-9]{0,2}", latest) is not None
+                and count <= int(latest) <= 400)
+    return project_id_type == "bigint" and storage_type == "uuid" and count == 3 and latest == "403"
+
+
 def copy_error(label, witness):
     """Check the database origin and the cold Git copy before crediting replay."""
     if not isinstance(witness, dict) or not witness:
@@ -153,11 +168,21 @@ def copy_error(label, witness):
         if type(value) is not int or value <= 0:
             return f"Expected positive integer {field} in copy witness"
 
+    if label not in ("B", "C"):
+        return "Unknown copy origin"
     from_ce = label == "B"
-    id_type, has_ledger = ("bigint", False) if from_ce else ("uuid", True)
-    if witness.get("project_id_type") != id_type:
-        return f"Expected project_id_type {id_type} in copy witness"
-    if witness.get("sqlx_table_before") is not has_ledger:
+    identity = {"project_storage_id_type", "rails_table_before", "migration_count",
+                "migration_latest", "migration_successful"}
+    if identity.intersection(witness):
+        if (not identity.issubset(witness) or witness["rails_table_before"] is not from_ce
+                or witness["migration_successful"] is not True
+                or not valid_project_identity("ce" if from_ce else "rust", witness.get("project_id_type"),
+                                              witness["project_storage_id_type"], witness["migration_count"],
+                                              witness["migration_latest"])):
+            return "Wrong or incomplete project_id_type or migration history for copy origin"
+    elif witness.get("project_id_type") != ("bigint" if from_ce else "uuid"):
+        return "Wrong project_id_type for legacy copy origin"
+    if witness.get("sqlx_table_before") is not (label == "C"):
         return "Wrong or missing sqlx_table_before for copy origin"
     foreign = "source_postgres" if from_ce else "sqlx_table_after"
     if foreign in witness:
@@ -172,6 +197,31 @@ def copy_error(label, witness):
     return None
 
 
+def _replay_copy_error(label, runs):
+    witness = runs[label].get("witness")
+    if reason := copy_error(label, witness):
+        return reason
+    origin = "ce" if label == "B" else "rust"
+    seed = runs.get(origin, {})
+    if "runtime" not in seed:
+        return None
+    runtime = seed["runtime"]
+    pg = runtime.get("postgres") if isinstance(runtime, dict) else None
+    if (not isinstance(pg, dict) or runtime.get("origin") != origin
+            or pg.get("projects") is not True or pg.get("successful") is not True
+            or not valid_project_identity(origin, pg.get("project_id_type"), pg.get("project_storage_id_type"),
+                                          pg.get("migrations"), pg.get("latest"))):
+        return "Invalid runtime for copy origin"
+    version = witness["postgres" if label == "B" else "source_postgres"]
+    if (type(pg.get("server_version_num")) is not int or str(pg["server_version_num"]) != version
+            or pg["project_id_type"] != witness["project_id_type"]
+            or pg.get("project_storage_id_type") != witness.get("project_storage_id_type")
+            or ("migration_count" in witness and
+                (pg["migrations"], pg["latest"]) != (witness["migration_count"], witness["migration_latest"]))):
+        return "Copy does not match the origin database"
+    return None
+
+
 def _pair(phase, runs, expected, differences):
     left, right = PAIRS[phase]
     a, b = runs.get(left, {}), runs.get(right, {})
@@ -179,7 +229,7 @@ def _pair(phase, runs, expected, differences):
     cases = {}
     eligible = {label for label, run in ((left, a), (right, b))
                 if run.get("started") is True
-                and (phase != "replay" or not copy_error(label, run.get("witness")))}
+                and (phase != "replay" or not _replay_copy_error(label, runs))}
     ready = len(eligible) == 2
     for name in sorted(set(expected) | a.get("cases", {}).keys() | b.get("cases", {}).keys()):
         record = {}
@@ -521,7 +571,7 @@ def report(data, outdir):
         if "mr_followup" in raw.get(label, {}):
             runs[label]["mr_followup"] = _mr_followup(raw[label]["mr_followup"])
     for label in PAIRS["replay"]:
-        if runs[label]["startup"] == "started" and (reason := copy_error(label, raw[label].get("witness"))):
+        if runs[label]["startup"] == "started" and (reason := _replay_copy_error(label, raw)):
             runs[label]["errors"].append(reason)
     if runs["C"]["startup"] == "started" and not active_record_confirmed(raw["C"]):
         runs["C"]["errors"].append("ActiveRecord read and write probes must both complete")

@@ -1,23 +1,23 @@
 # shellcheck shell=bash
-# Sourced by test-schema.sh for the isolated 387, 399 and 400 databases.
+# Sourced by test-schema.sh for the isolated databases.
 set -euo pipefail
 [[ ${BASH_SOURCE[0]} != "$0" ]] || exit 2
-[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 ) &&
+[[ ( $PGDATABASE == late_state || $PGDATABASE == current_399 || $PGDATABASE == current_400 || $PGDATABASE == current_403 ) &&
    $(source_sql -c 'SHOW data_directory') == "${root:?}/db" ]]
 source_sql <<'SQL'
 INSERT INTO accounts(username,token_digest) VALUES ('reader',sha256(gen_random_uuid()::text::bytea));
-INSERT INTO projects(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','e7aabbccdd-git',true);
+INSERT INTO :"native_projects"(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','e7aabbccdd-git',true);
 INSERT INTO members(project_id,username,role,created_by_id)
-SELECT p.id,'reader','reader',a.api_id FROM projects p JOIN accounts a ON p.owner=a.username;
-INSERT INTO wiki_commits(project_id,sha) SELECT id,repeat('a',40) FROM projects;
+SELECT p.id,'reader','reader',a.api_id FROM :"native_projects" p JOIN accounts a ON p.owner=a.username;
+INSERT INTO wiki_commits(project_id,sha) SELECT id,repeat('a',40) FROM :"native_projects";
 INSERT INTO wiki_edits(seq,project_id,file_path,slug,page_id,title,format,content,front_matter,removed)
 SELECT seq,project_id,'Guide.md','Guide',nextval('wiki_page_ids'),'Guide','markdown','Review steps','{}',false
 FROM wiki_commits;
-INSERT INTO issues(project_id,iid,title,author) SELECT id,1,'Issue',owner FROM projects;
+INSERT INTO issues(project_id,iid,title,author) SELECT id,1,'Issue',owner FROM :"native_projects";
 INSERT INTO reviews(id,project_id,iid,title,author,source_branch,target_branch)
-SELECT gen_random_uuid(),id,1,'Review',owner,'topic','main' FROM projects;
+SELECT gen_random_uuid(),id,1,'Review',owner,'topic','main' FROM :"native_projects";
 INSERT INTO project_webhooks(project_id,url,pipeline_events,enable_ssl_verification,issues_events)
-SELECT id,'http://127.0.0.1:39623/issue',false,true,true FROM projects;
+SELECT id,'http://127.0.0.1:39623/issue',false,true,true FROM :"native_projects";
 INSERT INTO project_webhook_events(hook_id,url,trigger,request_headers,request_data,response_headers,
                                    response_body,execution_duration,response_status)
 SELECT h.id,h.url,'issue_hooks','{"Idempotency-Key":"00000000-0000-4000-8000-000000000001","webhook-id":"00000000-0000-4000-8000-000000000001"}',
@@ -27,13 +27,13 @@ INSERT INTO delivery_effects(destination,queue_id,source_id,object_kind,object_i
 SELECT 'project_hook',1,'00000000-0000-4000-8000-000000000001','issue_hooks',id,
     sha256(convert_to(format('{"object_attributes":{"id":%s,"title":"Issue"}}',id),'UTF8')),
     'delivered','200' FROM issues;
-INSERT INTO projects(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','e7aabbccdd-ci',true);
+INSERT INTO :"native_projects"(id,owner,name,ready) VALUES (gen_random_uuid(),'tester','e7aabbccdd-ci',true);
 INSERT INTO delivery_effects(destination,queue_id,source_id,object_kind,object_id,payload_sha256,state,receipt)
 SELECT 'project_hook',2,'00000000-0000-4000-8000-000000000002','push_hooks',api_id,
-    sha256('push'::bytea),'delivered','200' FROM projects WHERE name='e7aabbccdd-ci';
+    sha256('push'::bytea),'delivered','200' FROM :"native_projects" WHERE name='e7aabbccdd-ci';
 INSERT INTO ci_pipelines(iid,project_id,sha,branch,actor,status,source,checkout_id)
 SELECT 1,id,repeat('c',40),'main','tester','success','api',gen_random_uuid()
-FROM projects WHERE name='e7aabbccdd-ci';
+FROM :"native_projects" WHERE name='e7aabbccdd-ci';
 SQL
 export CHECKPOINT=$root
 export E7_LABEL=e7aabbccdd
@@ -43,9 +43,9 @@ SELECT json_agg(json_build_object('object_kind',object_kind,'object_id',object_i
     'project_id',p.api_id,'payload_sha256',encode(payload_sha256,'hex'),
     'journal_sha256',CASE WHEN queue_id=1 THEN :'journal' END,
     'commit_sha',CASE WHEN queue_id=2 THEN repeat('c',40) END) ORDER BY queue_id)
-FROM delivery_effects JOIN projects p ON p.name=CASE WHEN queue_id=2 THEN 'e7aabbccdd-ci' ELSE 'e7aabbccdd-git' END;
+FROM delivery_effects JOIN :"native_projects" p ON p.name=CASE WHEN queue_id=2 THEN 'e7aabbccdd-ci' ELSE 'e7aabbccdd-git' END;
 SQL
-git_id=$(source_sql -c "SELECT id FROM projects WHERE name='e7aabbccdd-git'")
+git_id=$(source_sql -c "SELECT id FROM $native_projects WHERE name='e7aabbccdd-git'")
 wiki_head=$(source_sql -c 'SELECT sha FROM wiki_commits')
 if [[ $PGDATABASE != late_state ]]; then
     source tools/e8/test-current-state.sh

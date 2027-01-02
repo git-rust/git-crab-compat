@@ -39,6 +39,7 @@ class JoinedStartup(unittest.TestCase):
         files = [schema.HERE / n for n in ("schema.py", "schema_inventory.sql", "snapshot.py")]
         comparison = dict(metadata=dict(meta, migrations_tree="2"*40,
                                         driver_files={p.name: ledger.digest(p.read_bytes()) for p in files}),
+                          mapping_version=1, mappings=fixture.mappings,
                           sql_shapes=schema.PROBES, read_only_prepare={
                               side: dict.fromkeys(schema.PROBES, "prepared") for side in ("ce", "rust")})
         files.extend([Path(direct_b.__file__), Path(direct_b.exchange.__file__)])

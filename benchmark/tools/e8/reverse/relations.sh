@@ -15,13 +15,14 @@ for kind in git registry ui ci; do
         | [.key,$p.id,$p.path] | @tsv' "$kind.map"
 done | cmp - projects >&2
 source_sql >links.source <<'SQL'
+SELECT CASE WHEN max(version)=403 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 SELECT json_build_object(
  'users',(SELECT json_agg(json_build_object('name',a.username,'id',a.api_id,'namespace',n.id) ORDER BY a.api_id)
           FROM accounts a JOIN namespaces n ON n.personal_owner=a.username JOIN namespace_routes r
              ON r.namespace_id=n.id AND r.full_path=n.full_path WHERE n.kind='user'),
  'keys',(SELECT json_agg(json_build_object('name',username,'id',id,'api',api_id,'title',title) ORDER BY api_id) FROM ssh_keys),
  'projects',(SELECT json_agg(json_build_object('uuid',p.id,'path',r.full_path,'namespace',p.namespace_id,'api_id',p.api_id) ORDER BY p.api_id)
-          FROM projects p JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name),
+          FROM :"native_projects" p JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name),
  'release',(SELECT json_build_object('id',id,'api',api_id,'author',author,'project',project_id,'sha',commit_sha) FROM project_releases),
  'upload',(SELECT json_build_object('id',id,'owner',uploaded_by,'project',project_id) FROM project_uploads),
  'snippet',(SELECT json_build_object('id',id,'repo',repo_id,'project',project_id,'owner',owner) FROM snippets),

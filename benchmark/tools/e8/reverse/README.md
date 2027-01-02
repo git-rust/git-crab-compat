@@ -6,17 +6,29 @@ E7 projects and the loopback integration. Supply the original Forge SQL
 dump and matching archive from the same fenced run. The converter reads
 no request log. Production data and other source shapes remain unsupported.
 
-The candidate check accepts ordered SQLx histories ending at 284–311 or
-315–320 and the exact migration trees for 387, 395, 399 and 400. Before replay,
-the converter compares each SQLx checksum with its file in the linked GitCrab checkout.
-For these four trees it also checks a pinned digest of every version and SHA-384
-checksum in order. The histories contain 336, 343, 347 and 348 rows respectively.
-Migration 393 is absent.
+SQLx 403 starts on an empty database. The linked GitCrab checkout must
+contain exactly `0401_schema.sql`, `0402_integrity.sql` and
+`0403_defaults.sql` in its pinned migration tree. Before replay, the
+converter compares each applied SHA-384 checksum with its source file and
+checks the pinned digest of the ordered version and checksum pairs.
+An old history, a partial baseline or a mixture of the two blocks replay.
+For 403, the converter reads repository UUIDs and paths through
+`forge_projects`. It checks them against `projects.storage_id` and
+`projects.path` and verifies the numeric project and issue author IDs.
+The high-water mark comes from `projects_id_seq`.
+
+For historical candidates, the converter accepts complete SQLx histories
+ending at 284–311 or 315–320. It also checks the exact migration trees
+and ordered digests for 387, 395, 399 and 400 with 336, 343, 347 and
+348 rows respectively. Migration 393 is absent.
 
 Run `FORGE_BIN=/absolute/path/to/forge-server bash tools/e8/test-schema.sh`
-against a build of this revision. The test restores separate 387 and 399
-fixtures and adds a 400 fixture when the checkout includes migration 400.
-It checks each existing prefix from 383 through the selected version and rejects
+against a build of the linked revision. On 403 the test checks a second
+startup against the same ledger and verifies that a changed checksum
+or an old migration prevents startup without changing the ledger.
+On 399 and 400 it restores separate 387 and 399 fixtures and adds a 400
+fixture when the checkout includes migration 400. It checks each existing
+prefix from 383 through the selected historical version and rejects
 failed migrations, incorrect checksums and a missing 363, even when both
 the dump and the checkout omit it.
 
@@ -28,7 +40,8 @@ link. It also checks the namespace runner defaults. This dump exercises
 GitCrab recovery and must fail the CE replay checks. An actual CE restart
 and a second workload round remain necessary to measure compatibility.
 
-Migration 302 adds resumable migration state. With PostgreSQL 17 and Python 3 on PATH,
+Migration 302 adds resumable migration state. On a historical checkout
+with PostgreSQL 17 and Python 3 on PATH,
 run `bash tools/e8/test-schema.sh --fixture-302` from `benchmark/`.
 The test applies the 0302 DDL in a temporary cluster on a private Unix
 socket and simulates SQLx history with the repository migration digests.
@@ -41,7 +54,7 @@ At 303–311 the converter also checks each affected table from its migration
 onward. Account imports, commit comments, issue and snippet notes, review
 note awards, resource events, review context commits, label subscriptions
 and release milestone links must have empty tables. A missing table blocks
-conversion. The full schema test checks all nine boundaries.
+conversion. The historical schema test checks all nine boundaries.
 
 Versions 312–314 have no migration files. Starting at 315, pipeline names
 must be null. Starting at 316, job erasure timestamps must be null too.
@@ -53,12 +66,13 @@ From 319 onward it checks that the sole live `Guide.md` edit belongs to the
 Git project and matches the wiki's `main` commit. Both the Git blob and the
 Markdown row must contain the exact round A text before replay. The Reporter must read the same
 `Guide` slug on CE. At 320, reject any project stars, including those
-without a known date. On 387, 395, 399 and 400, check daily fetch counts across all dates, including
+without a known date. On 387, 395, 399, 400 and 403, check daily fetch counts across all dates, including
 projects with no rows. Refuse values outside the positive CE integer range.
 The reverse procedure verifies the project and namespace mapping before
 writing counts and checks them again after restart.
 
-Run `bash tools/e8/test-early-state.sh` for the individual 321–341 boundaries.
+Use a historical checkout for the individual 321–341 boundaries in
+`bash tools/e8/test-early-state.sh` and the migration-specific tests below.
 
 For SQLx 323 and 327, point `psql` at a disposable PostgreSQL 17 database.
 From `benchmark/`, run [the note ID checks](../test-reverse-note-ids.sh)
@@ -87,7 +101,7 @@ reserved IDs and digests. A missing row, a changed digest or a
 query error requires investigation before replay. These checks cover source
 snapshots. Verify the mapped values separately on CE after restart.
 
-Schemas 387, 395, 399 and 400 require local histories, default runner policy and an exact
+Schemas 387, 395, 399, 400 and 403 require local histories, default runner policy and an exact
 receipt for the issue hook and the temporary push hook. Retain the private
 `forge-deliveries.json` generated by the paired driver with its checksums.
 A missing receipt, a pending or uncertain claim, a changed
@@ -96,32 +110,32 @@ conversion. A null MR description must survive as null. The conversion never
 replays the delivered hook. Its CE history and the unsent mail are checked
 again after restart.
 
-On 395, 399 and 400, keep access requests enabled for all projects and namespaces.
+On 395, 399, 400 and 403, keep access requests enabled for all projects and namespaces.
 Each project must enable source branch removal after merge and group
 runners, with `skip_branch_pipelines_for_mrs` set to false. Both
 `membership_requests` and `project_repository_health` must exist and be
 empty. Every CI job must have `services = []` and `retry_remaining = 0`.
 The converter rejects other values before replay.
 
-Schemas 399 and 400 also require empty `project_avatars`, `review_work_items`,
+Schemas 399, 400 and 403 also require empty `project_avatars`, `review_work_items`,
 `project_group_links` and `wiki_activity` tables. The converter cannot
 recreate those records on CE. A missing table or missing group link
 creation column also stops replay. Versions 396–398 remain unsupported.
 
-On 400, `namespaces.default_branch_name` must be nullable `text` with no
+On 400 and 403, `namespaces.default_branch_name` must be nullable `text` with no
 default and a validated `CHECK (char_length(default_branch_name) <= 255)`.
 Every row must contain `NULL` in this column. The converter rejects any
 branch name, including the empty string.
 
-For each of the four accounts, 395, 399 and 400 require finite creation and update
+For each of the four accounts, 395, 399, 400 and 403 require finite creation and update
 times with `updated_at >= created_at`. The converter copies
 `accounts.updated_at` to CE's `users.updated_at` in UTC with microsecond
 precision. Retries and post-restart checks compare the recorded value
 without rewriting it. On 387 the converter leaves CE's `users.updated_at`
 unchanged.
 
-Only complete migration histories are supported. Upgrade snapshots missing
-296–299 before recording a new checkpoint. The converter rejects issue start
+Only complete migration histories are supported. Historical snapshots missing
+296–299 need a complete history before recording a new checkpoint. The converter rejects issue start
 dates introduced by migration 300. Migration 301 adds reviewer notifications.
 
 Restore issue and merge request estimates only after four confirmed creates

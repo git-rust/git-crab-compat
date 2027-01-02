@@ -19,7 +19,7 @@ else
     [[ $# == 0 ]]
     schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success')
     check_schema_version "$schema"
-    if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 ]]; then require_parked_slot; fi
+    if [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 403 ]]; then require_parked_slot; fi
     accounts=$(source_sql -c 'SELECT json_agg(json_build_object(
         $$username$$,username,$$name$$,coalesce(display_name, username),$$email$$,primary_email,
         $$admin$$,instance_admin,$$blocked$$,blocked,$$bot$$,resource_bot,$$external$$,external)) FROM accounts')
@@ -98,7 +98,7 @@ for kind in git registry ui ci; do
     project=$(source_sql -v path="$E7_LABEL-$kind" <<'SQL'
 SELECT json_build_object('name',name,'display',coalesce(display_name,name),'uuid',id,'owner',owner,
     'description',description,'api_id',api_id,'visibility',visibility,'branch',default_branch)
-FROM projects WHERE name=:'path' AND ready AND NOT archived AND deletion_marked_at IS NULL
+FROM :"native_projects" WHERE name=:'path' AND ready AND NOT archived AND deletion_marked_at IS NULL
 SQL
     )
     path=$(jq -er --slurpfile users "$CE_REVERSE_CREDS" 'select(.visibility=="private" and
@@ -106,7 +106,7 @@ SQL
     if [[ ! -s $kind.project ]]; then
         jq --arg schema "$schema" '
             {name:.display,path:.name,description,visibility,auto_devops_enabled:false,builds_access_level:"disabled"}
-            + if $schema=="395" or $schema=="399" or $schema=="400" then {remove_source_branch_after_merge:true} else {} end' <<<"$project" |
+            + if $schema=="395" or $schema=="399" or $schema=="400" or $schema=="403" then {remove_source_branch_after_merge:true} else {} end' <<<"$project" |
             api owner POST projects --json @- > "$kind.project"
     fi
     id=$(jq -er '.id' "$kind.project")

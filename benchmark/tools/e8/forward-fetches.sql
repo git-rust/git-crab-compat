@@ -5,7 +5,7 @@ LOCK TABLE project_daily_fetches IN SHARE ROW EXCLUSIVE MODE;
 CREATE TEMP TABLE fetch_projects ON COMMIT DROP AS
 SELECT p.id,p.api_id FROM jsonb_each_text(:'projects'::jsonb) expected
 JOIN gitlab_repository_import_projects m ON m.source_id=expected.value::bigint AND m.source_instance=:'label'
-JOIN projects p ON p.id=m.target_project AND p.api_id=m.source_id AND p.name=:'label'||'-'||expected.key
+JOIN :"native_projects" p ON p.id=m.target_project AND p.api_id=m.source_id AND p.name=:'label'||'-'||expected.key
 JOIN namespaces n ON n.id=p.namespace_id AND n.kind='user' AND n.personal_owner=p.owner AND n.full_path=p.owner
 JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name
 WHERE p.ready AND p.owner=:'counts'::jsonb->>'owner' AND jsonb_typeof(:'counts'::jsonb->'counts')='array';

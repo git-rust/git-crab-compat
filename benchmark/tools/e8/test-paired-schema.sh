@@ -17,7 +17,7 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 {383..386} {388..394} {396..398} 401; do
+for version in 312 313 314 321 {383..386} {388..394} {396..398} 401 402 404; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
@@ -26,6 +26,70 @@ done
 # known migration sequence separately from the supported replay boundary.
 printf '%s\n' "$driver"/../../migrations/*.sql | awk -F/ '{print $NF+0}' >versions
 latest=$(tail -n1 versions)
+# Model a restored ledger that agrees with the checkout even after a substitution.
+check_pinned_history() (
+    local version=$1 count=$2 file=$3
+    local rows
+    source_sql() { cat <<<"$rows"; }
+    rows=$(LC_ALL=C sha384sum migrations/*.sql | awk -F '[ /]+' '{print $3+0, $1}')
+    [[ $(check_sqlx_history migrations "$version") -eq $count ]]
+    if [[ $version == 403 ]]; then
+        local good=$rows change
+        for change in '1s/^401 /400 /' '2d' '2s/ .*/ /' '2s/ .*/ wrong/' '3p'; do
+            rows=$(sed "$change" <<<"$good")
+            if check_sqlx_history migrations 403 2>error; then exit 1; fi
+            grep -Fq 'history does not match' error
+        done
+        rows=$good
+        [[ $(check_sqlx_history migrations 403) -eq 3 ]]
+    fi
+    printf '\n' >>"$file"
+    rows=$(LC_ALL=C sha384sum migrations/*.sql | awk -F '[ /]+' '{print $3+0, $1}')
+    if check_sqlx_history migrations "$version" 2>error; then exit 1; fi
+    grep -Fxq "Unexpected SQLx $version checksums" error
+)
+
+# Use tree IDs for candidate histories and a separate commit for the driver.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+git -C server init -q --object-format=sha1
+if [[ $latest == 403 ]]; then
+    check_sqlx_prefix 403 <versions
+    for sequence in '400' '401 402' '401 403' '402 401 403' '401 401 403' '400 401 402 403' '401 402 403 404'; do
+        if check_sqlx_prefix 403 < <(tr ' ' '\n' <<<"$sequence") 2>error; then
+            echo "Accepted invalid baseline sequence $sequence" >&2
+            exit 1
+        fi
+        grep -Fxq 'Expected SQLx migrations 401, 402, 403.' error
+    done
+    cp "$driver"/../../migrations/*.sql migrations/
+    git -C server add migrations
+    pinned=$(git -C server write-tree)
+    check_candidate_schema "$pinned" --require-local
+    # Exercise build/receipt mismatches with two revisions of the same schema.
+    touch server/README
+    git -C server add README
+    older=$(git -C server write-tree)
+    current=$pinned
+    supported=("$pinned" "$older")
+    check_pinned_history 403 3 migrations/0402_integrity.sql
+    git -C server add migrations
+    altered=$(git -C server write-tree)
+    git -C server restore --source="$pinned" --staged --worktree -- migrations
+    mv migrations/0402_integrity.sql migrations/0402_other.sql
+    git -C server add migrations
+    renamed=$(git -C server write-tree)
+    git -C server restore --source="$pinned" --staged --worktree -- migrations
+    touch migrations/0400_group_default_branch.sql
+    git -C server add migrations
+    mixed=$(git -C server write-tree)
+    touch migrations/0404_future.sql
+    git -C server add migrations
+    future=$(git -C server write-tree)
+    git -C server restore --source="$pinned" --staged --worktree -- migrations
+    invalid=("$altered" "$renamed" "$mixed" "$future")
+    reasons=('Unexpected SQLx 403 migration tree' 'Unexpected SQLx 403 migration tree'
+             'Unexpected SQLx 403 migration tree' 'Unsupported SQLx migration 404')
+else
 [[ $latest == 399 || $latest == 400 ]]
 sed '${ /^400$/d; }' versions >complete
 [[ $(wc -l <complete) -eq 347 ]]
@@ -57,21 +121,6 @@ grep -Fxq 'Expected 285 migrations through 311, found 284.' error
 if check_schema_version '' 2>error; then exit 1; fi
 grep -Fxq 'No valid SQLx migration version found.' error
 
-# Model a restored ledger that agrees with the checkout even after a substitution.
-check_pinned_history() (
-    local version=$1 count=$2 file=$3
-    source_sql() {
-        LC_ALL=C sha384sum migrations/*.sql | awk -F '[ /]+' '{print $3+0, $1}'
-    }
-    [[ $(check_sqlx_history migrations "$version") -eq $count ]]
-    printf '\n' >>"$file"
-    if check_sqlx_history migrations "$version" 2>error; then exit 1; fi
-    grep -Fxq "Unexpected SQLx $version checksums" error
-)
-
-# Use tree IDs for candidate histories and a separate commit for the driver.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-git -C server init -q --object-format=sha1
 for file in "$driver"/../../migrations/*.sql; do
     name=${file##*/}
     if (( 10#${name%%_*} <= 387 )); then cp "$file" migrations/; fi
@@ -164,6 +213,10 @@ future=$(git -C server write-tree)
 if check_candidate_schema "$future" --require-local 2>error; then exit 1; fi
 grep -Fxq 'Unsupported SQLx migration 401' error
 git -C server restore --source="$latest_tree" --staged --worktree -- migrations
+invalid=("$sparse" "$newer" "$altered" "$altered400" "$future")
+reasons=('Expected SQLx migration 315, found 316.' 'Unsupported SQLx migration 321'
+         'Unexpected SQLx 399 migration tree' 'Unexpected SQLx 400 migration tree' 'Unsupported SQLx migration 401')
+fi
 git init -q --object-format=sha1 ..
 git -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false commit --allow-empty -qm driver
 saved=$E8_LAB/a/results/input.json
@@ -195,34 +248,25 @@ for mode in '' --from-checkpoint; do
         E8_FORGE_SHA=$revision bash "$driver/paired.sh" "${args[@]}" || status=$?
         [[ $status == 42 ]]
     done
-    status=0
-    E8_FORGE_SHA=$sparse bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
-    [[ $status == 1 ]]
-    grep -Fxq 'Expected SQLx migration 315, found 316.' error
-    grep -Fq 'SQLx migration history does not match the supported GitCrab schema through 320' error
-    status=0
-    E8_FORGE_SHA=$newer bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
-    if [[ $status != 1 ]] || ! grep -q 'Unsupported SQLx migration 321' error; then
-        echo "Expected schema 321 to stop before lab setup (status $status)" >&2
-        exit 1
-    fi
-    status=0
-    E8_FORGE_SHA=$altered bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
-    [[ $status == 1 ]]
-    grep -Fxq 'Unexpected SQLx 399 migration tree' error
-    status=0
-    E8_FORGE_SHA=$altered400 bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
-    [[ $status == 1 ]]
-    grep -Fxq 'Unexpected SQLx 400 migration tree' error
-    status=0
-    E8_FORGE_SHA=$future bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
-    [[ $status == 1 ]]
-    grep -Fxq 'Unsupported SQLx migration 401' error
+    for i in "${!invalid[@]}"; do
+        status=0
+        E8_FORGE_SHA=${invalid[i]} bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
+        [[ $status == 1 ]]
+        grep -Fxq "${reasons[i]}" error
+        if [[ $latest != 403 && $i == 0 ]]; then
+            grep -Fq 'SQLx migration history does not match the supported GitCrab schema through 320' error
+        fi
+    done
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
-[[ $status == 42 ]]
-grep -q 'Schema check deferred' error
+if [[ $latest == 403 ]]; then
+    [[ $status == 1 ]]
+    grep -Fq 'Candidate migrations unavailable locally' error
+else
+    [[ $status == 42 ]]
+    grep -q 'Schema check deferred' error
+fi
 
 for revision in "${supported[@]}"; do
     E8_FORGE_SHA=$revision bash "$driver/paired.sh" --check-candidate
@@ -276,14 +320,10 @@ HELP_STATUS=1 reject_candidate
 REBUILD=1 reject_candidate
 grep -Fq 'server build' error
 cp original-server "$FORGE_BIN"
-E8_FORGE_SHA=$sparse reject_candidate
-E8_FORGE_SHA=$newer reject_candidate
-E8_FORGE_SHA=$altered reject_candidate
-grep -Fxq 'Unexpected SQLx 399 migration tree' error
-E8_FORGE_SHA=$altered400 reject_candidate
-grep -Fxq 'Unexpected SQLx 400 migration tree' error
-E8_FORGE_SHA=$future reject_candidate
-grep -Fxq 'Unsupported SQLx migration 401' error
+for i in "${!invalid[@]}"; do
+    E8_FORGE_SHA=${invalid[i]} reject_candidate
+    grep -Fxq "${reasons[i]}" error
+done
 E8_FORGE_SHA=0000000000000000000000000000000000000000 reject_candidate
 grep -Fq 'Candidate migrations unavailable locally. Fetch the server revision' error
 

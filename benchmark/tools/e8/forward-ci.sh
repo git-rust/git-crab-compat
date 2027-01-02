@@ -58,12 +58,13 @@ verify_rows() {
     (cd "$work" && sha256sum --quiet -c SHA256SUMS)
     [[ $(grep -Exc '^[0-9a-f]{64}  pipelines$' "$work/SHA256SUMS") == 1 ]]
     db -v project="$project" -v label="$E7_LABEL" <<'SQL' > "$work/target"
+SELECT CASE WHEN max(version)=403 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 -- A successful subset would hide runnable work on the restored instance.
 WITH imported AS (
     SELECT p.id,p.iid,p.sha,p.before_sha,p.branch AS ref,p.tag,p.protected_ref AS protected,
         CASE p.source WHEN 'api' THEN 5 WHEN 'push' THEN 1 END AS source,
         r.api_id AS project_id,u.source_user AS user_id,m.source_partition AS partition_id,m.job_ids
-    FROM ci_pipelines p JOIN projects r ON r.id=p.project_id AND r.api_id=:'project'
+    FROM ci_pipelines p JOIN :"native_projects" r ON r.id=p.project_id AND r.api_id=:'project'
     JOIN gitlab_ci_pipeline_imports m ON m.source_instance=:'label' AND m.source_project=r.api_id
         AND m.pipeline_id=p.id AND m.source_id=p.id
     JOIN gitlab_account_imports u ON u.source_instance=m.source_instance AND u.username=p.actor
@@ -83,7 +84,7 @@ HAVING count(*)=44 AND count(a.job_id)=22 AND (SELECT count(*) FROM imported)=22
     AND (SELECT count(*) FROM ci_pipelines)=22 AND (SELECT count(*) FROM ci_jobs)=44
     AND (SELECT count(*) FROM ci_job_artifacts)=22 AND (SELECT count(*) FROM gitlab_ci_pipeline_imports)=22
     AND (SELECT count(*) FROM ci_pipeline_counters)=1
-    AND EXISTS (SELECT FROM ci_pipeline_counters c JOIN projects r ON r.id=c.project_id
+    AND EXISTS (SELECT FROM ci_pipeline_counters c JOIN :"native_projects" r ON r.id=c.project_id
         WHERE r.api_id=:'project' AND c.last_iid=(SELECT max(iid) FROM imported));
 SQL
     jq -e --slurpfile actual "$work/target" --slurpfile source "$work/pipelines" \

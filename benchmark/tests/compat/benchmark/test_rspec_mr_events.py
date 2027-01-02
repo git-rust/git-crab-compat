@@ -37,6 +37,17 @@ def complete():
 
 
 class Events(unittest.TestCase):
+    def test_snapshot_resolves_the_rest_id_before_joining_project_events(self):
+        row, expected, _ = fixture()
+        for relation in ("public.projects", "public.forge_projects"):
+            result = SimpleNamespace(stdout=events.ledger.encode(expected))
+            with (patch.object(events.schema, "project_relation", return_value=relation),
+                  patch.object(events.subprocess, "run", return_value=result) as command):
+                self.assertEqual(events.snapshot({"DATABASE_URL": "fixture"}, row), expected)
+                sql = command.call_args.kwargs["input"].decode()
+                self.assertIn(f"SELECT id,api_id FROM {relation} WHERE api_id=:'pid'::bigint", sql)
+                self.assertIn("c.project_id=p.id", sql)
+
     def test_upstream_cases(self):
         report = complete()
         self.assertEqual(len(report["cases"]), 10)

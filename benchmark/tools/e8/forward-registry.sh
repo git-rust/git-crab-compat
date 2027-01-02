@@ -62,9 +62,11 @@ target=(--owner "$owner" --name "$name" --source-project "$id")
     --registry-repositories "$work/repos" > "$work/policy.json"
 "$FORGE_BIN" import-generic-packages "${target[@]}" --source "$work/packages" --files "$work/files" \
     --users "$E8_OUTPUT/users.tsv" --source-instance "$E7_LABEL" > "$work/map.json"
+source "$(dirname "$0")/project-sequence.sh"
+native_projects=$(native_project_relation "${sql[@]}")
 "${sql[@]}" -F $'\t' -c "SELECT p.version,encode(sha256(f.data),'hex')
     FROM generic_packages p JOIN generic_package_files f ON p.id=f.package_id
-    JOIN projects pr ON pr.id=p.project_id WHERE pr.api_id=$id AND pr.visibility='private'
+    JOIN $native_projects pr ON pr.id=p.project_id WHERE pr.api_id=$id AND pr.visibility='private'
     ORDER BY p.version COLLATE \"C\"" | cmp "$work/files.tsv" - >&2
 cp "$work/files.tsv" "$root/files"
 cp "$work/map.json" "$root/map.json"

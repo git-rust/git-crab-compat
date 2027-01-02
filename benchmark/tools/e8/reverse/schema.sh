@@ -2,14 +2,14 @@
 check_schema_version() {
     local version=$1
     case $version in
-        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399|400) ;;
+        28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320|387|395|399|400|403) ;;
         *)
             if [[ $version =~ ^[0-9]+$ ]]; then
                 echo "Unsupported SQLx migration $version" >&2
             else
                 echo 'No valid SQLx migration version found.' >&2
             fi
-            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399 or 400.' >&2
+            echo 'Reverse conversion requires a complete SQLx history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400 or 403.' >&2
             return 1 ;;
     esac
 }
@@ -20,7 +20,7 @@ check_candidate_schema() {
     local revision=$1 files version versions
     [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid E8_FORGE_SHA' >&2; return 1; }
     if ! files=$(GIT_NO_LAZY_FETCH=1 git -C server ls-tree --name-only "$revision:migrations" 2>/dev/null); then
-        if [[ ${2:-} == --require-local ]]; then
+        if [[ ${2:-} == --require-local || -f migrations/0403_defaults.sql ]]; then
             echo 'Candidate migrations unavailable locally. Fetch the server revision in the GitCrab checkout before preparing the lab.' >&2
             return 1
         fi
@@ -38,6 +38,7 @@ check_candidate_schema() {
             395:a3f1e6bbc79dba8e37b0745b9ad778d13217ea35) ;;
             399:2f00e67e3423e67d8c10a8269d0050c4f15f7163) ;;
             400:03f7786c88ff1463ac928dc6d852d6fbcb25ecd8) ;;
+            403:fb6855a40b1f622d3c50633dc36ef0bbc6c74310) ;;
             *) echo "Unexpected SQLx $version migration tree" >&2; return 1 ;;
         esac
     fi
@@ -49,6 +50,11 @@ check_candidate_schema() {
 
 check_sqlx_prefix() {
     local version=$1
+    if [[ $version == 403 ]]; then
+        awk '$1 !~ /^40[123]$/ || $1 != 400 + NR { bad=1 }
+             END { if (bad || NR != 3) { print "Expected SQLx migrations 401, 402, 403."; exit 1 } }' >&2
+        return
+    fi
     # Pin the complete historical prefix even if both copies omit a file.
     # Integrity checks include the current dump even when replay is unsupported.
     local prefix=$((version < 311 ? version : 311))
@@ -160,11 +166,11 @@ SQL
     if (( version > 320 )); then
         check_early_state "$version" || return 1
         check_late_state || return 1
-        if [[ $version == 395 || $version == 399 || $version == 400 ]]; then
+        if [[ $version == 395 || $version == 399 || $version == 400 || $version == 403 ]]; then
             check_current_state || return 1
         fi
     fi
-    if [[ $version == 400 ]]; then
+    if [[ $version == 400 || $version == 403 ]]; then
         local valid
         valid=$(source_sql <<'SQL'
 SELECT EXISTS (
@@ -176,7 +182,7 @@ SELECT EXISTS (
 );
 SQL
         ) || return 1
-        [[ $valid == t ]] || { echo 'Invalid SQLx 400 namespaces.default_branch_name column' >&2; return 1; }
+        [[ $valid == t ]] || { echo "Invalid SQLx $version namespaces.default_branch_name column" >&2; return 1; }
         empty=$(source_sql -c 'SELECT NOT EXISTS (
             SELECT FROM public.namespaces WHERE default_branch_name IS NOT NULL)') || return 1
         [[ $empty == t ]] || { echo 'Cannot replay namespaces.default_branch_name on CE' >&2; return 1; }
@@ -187,6 +193,13 @@ SQL
 # Every recorded migration counts, including failures above the last success.
 check_sqlx_history() {
     local dir=$1 version=$2 expected actual
+    if [[ $version == 403 ]]; then
+        local file files=("$dir"/*.sql)
+        [[ ${#files[@]} == 3 ]] || return 1
+        for file in "$dir"/{0401_schema,0402_integrity,0403_defaults}.sql; do
+            [[ -f $file && ! -L $file ]] || return 1
+        done
+    fi
     expected=$(cd "$dir" && LC_ALL=C sha384sum [0-9][0-9][0-9][0-9]_*.sql |
         awk -v end="$version" '
             {v=substr($2,1,4)+0}
@@ -198,7 +211,7 @@ check_sqlx_history() {
         echo "SQLx migration history does not match the supported GitCrab schema through $version." >&2
         return 1
     fi
-    if [[ $version == 387 || $version == 395 || $version == 399 || $version == 400 ]]; then
+    if [[ $version == 387 || $version == 395 || $version == 399 || $version == 400 || $version == 403 ]]; then
         local digest
         digest=$(sha256sum <<<"$expected") || return 1
         case "$version:${digest%% *}" in
@@ -206,6 +219,7 @@ check_sqlx_history() {
             395:d2c643c5049b1d94ddfe8277c70128fbd1a8581538ebe27a176d7f8133909996) ;;
             399:f7c67ce52e931e20be50aabb83c5bfb151e4f82c333917a31659651387723ef3) ;;
             400:521509d4d9bf557cef223b682b8793aac2b464c3808779277169083bfee3ebde) ;;
+            403:b401787677da964f9ba24fa33981a0edfab038b8acfc237c6a5e9d1830af25a0) ;;
             *) echo "Unexpected SQLx $version checksums" >&2; return 1 ;;
         esac
     fi

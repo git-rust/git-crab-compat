@@ -52,6 +52,31 @@ class Allocation(unittest.TestCase):
             with self.assertRaises(snapshot.CheckpointError):
                 allocation.identities([dict(actors[0], **{key: value}), actors[1]])
 
+    def test_project_sequence_follows_the_numeric_column_of_each_profile(self):
+        for profile, column in (("legacy_0239", "api_id"), ("baseline_401_403", "id")):
+            sequence = f"public.projects_{column}_seq"
+            rows = [[dict(relation=sequence)], [dict(last_value=44, is_called=True)]]
+            with patch.object(allocation.migration, "records", side_effect=rows) as records:
+                self.assertEqual(allocation.next_project({}, profile), 45)
+                self.assertIn(f"pg_get_serial_sequence('public.projects','{column}')", records.call_args_list[0].args[1])
+                self.assertEqual(records.call_args.args[1], f"SELECT last_value,is_called FROM {sequence}")
+        for invalid in (None, "other.projects_id_seq", "public.projects_id_seq;"):
+            with patch.object(allocation.migration, "records", return_value=[dict(relation=invalid)]) as records:
+                with self.assertRaises(snapshot.CheckpointError):
+                    allocation.next_project({}, "baseline_401_403")
+                records.assert_called_once()
+
+    def test_item_joins_use_storage_ids_and_validate_the_author_mapping(self):
+        old = allocation.item_query("legacy_0239")
+        self.assertNotIn("storage_id", old)
+        self.assertNotIn("author_id", old)
+        fresh = allocation.item_query("baseline_401_403")
+        self.assertEqual(fresh.count("storage_id AS id,id AS api_id"), 2)
+        self.assertIn("a.api_id=i.author_id", fresh)
+        self.assertIn("a.username=i.author", fresh)
+        with self.assertRaises(snapshot.CheckpointError):
+            allocation.reconcile([dict(ROWS[0], author=None), *ROWS[1:]], PROJECTS, 45)
+
     def test_project_sequence_accounts_for_is_called_and_bounds(self):
         for value, called in ((44, True), (45, False), (50, True)):
             self.assertEqual(allocation.first_project(dict(last_value=value, is_called=called)), value+int(called))

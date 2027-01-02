@@ -590,6 +590,92 @@ class Comparison(unittest.TestCase):
             self.assert_copy_blocked(label, foreign_key)
             run["witness"] = copy_witness(label)
 
+    def test_replay_distinguishes_numeric_project_ids_by_origin(self):
+        ce = self.runs["B"]["witness"]
+        ce.update(project_storage_id_type=None, rails_table_before=True, migration_count=125,
+                  migration_latest="20261112221109", migration_successful=True)
+        rust = self.runs["C"]["witness"]
+        rust.update(project_id_type="bigint", project_storage_id_type="uuid", rails_table_before=False,
+                    migration_count=3, migration_latest="403", migration_successful=True)
+        self.assertTrue(self.evaluate()["passed"])
+        for label, other in (("B", rust), ("C", ce)):
+            original = self.runs[label]["witness"]
+            self.runs[label]["witness"] = other
+            self.assert_copy_blocked(label, "copy")
+            self.runs[label]["witness"] = original
+
+    def test_gitcrab_403_origin_rejects_both_forms_of_uuid_copy(self):
+        pg = dict(project_id_type="bigint", project_storage_id_type="uuid", projects=True,
+                  migrations=3, latest="403", successful=True, server_version_num=170012)
+        self.runs["rust"]["runtime"] = dict(origin="rust", postgres=pg)
+        witness = self.runs["C"]["witness"]
+        with self.subTest(witness="legacy"):
+            self.assert_copy_blocked("C", "origin")
+        witness.update(project_storage_id_type=None, rails_table_before=False,
+                       migration_count=348, migration_latest="400", migration_successful=True)
+        with self.subTest(witness="extended"):
+            self.assert_copy_blocked("C", "origin")
+        witness.update(project_id_type="bigint", project_storage_id_type="uuid",
+                       migration_count=3, migration_latest="403")
+        self.assertTrue(self.evaluate()["passed"])
+
+    def test_copy_history_matches_the_corresponding_seed_runtime(self):
+        for origin, target, key, count, latest, version in (
+                ("ce", "B", "bigint", 2071, "20261112221109", 180007),
+                ("rust", "C", "uuid", 348, "400", 170012)):
+            pg = dict(project_id_type=key, projects=True, migrations=count, latest=latest,
+                      successful=True, server_version_num=version)
+            self.runs[origin]["runtime"] = dict(origin=origin, postgres=pg)
+            self.assertTrue(self.evaluate()["passed"])
+            witness = self.runs[target]["witness"]
+            witness.update(project_storage_id_type=None, rails_table_before=origin == "ce",
+                           migration_count=count, migration_latest=latest, migration_successful=True)
+            self.assertTrue(self.evaluate()["passed"])
+            for field, value in (("migrations", count - 1), ("latest", str(int(latest) - 1)),
+                                 ("successful", False), ("server_version_num", version + 1)):
+                with self.subTest(target=target, field=field):
+                    self.runs[origin]["runtime"]["postgres"] = dict(pg, **{field: value})
+                    self.assert_copy_blocked(target, "origin")
+            self.runs[origin]["runtime"]["postgres"] = pg
+
+    def test_numeric_gitcrab_id_requires_storage_and_complete_history(self):
+        witness = self.runs["C"]["witness"]
+        witness["project_id_type"] = "bigint"
+        self.assert_copy_blocked("C", "project_id_type")
+        witness.update(project_storage_id_type="uuid", rails_table_before=False,
+                       migration_count=3, migration_latest="403", migration_successful=True)
+        for field, values in (("project_storage_id_type", (None, "bigint")),
+                              ("migration_count", (2, 4, 3.0)),
+                              ("migration_latest", ("400", "402", "404", 403)),
+                              ("migration_successful", (False, 1)),
+                              ("rails_table_before", (True, 0))):
+            valid = witness.pop(field)
+            self.assert_copy_blocked("C", "copy")
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    witness[field] = value
+                    self.assert_copy_blocked("C", "copy")
+            witness[field] = valid
+
+    def test_native_ce_and_uuid_gitcrab_require_consistent_origin_evidence(self):
+        for label, latest in (("B", "20261112221109"), ("C", "400")):
+            witness = self.runs[label]["witness"]
+            witness.update(project_storage_id_type=None, rails_table_before=label == "B",
+                           migration_count=125, migration_latest=latest, migration_successful=True)
+            self.assertTrue(self.evaluate()["passed"])
+            witness["migration_latest"] = "0" * 14
+            self.assert_copy_blocked(label, "copy")
+            witness["migration_latest"] = latest
+            for field, bad in (("project_storage_id_type", "uuid"), ("rails_table_before", label != "B"),
+                               ("migration_count", True), ("migration_latest", "403"),
+                               ("migration_successful", False)):
+                with self.subTest(label=label, field=field):
+                    valid = witness.pop(field)
+                    self.assert_copy_blocked(label, "copy")
+                    witness[field] = bad
+                    self.assert_copy_blocked(label, "copy")
+                    witness[field] = valid
+
     def test_matching_workload_requires_both_active_record_probes(self):
         control = self.evaluate()
         self.assertTrue(control["passed"])

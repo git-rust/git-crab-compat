@@ -26,7 +26,7 @@ REWRITE = {
 }
 READ = """
 SELECT json_build_object(
-    'projects',(SELECT json_agg(json_build_array(id,api_id,owner,name,ready)) FROM projects),
+    'projects',(SELECT json_agg(json_build_array(id,api_id,owner,name,ready)) FROM {projects}),
     'issues',(SELECT json_agg(json_build_array(id,project_id,iid,title,author,xmin::text::bigint,
                 pg_xact_status(xmin::text::xid8)) ORDER BY id) FROM issues),
     'notes',(SELECT json_agg(json_build_array(id,issue_id,body,author,xmin::text::bigint,
@@ -74,9 +74,9 @@ def versions(observed, project, phase):
     return result
 
 
-def read(env, project, phase):
+def read(env, project, phase, relation):
     fresh = dict(env, PGOPTIONS="-c default_transaction_read_only=on -c search_path=pg_catalog,public")
-    return versions(ledger.decode(local.pg(fresh, READ)), project, phase)
+    return versions(ledger.decode(local.pg(fresh, READ.format(projects=relation))), project, phase)
 
 
 def aborted(env):
@@ -149,32 +149,26 @@ def seed(app, tokens):
     return pid, reread(app, tokens, pid, False)
 
 
-def history(env, sources):
-    rows = ledger.decode(local.pg(env, """SELECT json_agg(json_build_array(version,success,encode(checksum,'hex'))
-                                        ORDER BY version) FROM _sqlx_migrations"""))
-    require(not schema.check_history(sources, rows), "unexpected SQLx history")
-
-
-def replay(root, env, binary, tokens, project, head, fault):
-    before = read(env, project, "seed")
+def replay(root, env, binary, tokens, project, head, fault, relation):
+    before = read(env, project, "seed", relation)
     rollback = aborted(env)
-    exact(read(env, project, "rollback"), before)
+    exact(read(env, project, "rollback", relation), before)
     pid = project[1]
     with lab.application(root, env, binary, tokens["admin"]) as app:
         exact(reread(app, tokens, pid, False), head)
-        exact(read(env, project, "rollback"), before)
+        exact(read(env, project, "rollback", relation), before)
         post_note(app, tokens, pid, 2)
         post_issue(app, tokens, pid, 3)
-        after = read(env, project, "written")
+        after = read(env, project, "written", relation)
         validate_commit(before, rollback, after)
         exact(reread(app, tokens, pid, True), head)
-    exact(read(env, project, "written"), after)
+    exact(read(env, project, "written", relation), after)
     if fault:
         require(local.pg(env, REWRITE[fault]).isdigit(), "fault did not update one row")
     with lab.application(root, env, binary, tokens["admin"]) as restarted:
         exact(reread(restarted, tokens, pid, True), head)
-        latest = read(env, project, "written")
-    exact(read(env, project, "written"), latest)
+        latest = read(env, project, "written", relation)
+    exact(read(env, project, "written", relation), latest)
     return sorted(key for key in after if latest[key] != after[key])
 
 
@@ -190,20 +184,20 @@ def run(binary, digest, candidate, fault=None):
         require(all(tokens.values()) and len(set(tokens.values())) == 3, "invalid local actors")
         with lab.application(home, env, binary, tokens["admin"]) as origin:
             pid, head = seed(origin, tokens)
-        history(env, sources)
-        project = str(UUID(local.pg(env, "SELECT id FROM projects").decode())), pid
-        original = read(env, project, "seed")
+        relation = schema.project_relation(env, sources)
+        project = str(UUID(local.pg(env, f"SELECT id FROM {relation}").decode())), pid
+        original = read(env, project, "seed", relation)
         sample = dict(system=cold.storage(home, env)["system"], versions=original)
         archive = home/"cold"
         archive.mkdir(mode=0o700)
         receipt = cold.save(home, env, archive, origin, sample)
         with cold.offline_source(home, env, receipt["volume"]), lab.cluster() as (root, target):
             system = cold.load(root, target, archive, receipt, sample, {sample["system"]})
-            history(target, sources)
-            changed = replay(root, target, binary, tokens, project, head, fault)
-            history(target, sources)
+            exact(schema.project_relation(target, sources), relation)
+            changed = replay(root, target, binary, tokens, project, head, fault, relation)
+            exact(schema.project_relation(target, sources), relation)
             exact(cold.storage(root, target)["system"], system)
-        exact(read(env, project, "seed"), original)
+        exact(read(env, project, "seed", relation), original)
         exact(cold.tree(home/"repos"), receipt["layers"]["repositories"])
     migration.verify_binary(binary, digest)
     return dict(kind="native_commit_control", synthetic=True, paired=False, live_ce="not_run",

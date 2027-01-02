@@ -113,7 +113,9 @@ class Checkpoints(fixture.Laboratory):
             if name == "mv":
                 self.replace_creator()
 
-        witness = '{"postgres": "170012"}'
+        witness = json.dumps(dict(postgres="170012", project_id_type="bigint", project_storage_id_type="uuid",
+                                  sqlx_table_before=True, rails_table_before=False, migration_count=3,
+                                  migration_latest="403", migration_successful=True))
         self.pg.return_value = witness
         with (patch.object(exchange.subprocess, "check_output", side_effect=[witness, b"dump"]),
               patch.object(self.lab, "cmd", side_effect=command), patch.object(exchange, "docker") as copy,

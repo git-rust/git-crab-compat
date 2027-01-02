@@ -9,9 +9,11 @@ import conversion
 import ledger
 import snapshot
 
-# Independent fixture for the intentional early holes in the SQLx prefix.
+# Historical candidates have gaps even when all their migrations are present.
 ABSENT = {95, 103, 147, 149, 150, 152, 155, 156, 157, 160, 162, 166, 167,
-          168, 171, 172, 173, 175, 177, 180, 181, 182, 227, 278, 282, 283, 312, 313, 314}
+          168, 171, 172, 173, 175, 177, 180, 181, 182, 227, 278, 282, 283, 312, 313, 314,
+          329, 333, 334, 335, 336, 337, 342, 343, 344, 345, 346, 347, 348, 349, 352,
+          353, 354, 358, 359, 375, 379, 380, 393}
 
 
 def records(end=320):
@@ -49,9 +51,9 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400):
+        for end in (387, 395, 399, 400, 403):
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 404):
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
         for text, expected in ((help_text, True), (b"--preflight\n", False),
@@ -69,6 +71,40 @@ class Conversion(unittest.TestCase):
             self.assertIs(table[version]["source_present"], version >= 321)
             self.assertIs(table[version]["version_allowed"], False)
             self.assertIsNone(table[version]["prefix"])
+
+    def test_fresh_baseline_is_one_independent_history(self):
+        expected = conversion.BASELINE_SOURCES
+        rows = [[n, True, entry["sha384"]] for n, entry in sorted(expected.items())]
+        checksums = "".join(f"{n} {sha}\n" for n, _, sha in rows).encode()
+        self.assertEqual(snapshot.digest(checksums),
+                         "b401787677da964f9ba24fa33981a0edfab038b8acfc237c6a5e9d1830af25a0")
+        self.assertEqual(conversion.boundaries(expected), [
+            dict(version=n, source_present=True, version_allowed=n == 403,
+                 prefix=True if n == 403 else None) for n in (401, 402, 403)])
+        self.assertTrue(conversion.history(expected, rows)["valid"])
+
+        def reject_pair(sources):
+            applied = [[v, True, entry["sha384"]] for v, entry in sorted(sources.items())]
+            self.assertFalse(conversion.history(sources, applied)["valid"])
+            with self.assertRaisesRegex(snapshot.CheckpointError, "unreviewed SQLx baseline"):
+                conversion.boundaries(sources)
+
+        reject_pair(expected | {
+            401: dict(expected[401], sha384="acaf196cfe409a3327b29df8f16b34e253ce0f4c5a734d0b"
+                                            "3226ab12c54e94046f6afe27fe085d0fb79407cc016b3f44"),
+            402: dict(expected[402], sha384="bf44b8c375662379159f293ac9d30d87128979f453e0f647"
+                                            "68573f5912d1b256c8d82145f3aff31e1da2b24b066c6237"),
+        })
+        reject_pair(records(400)[0] | expected)
+        reject_pair(expected | {404: {"sha384": "e"*96}})
+        for n in (401, 402, 403):
+            with self.subTest(version=n):
+                self.assertFalse(conversion.history(expected, [r for r in rows if r[0] != n])["valid"])
+                reject_pair({v: item for v, item in expected.items() if v != n})
+                reject_pair(expected | {n: dict(expected[n], sha384="0"*96)})
+                reject_pair(expected | {n: dict(expected[n], source=f"migrations/{n:04d}_bad.sql")})
+        self.assertFalse(conversion.history(expected, [*rows, [404, True, "f"*96]])["valid"])
+        self.assertFalse(conversion.history(expected, [*rows[:-1], [403, False, rows[-1][-1]]])["valid"])
 
     def test_intact_history_does_not_make_a_later_schema_supported(self):
         for end in (284, 311, 315, 320, 321):
@@ -141,6 +177,7 @@ class Conversion(unittest.TestCase):
         self.assertEqual(conversion.contents(query, 399)["nonreplayable"], got["nonreplayable"])
         self.assertEqual(conversion.contents(query, 400)["nonreplayable"], [
             *got["nonreplayable"], dict(version=400, table="namespaces", column="default_branch_name")])
+        self.assertEqual(conversion.contents(query, 403), conversion.contents(query, 400))
 
     def test_failed_checks_are_not_driver_refusals(self):
         with patch.dict(conversion.GATES, {"reverse/schema.sh": "0"*64}):
@@ -156,7 +193,7 @@ class Conversion(unittest.TestCase):
             server = conversion.schema.ROOT / "server"
             head = conversion.schema.git(server, "rev-parse", "HEAD").decode().strip()
             current = conversion.schema.native_sources(head)
-            for expected in (records()[0], current):
+            for expected in (records()[0], current, conversion.BASELINE_SOURCES):
                 with (self.subTest(end=max(expected)),
                       patch.object(conversion.schema, "sources", return_value=(b"", {conversion.MARKER: {}}, expected)),
                       patch.object(conversion.schema, "git", return_value=b"a"*40),

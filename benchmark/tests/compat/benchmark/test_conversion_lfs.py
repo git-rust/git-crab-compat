@@ -31,8 +31,8 @@ def database():
             lfs_objects=dict(id=8, oid=OID, size=65536, file=OID[4:], file_store=1),
             lfs_objects_projects=dict(id=9, project_id=7, lfs_object_id=8, repository_type=0, oid=OID)),
         "forge": dict(
-            projects=dict(id=UUID, api_id=6, name=NAME, owner=OWNER, ready="t", namespace_id=11,
-                          visibility="private", lfs_enabled=r"\N"),
+            projects=dict(id=6, storage_id=UUID, path=NAME, name="Registry title", owner=OWNER,
+                          ready="t", namespace_id=11, visibility="private", lfs_enabled=r"\N"),
             namespaces=dict(id=11, personal_owner=OWNER, full_path=OWNER, lfs_enabled="t")),
     }
 
@@ -258,7 +258,9 @@ class Lfs(unittest.TestCase):
             ("ce", "lfs_objects", "size", 65535), ("ce", "lfs_objects", "file_store", 2),
             ("ce", "lfs_objects", "file", "other"), ("ce", "lfs_objects_projects", "lfs_object_id", 9),
             ("ce", "lfs_objects_projects", "repository_type", 1), ("ce", "lfs_objects_projects", "oid", "f"*64),
-            ("forge", "projects", "ready", "f"), ("forge", "projects", "api_id", 2),
+            ("forge", "projects", "ready", "f"), ("forge", "projects", "api_id", 6),
+            ("forge", "projects", "id", 2), ("forge", "projects", "storage_id", 6),
+            ("forge", "projects", "path", "other"),
             ("forge", "projects", "visibility", "public"), ("forge", "namespaces", "lfs_enabled", "f"),
         ):
             rows = database()[side]
@@ -275,6 +277,23 @@ class Lfs(unittest.TestCase):
         self.assertEqual(lfs.repository(io.BytesIO(raw), ledger.digest(raw), "ce", 7, NAME, 1, OWNER, 22, OID), CE)
         with self.assertRaises(ValueError):
             lfs.repository(io.BytesIO(raw), "0"*64, "ce", 7, NAME, 1, OWNER, 22, OID)
+
+        rows = database()["forge"]
+        row = rows["projects"]
+        for key in ("id", "storage_id", "path", "name"):
+            raw = sql(rows | {"projects": {k: v for k, v in row.items() if k != key}})
+            with self.subTest(missing=key), self.assertRaisesRegex(ValueError, "registry project layout"):
+                lfs.repository(io.BytesIO(raw), ledger.digest(raw), "forge", 6, NAME, 1, OWNER, 11, OID)
+
+        row["api_id"] = row["id"]
+        row["id"] = row.pop("storage_id")
+        row["name"] = row.pop("path")
+        raw = sql(rows)
+        self.assertEqual(lfs.repository(io.BytesIO(raw), ledger.digest(raw), "forge", 6, NAME, 1, OWNER, 11, OID), FORGE)
+        row["api_id"] = 2
+        raw = sql(rows)
+        with self.assertRaisesRegex(ValueError, "wrong reverse repository"):
+            lfs.repository(io.BytesIO(raw), ledger.digest(raw), "forge", 6, NAME, 1, OWNER, 11, OID)
 
 
 if __name__ == "__main__":
