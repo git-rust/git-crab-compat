@@ -86,6 +86,42 @@ class Comparison(unittest.TestCase):
         self.assertEqual(summary["pairs"]["seed"]["counts"]["failed"], 2)
         self.assertEqual(summary["pairs"]["replay"]["counts"]["blocked"], 3)
 
+    def test_ci_summary_limits_one_sided_replay_to_planned_ids_and_outcomes(self):
+        marker = "synthetic-private-marker"
+        self.data["expected"] = json.loads(Path(__file__).with_name("cases.json").read_text())
+        self.runs["B"] = dict(started=False, errors=[marker])
+        self.runs["C"]["cases"] = {
+            "fixture.ids": dict(kind="check", ok=True),
+            "mr.read": dict(kind="rest", ok=False, status=503, headers={}, body=marker, schema_errors=[marker]),
+            "perf.success": dict(kind="skip", reason=marker),
+            **{name: dict(kind="check", ok=False) for name in
+               (marker, "git", "issues", "replay.existing", "replay.write")},
+        }
+        result = self.evaluate()
+        summary = ci_summary(result)
+        self.assertEqual(summary["runs"]["C"].get("replay_cases"), {
+            "fixture.ids": "passed", "mr.read": "failed", "perf.success": "skipped",
+        })
+        self.assertNotIn("replay_cases", summary["runs"]["B"])
+        self.assertNotIn(marker, json.dumps(summary))
+        self.assertEqual(summary["pairs"]["replay"]["counts"],
+                         dict(blocked=125, passed=0, failed=0, skipped=0, missing=0))
+        self.assertFalse(summary["passed"])
+        result["pairs"]["replay"]["cases"]["mr.read"]["C"]["result"] = marker
+        self.assertNotIn(marker, json.dumps(ci_summary(result)))
+
+    def test_ci_summary_requires_started_peer_and_verified_copy_for_replay_ids(self):
+        self.runs["C"]["started"] = False
+        self.runs["B"]["cases"] = {"fixture.ids": dict(kind="check", ok=True)}
+        result = self.evaluate()
+        self.assertEqual(ci_summary(result)["runs"]["B"].get("replay_cases"), {"fixture.ids": "passed"})
+        for key, value in (("startup", "startup failed"), ("witness", {})):
+            invalid = deepcopy(result)
+            invalid["runs"]["B"][key] = value
+            self.assertNotIn("replay_cases", ci_summary(invalid)["runs"]["B"])
+        del result["pairs"]["replay"]["cases"]
+        self.assertNotIn("replay_cases", ci_summary(result)["runs"]["B"])
+
     def test_ci_summary_rejects_invalid_public_values(self):
         control = self.evaluate()
         for field, value in (("startup", "synthetic-marker"), ("samples", True),

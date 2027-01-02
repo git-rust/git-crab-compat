@@ -789,15 +789,15 @@ def ci_summary(report):
             runs[label]["codes"] = codes
         if label in PAIRS["seed"] and "mr_followup" in run:
             runs[label]["mr_followup"] = _mr_followup(run["mr_followup"])
+    plan = json.loads(Path(__file__).with_name("cases.json").read_text())
     pairs = {}
     for phase in PAIRS:
         pair = field(field(report, "pairs"), phase)
         pairs[phase] = dict(counts=numbers(field(pair, "counts"), (*counts, "missing", "blocked")))
         if phase == "seed":
             cases = field(pair, "cases")
-            known = json.loads(Path(__file__).with_name("cases.json").read_text())["seed"]
             pairs[phase]["failed_cases"] = [
-                name for name in known if name in cases and field(cases[name], "result", str) == "failed"
+                name for name in plan[phase] if name in cases and field(cases[name], "result", str) == "failed"
             ]
             fields, mr_initial = _ci_fields(field(report, "differences", list), pairs[phase]["failed_cases"])
             if fields:
@@ -810,4 +810,17 @@ def ci_summary(report):
                          if name in _CI_DETAIL_CASES and field(cases[name], "differences", int) == 0]
             if no_deltas:
                 pairs[phase]["no_deltas"] = no_deltas
+        elif pair.get("ready") is False and pairs[phase]["counts"]["blocked"] and pair.get("cases"):
+            cases = field(pair, "cases")
+            for label in PAIRS[phase]:
+                if runs[label]["startup"] != "started" or _replay_copy_error(label, report["runs"]):
+                    continue
+                observed = {}
+                for name in plan[phase]:
+                    if name in cases and field(cases[name], "result", str) == "blocked":
+                        outcome = field(field(cases[name], label), "result", str)
+                        if outcome in counts:
+                            observed[name] = outcome
+                if observed:
+                    runs[label]["replay_cases"] = observed
     return dict(passed=field(report, "passed", bool), runs=runs, pairs=pairs)
