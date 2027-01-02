@@ -237,10 +237,10 @@ class PostgreSQL(unittest.TestCase):
                         schema.check_catalog(applied, invalid)
             previous = rows
             for other in schema.PROJECT_PROFILES.values():
-                changes = (applied.keys() ^ other.keys()) & (deltas.keys() | {410})
+                changes = (applied.keys() ^ other.keys()) & (deltas.keys() | {410, 412})
                 if changes:
                     reason = {409: "feature_gates", 410: "namespace_settings",
-                              411: "forge_group_archived"}.get(min(changes), "project_id")
+                              411: "forge_group_archived", 412: "namespace_details"}.get(min(changes), "project_id")
                     with self.assertRaisesRegex(CheckpointError, reason):
                         schema.check_catalog(other, rows)
             for table in (*tables, "project_group_links", "integrations", "issues"):
@@ -278,12 +278,17 @@ class PostgreSQL(unittest.TestCase):
                 self.check_feature_gates(db, applied, rows)
 
     def check_namespace_settings(self, db, applied, previous, rows):
-        if max(applied) == 410:
+        if max(applied) in (410, 412):
             changes = schema.compare(previous, rows)["changes"]
-            self.assertEqual(len(changes), 171)
+            self.assertEqual(len(changes), 19 if 412 in applied else 171)
             self.assertTrue(all(change["status"] == "rust_only" for change in changes))
+            if 412 in applied:
+                self.assertEqual(
+                    {(r["kind"], r["relation"], r["object"]) for r in changes if r["relation"] != "namespace_details"},
+                    {("function", "", "forge_sync_namespace_details()"), ("trigger", "namespaces", "sync_namespace_details")},
+                )
         for table, count in (("namespace_settings", 142), ("compliance_management_frameworks", 25),
-                             ("feature_gates", 11)):
+                             ("feature_gates", 11), ("namespace_details", 17 if 412 in applied else 0)):
             entries = [key for key in rows if key[1] == "public" and key[2] in (table, table + "_id_seq")]
             self.assertEqual(len(entries), count)
             for key in entries:
@@ -298,6 +303,19 @@ class PostgreSQL(unittest.TestCase):
             sql(db, "INSERT INTO accounts(username, token_digest) VALUES('probe', sha256('probe'))")
         self.assertEqual(sql(db, "SELECT count(*) FROM namespace_settings s JOIN namespaces n ON n.id=s.namespace_id "
                              "WHERE n.personal_owner='probe'").strip(), b"1")
+        if 412 in applied:
+            function = ("function", "public", "", "forge_sync_namespace_details()")
+            trigger = ("trigger", "public", "namespaces", "sync_namespace_details")
+            for key in (function, trigger):
+                with self.subTest(missing=key), self.assertRaisesRegex(CheckpointError, "sync_namespace_details"):
+                    schema.check_catalog(applied, {k: v for k, v in rows.items() if k != key})
+            for key, change in ((function, dict(result="boolean")), (function, dict(definition_sha256="0"*64)),
+                                (trigger, dict(enabled="D")),
+                                (trigger, dict(definition=rows[trigger]["definition"].replace("INSERT OR ", "")))):
+                with self.subTest(key=key, change=change), self.assertRaisesRegex(CheckpointError, "sync_namespace_details"):
+                    schema.check_catalog(applied, rows | {key: rows[key] | change})
+            self.assertEqual(sql(db, "SELECT count(*) FROM namespace_details d JOIN namespaces n ON n.id=d.namespace_id "
+                                 "WHERE n.personal_owner='probe' AND d.state_metadata='{}'::jsonb").strip(), b"1")
         schema.check_catalog(applied, schema.inventory(db))
 
     def check_feature_gates(self, db, applied, rows):

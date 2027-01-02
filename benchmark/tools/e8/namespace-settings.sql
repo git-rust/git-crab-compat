@@ -2,9 +2,10 @@
 BEGIN READ ONLY;
 SET LOCAL search_path=pg_catalog,public;
 SET LOCAL row_security=off;
+SELECT :'schema'='412' AS details \gset
 WITH selected AS (
 \if :ce
-    SELECT n.id,n.type='Project' AS is_project,true AS supported
+    SELECT n.id,n.type,n.type='Project' AS is_project,true AS supported
     FROM public.namespaces n JOIN (
         SELECT parent AS id,'User' AS kind FROM jsonb_to_recordset(:'snapshot'::jsonb->'users') u(parent bigint)
         UNION ALL
@@ -13,7 +14,7 @@ WITH selected AS (
         SELECT own,'Project' FROM jsonb_to_recordset(:'snapshot'::jsonb->'projects') p(own bigint)
     ) fixture ON fixture.id=n.id AND fixture.kind=n.type
 \else
-    SELECT id,false AS is_project,
+    SELECT id,description,deletion_marked_at,created_at,false AS is_project,
            kind IN ('user','group') AND NOT archived AND default_branch_name IS NULL AND allow_mfa_for_subgroups
            AND setup_for_company IS NULL AND jobs_to_be_done IS NULL AS supported
     FROM public.namespaces
@@ -33,10 +34,58 @@ SELECT
               AND isfinite(s.created_at) IS TRUE AND isfinite(s.updated_at) IS TRUE
               AND encode(sha256(convert_to((to_jsonb(s) - ARRAY['namespace_id','created_at','updated_at'])::text,
                                            'UTF8')),'hex')='a7ac93212d26e84044c6dd2ed6d5cc06005cf22158af88c17f2c3db264d8330f'))) AS supported
+\if :details
+    ,count(d.namespace_id)=count(*) AND bool_and((
+        isfinite(d.created_at) AND isfinite(d.updated_at)
+\if :ce
+        AND CASE n.type
+            WHEN 'Project' THEN p.id IS NOT NULL AND d.state_metadata='{}' AND d.creator_id IS NULL AND d.deletion_scheduled_at IS NULL
+                AND d.description IS NOT DISTINCT FROM p.description
+                AND d.description_html IS NOT DISTINCT FROM p.description_html
+                AND d.cached_markdown_version IS NOT DISTINCT FROM p.cached_markdown_version
+            WHEN 'User' THEN d.state_metadata='{}' AND d.creator_id IS NULL AND d.deletion_scheduled_at IS NULL
+                AND d.description IS NULL AND d.description_html IS NULL AND d.cached_markdown_version IS NULL
+            WHEN 'Group' THEN d.description IS NULL AND d.description_html IS NULL AND d.cached_markdown_version IS NULL
+                AND d.creator_id=g.user_id AND (d.deletion_scheduled_at AT TIME ZONE 'UTC')::date=g.marked_for_deletion_on
+                AND g.user_id IN (
+                    SELECT coalesce(u.uid,u.id) FROM jsonb_to_recordset(:'snapshot'::jsonb->'users') u(uid bigint,id bigint,parent bigint)
+                    JOIN public.projects owned ON owned.namespace_id=u.parent
+                    JOIN jsonb_to_recordset(:'snapshot'::jsonb->'projects') r(own bigint) ON r.own=owned.project_namespace_id
+                )
+                AND d.state_metadata->'deletion_scheduled_by_user_id'=to_jsonb(g.user_id)
+                AND (NOT d.state_metadata ? 'last_changed_by_user_id' OR d.state_metadata->'last_changed_by_user_id'=to_jsonb(g.user_id))
+                AND d.state_metadata->>'last_error' IS NULL
+                AND (NOT d.state_metadata ? 'last_updated_at' OR (
+                    jsonb_typeof(d.state_metadata->'last_updated_at')='string'
+                    AND pg_input_is_valid(d.state_metadata->>'last_updated_at','timestamptz')
+                ))
+                AND d.state_metadata - ARRAY['deletion_scheduled_by_user_id','last_changed_by_user_id','last_error','last_updated_at']='{}'
+        END
+\else
+        AND (SELECT count(*) FROM public.namespace_details)=5
+        AND d.created_at=n.created_at AND n.description IS NULL AND d.description IS NULL AND d.description_html IS NULL
+        AND d.cached_markdown_version IS NULL AND d.creator_id IS NULL AND d.state_metadata='{}'
+        AND d.deletion_scheduled_at IS NOT DISTINCT FROM n.deletion_marked_at
+\endif
+    ) IS TRUE) AS details_supported
+\endif
 FROM selected n LEFT JOIN public.namespace_settings s ON s.namespace_id=n.id
+\if :details
+LEFT JOIN public.namespace_details d ON d.namespace_id=n.id
+\if :ce
+LEFT JOIN public.projects p ON p.project_namespace_id=n.id
+LEFT JOIN public.group_deletion_schedules g ON g.group_id=n.id
+\endif
+\endif
 \gset
 \if :supported
 \else
 DO $$ BEGIN RAISE EXCEPTION 'Unsupported SQLx 410 namespace settings'; END $$;
+\endif
+\if :details
+\if :details_supported
+\else
+DO $$ BEGIN RAISE EXCEPTION 'Unsupported SQLx 412 namespace details'; END $$;
+\endif
 \endif
 ROLLBACK;

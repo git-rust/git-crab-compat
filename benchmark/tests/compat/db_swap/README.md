@@ -47,8 +47,10 @@ and QA inventory sizes are context only. They do not measure executed scenarios 
 
 The copy witness checks the project keys and migration history before replay. B requires CE's Rails history, a bigint `projects.id` and no `storage_id` or SQLx ledger before startup.
 C requires successful SQLx history and no Rails ledger. GitCrab through migration 400 uses a UUID project key.
-Schemas ending at 403 through 411 use a bigint project key and a separate UUID `storage_id`. Each requires every SQLx version from 401 to the recorded endpoint exactly once.
-The 410 profile adds `0410_namespace_settings.sql` and requires `pg_trgm`. For CE and GitCrab from 410 onward, the driver checks the extension and compares row counts in `namespace_settings` and `compliance_management_frameworks` before and after each copy. A missing table or a failed query blocks the transfer. Earlier GitCrab profiles omit these counts. The 411 profile changes `forge_group_archived` without changing the table counts. Matching counts alone cannot verify archive inheritance, individual values or CE startup.
+Schemas ending at 403 through 412 use a bigint project key and a separate UUID `storage_id`. Each requires every SQLx version from 401 to the recorded endpoint exactly once.
+The 410 profile adds `0410_namespace_settings.sql` and requires `pg_trgm`. For CE and GitCrab from 410 onward, the driver checks the extension and compares row counts in `namespace_settings` and `compliance_management_frameworks` before and after each copy. A missing table or a failed query blocks the transfer. Earlier GitCrab profiles omit these counts. The 411 profile changes `forge_group_archived` without changing the table counts.
+For CE and GitCrab 412, the driver requires a permanent `namespace_details` table. It compares the positive counts of `namespaces` and `namespace_details` before and after each seeded copy. GitCrab 412 requires equal counts for the two tables. CE may have fewer details rows. Historical reports for GitCrab through 411 may omit both counts.
+Matching counts alone cannot verify archive inheritance, individual values or CE startup.
 For these schemas the managed driver checks the migration paths and SHA-384 checksums against the reviewed files before computing the candidate digest.
 When the seed runtime is recorded, the migration count and latest version in the copy must match that runtime.
 Older reports without any history fields retain the original B bigint and C UUID checks. A partial set of history fields blocks replay credit.

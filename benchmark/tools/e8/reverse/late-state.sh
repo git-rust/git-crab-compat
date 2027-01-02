@@ -63,7 +63,7 @@ check_current_state() {
     dir=$(dirname "${BASH_SOURCE[0]}")/..
     source_sql -f "$dir/application-settings.sql" -f "$dir/project-references.sql" || return 1
     problem=$(source_sql <<'SQL'
-SELECT max(version) BETWEEN 403 AND 411 AS baseline, max(version)<408 AS uuid_issues
+SELECT max(version) BETWEEN 403 AND 412 AS baseline, max(version)<408 AS uuid_issues
 FROM public._sqlx_migrations WHERE success \gset
 SELECT CASE
 \if :baseline

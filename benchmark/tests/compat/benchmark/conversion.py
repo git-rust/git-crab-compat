@@ -18,15 +18,15 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "84ea5891d90885f82c3cd1d0bb6e346269d86d505c2ab815f071f3518db49580",
-    "application-settings.sql": "7731a0c23d2e3e0a09514ec0e3438d82a6f385811d21cc5e3a781ac3dea38a90",
-    "namespace-settings.sql": "6f2ea1b88294d564d126364fc5529020cd15d94e076b541103e0f54bd201cb96",
+    "reverse/schema.sh": "571fc60614d93faf01f345167a6e2e8b3df0b2ab7d316575c0d32767aeb4d73e",
+    "application-settings.sql": "8af90f4e277f9a976d3afd32a35843f8085d8c08d84e117575e19196fae03700",
+    "namespace-settings.sql": "084abcd4c6f8b9de7dc23693bff481937a205cf1439a93003ab25d1b026b2ddb",
     "forward.sh": "9b33d7c50f1a503088f152d30a23445ec8deff31855ffdcd63bc34ab393e571a",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES
@@ -71,6 +71,18 @@ SELECT EXISTS (
                                    'UTF8')), 'hex') IS DISTINCT FROM
           'a7ac93212d26e84044c6dd2ed6d5cc06005cf22158af88c17f2c3db264d8330f'
 ) OR (SELECT count(*) FROM public.namespaces) <> (SELECT count(*) FROM public.namespace_settings)
+"""
+UNSUPPORTED_DETAILS = """
+SELECT EXISTS (
+    SELECT FROM public.namespaces n FULL JOIN public.namespace_details d ON d.namespace_id=n.id
+    WHERE n.id IS NULL OR d.namespace_id IS NULL
+       OR isfinite(d.created_at) IS NOT TRUE OR isfinite(d.updated_at) IS NOT TRUE
+       OR d.created_at IS DISTINCT FROM n.created_at
+       OR n.description IS NOT NULL OR d.description IS NOT NULL
+       OR d.description_html IS NOT NULL OR d.cached_markdown_version IS NOT NULL
+       OR d.creator_id IS NOT NULL OR d.state_metadata IS DISTINCT FROM '{}'::jsonb
+       OR d.deletion_scheduled_at IS DISTINCT FROM n.deletion_marked_at
+) OR (SELECT count(*) FROM public.namespaces) <> (SELECT count(*) FROM public.namespace_details)
 """
 # Necessary but insufficient for reverse/shape.v1 and check_schema's wiki check.
 COUNTS = {"accounts": 4, "projects": 4, "wiki_commits": 1, "wiki_edits": 1}
@@ -191,6 +203,8 @@ def contents(query, end):
         check(version, table, key, f"SELECT EXISTS (SELECT {columns} FROM public.{table}{condition})")
     if end >= 410:
         check(410, "namespace_settings", None, UNSUPPORTED_SETTINGS)
+    if end >= 412:
+        check(412, "namespace_details", None, UNSUPPORTED_DETAILS)
     counts = {name: int(query(f"SELECT count(*) FROM public.{name}")) for name in COUNTS
               if end >= 319 or not name.startswith("wiki_")}
     extra = {}

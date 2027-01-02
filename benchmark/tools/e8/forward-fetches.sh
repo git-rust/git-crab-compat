@@ -70,7 +70,7 @@ replay_ce_fetches() {
     [[ -s $dir/fetches ]] || return 1
     projects=$(jq -cer .projects "${manifest:?}") || return 1
     local native_projects=projects
-    if [[ $schema == 40[3-9] || $schema == 41[01] ]]; then native_projects=forge_projects; fi
+    if [[ $schema == 40[3-9] || $schema == 41[012] ]]; then native_projects=forge_projects; fi
     target_db -v native_projects="$native_projects" -v initial="$initial" -v counts="$(<"$dir/fetches")" -v label="$E7_LABEL" \
         -v projects="$projects" < tools/e8/forward-fetches.sql
 }
