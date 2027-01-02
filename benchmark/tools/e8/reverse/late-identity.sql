@@ -28,6 +28,12 @@ BEGIN
                 AND child.path=r.name)<>4
     THEN RAISE EXCEPTION 'Missing CE project parent or incompatible runner or syntax defaults'; END IF;
 
+    IF snapshot->'projects'->0 ? 'native' THEN
+        IF (SELECT count(*) FROM jsonb_to_recordset(snapshot->'projects') r(pid bigint,description text)
+            JOIN projects p ON p.id=r.pid AND p.description IS NOT DISTINCT FROM r.description)<>4 THEN
+            RAISE EXCEPTION 'Divergent CE project descriptions';
+        END IF;
+    END IF;
     IF check_updates THEN
         IF (SELECT count(*) FROM jsonb_to_recordset(snapshot->'projects') r(pid bigint)
              JOIN projects p ON p.id=r.pid AND p.request_access_enabled AND p.remove_source_branch_after_merge

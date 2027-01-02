@@ -5,7 +5,7 @@ capture_forward_identity() {
     users=$(jq -ce '[.[]|{id,username}]|select(length==4)' "$E7_CE_CREDS") || return 1
     projects=$(jq -ce '.projects' "$manifest") || return 1
     ce -v users="$users" -v projects="$projects" -v g="$(<"$source/group")" -v label="$E7_LABEL" \
-        -v current="$1" -v branches="${2:-false}" -v gates="${3:-false}" <<'SQL'
+        -v project_namespaces="${4:-false}" -v current="$1" -v branches="${2:-false}" -v gates="${3:-false}" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
 \if :gates
@@ -29,6 +29,9 @@ WITH people AS (
       AND (u.last_sign_in_at IS NULL OR (u.current_sign_in_at IS NOT NULL AND u.last_sign_in_at<=u.current_sign_in_at))
 ), repos AS (
     SELECT p.id,p.path,p.project_namespace_id AS own,a.username AS owner
+\if :project_namespaces
+           ,p.description
+\endif
     FROM jsonb_each_text(:'projects'::jsonb) m
     JOIN projects p ON p.id=m.value::bigint AND p.path=:'label'||'-'||m.key AND p.shared_runners_enabled
     JOIN people a ON a.parent=p.namespace_id AND a.id=p.creator_id
@@ -78,7 +81,7 @@ SQL
 check_forward_receipts() {
     local schema
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
-    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[012] ]] || return 0
+    [[ $schema == 387 || $schema == 395 || $schema == 399 || $schema == 400 || $schema == 40[3-9] || $schema == 41[0-3] ]] || return 0
     [[ $(grep -Exc '^[0-9a-f]{64}  identity[.]json$' "$work/SHA256SUMS") == 1 &&
        $(grep -Exc '^[0-9a-f]{64}  queues/fetches$' "$work/ci/SHA256SUMS") == 1 ]] || {
         echo 'Missing or duplicate E8 identity or daily fetch checksum.' >&2
@@ -87,7 +90,7 @@ check_forward_receipts() {
 }
 
 forward_identity() {
-    local native_projects=projects
+    local native_projects=projects project_namespaces=false mapping
     local schema snapshot current branches=false gates=false fresh=false file=${work:?}/identity.json
     [[ $# == 1 && ( $1 == import || $1 == verify ) ]] || return 2
     schema=$(target_db -c 'SELECT max(version) FROM _sqlx_migrations WHERE success') || return 1
@@ -96,19 +99,20 @@ forward_identity() {
         387) current=false ;;
         395|399) current=true ;;
         400) current=true; branches=true ;;
-        40[3-9]|41[012]) current=true; branches=true; native_projects=forge_projects ;;
+        40[3-9]|41[0-3]) current=true; branches=true; native_projects=forge_projects ;;
         *) echo 'Unsupported target schema for CE identity recovery.' >&2; return 1 ;;
     esac
-    if [[ $schema == 40[3-9] || $schema == 41[012] ]]; then
+    if [[ $schema == 40[3-9] || $schema == 41[0-3] ]]; then
         target_db -f tools/e8/application-settings.sql -f tools/e8/project-references.sql || return 1
     fi
-    if [[ $schema == 409 || $schema == 41[012] ]]; then gates=true; fi
+    if [[ $schema == 409 || $schema == 41[0-3] ]]; then gates=true; fi
+    if [[ $schema == 413 ]]; then project_namespaces=true; fi
     if [[ -e $file ]]; then
         [[ -s $file ]] || return 1
         snapshot=$(<"$file")
     else
         [[ $1 == import && ! -e $work/SHA256SUMS ]] || return 1
-        snapshot=$(capture_forward_identity "$current" "$branches" "$gates") || return 1
+        snapshot=$(capture_forward_identity "$current" "$branches" "$gates" "$project_namespaces") || return 1
         [[ -n $snapshot ]] || { echo 'Missing CE identity or unsupported source policy.' >&2; return 1; }
         fresh=true
     fi
@@ -124,14 +128,14 @@ forward_identity() {
             return 1
         }
     fi
-    if [[ $schema == 41[012] ]]; then
+    if [[ $schema == 41[0-3] ]]; then
         target_db -v schema="$schema" -v ce=false <tools/e8/namespace-settings.sql || return 1
         if [[ $fresh == true ]]; then
             ce -v schema="$schema" -v ce=true -v snapshot="$snapshot" <tools/e8/namespace-settings.sql || return 1
             snapshot=$(jq -ce --arg version "$schema" '.namespace_settings_default=true | .project_settings_absent=true
-                | if $version=="412" then .namespace_details_checked=true else . end' <<<"$snapshot") || return 1
+                | if $version=="412" or $version=="413" then .namespace_details_checked=true else . end' <<<"$snapshot") || return 1
         fi
-        if [[ $schema == 412 ]]; then
+        if [[ $schema == 41[23] ]]; then
             jq -e '.namespace_details_checked == true and (.users | length) == 4 and (.projects | length) == 4
                 and ([.group, .users[].parent, .projects[].own] |
                     all(.[]; type == "number" and . > 0 and . == floor and . <= 9223372036854775807)
@@ -145,11 +149,30 @@ forward_identity() {
             return 1
         }
     fi
+    if [[ $project_namespaces == true ]]; then
+        jq -e 'all(.projects[]; has("description") and (.description == null or (.description|type) == "string"))' \
+            <<<"$snapshot" >/dev/null || return 1
+        mapping=$(target_db -v snap="$snapshot" <<'SQL'
+SELECT jsonb_object_agg(p.id,jsonb_build_array(r.own,p.project_namespace_id))
+FROM jsonb_to_recordset(:'snap'::jsonb->'projects') r(id bigint,owner text,path text,own bigint)
+JOIN public.projects p ON p.id=r.id AND p.path=r.path AND p.owner=r.owner
+HAVING count(DISTINCT p.project_namespace_id)=4;
+SQL
+        ) || return 1
+        [[ -n $mapping ]] || return 1
+        if [[ $fresh == true ]]; then
+            snapshot=$(jq -ce --argjson map "$mapping" '.project_namespaces=$map' <<<"$snapshot") || return 1
+        fi
+        jq -e --argjson map "$mapping" '.project_namespaces==$map' <<<"$snapshot" >/dev/null || {
+            echo 'Missing or changed SQLx 413 project namespace mapping.' >&2
+            return 1
+        }
+    fi
     if [[ $fresh == true ]]; then
         # The driver seals this private file in SHA256SUMS before restart.
         (set -o noclobber; printf '%s\n' "$snapshot" > "$file") || return 1
     fi
-    target_db -v snap="$snapshot" -v label="$E7_LABEL" -v fresh="$fresh" -v current="$current" -v branches="$branches" <<SQL
+    target_db -v project_namespaces="$project_namespaces" -v snap="$snapshot" -v label="$E7_LABEL" -v fresh="$fresh" -v current="$current" -v branches="$branches" <<SQL
 \if :fresh
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 \else
@@ -160,6 +183,23 @@ SET LOCAL e8.snapshot = :'snap';
 SET LOCAL e8.label = :'label';
 SET LOCAL e8.fresh = :'fresh';
 SET LOCAL e8.current = :'current';
+\if :project_namespaces
+\if :fresh
+-- Repository import leaves a blank description. Never overwrite an independent edit.
+UPDATE public.projects p SET description=coalesce(r.description,''),description_is_null=r.description IS NULL
+FROM jsonb_to_recordset(:'snap'::jsonb->'projects') r(id bigint,description text)
+WHERE p.id=r.id AND p.description='' AND NOT p.description_is_null AND r.description IS DISTINCT FROM '';
+\endif
+DO \$\$ BEGIN
+    IF (SELECT count(*) FROM jsonb_to_recordset(current_setting('e8.snapshot')::jsonb->'projects') r(id bigint,description text)
+        JOIN public.projects p ON p.id=r.id
+        JOIN public.namespace_details d ON d.namespace_id=p.project_namespace_id
+        WHERE p.description=coalesce(r.description,'') AND p.description_is_null=(r.description IS NULL)
+            AND d.description IS NOT DISTINCT FROM r.description)<>4 THEN
+        RAISE EXCEPTION 'Divergent SQLx 413 project descriptions';
+    END IF;
+END \$\$;
+\endif
 \if :branches
 DO \$\$ BEGIN
     IF EXISTS (SELECT FROM namespaces WHERE default_branch_name IS NOT NULL)

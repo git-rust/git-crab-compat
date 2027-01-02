@@ -9,8 +9,9 @@ DECLARE
     frameworks regclass := to_regclass('public.compliance_management_frameworks');
     details regclass := to_regclass('public.namespace_details');
     columns_sha256 text;
+    project_namespaces boolean := (SELECT max(version)=413 FROM public._sqlx_migrations WHERE success);
 BEGIN
-    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 412) THEN
+    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 413) THEN
         IF settings IS NOT NULL THEN
             RAISE EXCEPTION 'Unexpected application_settings before SQLx 404';
         END IF;
@@ -41,7 +42,7 @@ BEGIN
                    AND c.confrelid='public.oauth_applications'::regclass)))<>4 THEN
         RAISE EXCEPTION 'Invalid SQLx 404 application_settings shape';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 412) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 413) THEN
         IF NOT EXISTS (SELECT FROM pg_class WHERE oid=gates AND relkind='r' AND NOT relrowsecurity)
            OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
                                ORDER BY attnum)
@@ -62,7 +63,7 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 409 populated feature_gates';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 410 AND 412) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 410 AND 413) THEN
         IF (SELECT count(*) FROM pg_class WHERE oid IN (ns,frameworks) AND relkind='r' AND NOT relrowsecurity)<>2
            OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.namespaces'::regclass
                           AND tgname='sync_namespace_settings' AND tgenabled IN ('O','A')
@@ -88,14 +89,14 @@ BEGIN
             RAISE EXCEPTION 'Invalid SQLx 410 namespace settings';
         END IF;
         IF EXISTS (SELECT FROM public.namespaces n LEFT JOIN public.namespace_settings s ON s.namespace_id=n.id
-                   WHERE s.namespace_id IS NULL) THEN
+                   WHERE s.namespace_id IS NULL AND (NOT project_namespaces OR n.kind<>'project')) THEN
             RAISE EXCEPTION 'Missing SQLx 410 namespace settings';
         END IF;
         IF EXISTS (SELECT FROM public.compliance_management_frameworks) THEN
             RAISE EXCEPTION 'Cannot replay SQLx 410 compliance frameworks';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 411 AND 412)
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 411 AND 413)
        AND NOT EXISTS (
            SELECT FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
            WHERE p.oid=to_regprocedure('public.forge_group_archived(bigint)')
@@ -107,7 +108,7 @@ BEGIN
        ) THEN
         RAISE EXCEPTION 'Invalid SQLx 411 group archive function';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version)=412) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 412 AND 413) THEN
         SELECT encode(sha256(convert_to(string_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),
                       attnotnull,atthasdef),',' ORDER BY attnum),'UTF8')),'hex')
         INTO columns_sha256 FROM pg_attribute WHERE attrelid=details AND attnum>0 AND NOT attisdropped;
@@ -132,6 +133,50 @@ BEGIN
                    WHERE d.namespace_id IS NULL) THEN
             RAISE EXCEPTION 'Missing SQLx 412 namespace details';
         END IF;
+    END IF;
+    IF project_namespaces THEN
+        IF NOT EXISTS (
+            SELECT FROM pg_attribute a
+            JOIN pg_constraint c ON c.conrelid=a.attrelid AND c.conkey=ARRAY[a.attnum]
+            JOIN pg_index i ON i.indrelid=a.attrelid AND i.indkey[0]=a.attnum
+            WHERE a.attrelid='public.projects'::regclass AND a.attname='project_namespace_id'
+                AND a.atttypid='bigint'::regtype AND NOT a.attisdropped
+                AND c.conname='fk_6ca23af0a3' AND c.contype='f' AND c.convalidated
+                AND c.confrelid='public.namespaces'::regclass AND c.confdeltype='c'
+                AND c.confkey=ARRAY[1]::smallint[] AND NOT c.condeferrable
+                AND i.indisvalid AND i.indisunique AND i.indnkeyatts=1 AND i.indpred IS NULL
+                AND i.indexrelid=to_regclass('public.index_projects_on_project_namespace_id')
+        ) OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.projects'::regclass
+            AND conname='check_fa75869cb1' AND contype='c' AND convalidated
+            AND pg_get_constraintdef(oid)='CHECK ((project_namespace_id IS NOT NULL))')
+        OR (SELECT count(*) FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+            WHERE t.tgrelid='public.projects'::regclass AND t.tgenabled IN ('O','A')
+              AND (t.tgname,t.tgtype,encode(sha256(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8')),'hex')) IN (
+                ('reserve_project_namespace',7,'9127621653a1a4efc970cf1a3f42c342e33335952c971ec6c52dbfffd6e6c0b6'),
+                ('Maintain_project_namespace',21,'f4e6f5864c901b427a9129d8d6e1803939d4d88741103e6db5fb70cec5052b7f'),
+                ('trigger_delete_project_namespace_on_project_delete',9,'84316e3fdc5816430e52b9e3a1290d9dfe339d40615bceadf01a700b17b7fc83')
+              ))<>3 THEN
+            RAISE EXCEPTION 'Invalid SQLx 413 project namespaces';
+        END IF;
+        IF EXISTS (
+            SELECT FROM public.projects p
+            FULL JOIN (SELECT * FROM public.namespaces WHERE kind='project') n ON n.id=p.project_namespace_id
+            LEFT JOIN public.namespaces parent ON parent.id=p.namespace_id AND parent.kind IN ('user','group')
+            LEFT JOIN public.namespace_details d ON d.namespace_id=n.id
+            LEFT JOIN public.namespace_routes r ON r.project_id=p.storage_id
+            WHERE (p.id IS NOT NULL AND parent.full_path=p.owner AND n.parent_id=parent.id
+                AND n.path=p.path AND n.full_path=p.owner||'/'||p.path AND n.name=coalesce(p.name,p.path)
+                AND n.traversal_ids=parent.traversal_ids||n.id AND n.visibility=p.visibility
+                AND n.description IS NOT DISTINCT FROM CASE WHEN NOT p.description_is_null THEN p.description END
+                AND d.description IS NOT DISTINCT FROM n.description AND r.full_path=n.full_path
+                AND NOT EXISTS (SELECT FROM public.namespace_routes WHERE namespace_id=n.id)
+                AND NOT EXISTS (SELECT FROM public.namespace_settings WHERE namespace_id=n.id)) IS NOT TRUE
+        ) THEN
+            RAISE EXCEPTION 'Inconsistent SQLx 413 project namespace';
+        END IF;
+    ELSIF EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.projects'::regclass
+                    AND attname='project_namespace_id' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'Unexpected project namespaces before SQLx 413';
     END IF;
 END $$;
 ROLLBACK;

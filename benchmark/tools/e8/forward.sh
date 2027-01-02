@@ -82,7 +82,7 @@ forward_base() {
         AND n.owner_id=p.creator_id AND n.type='User' AND NOT p.archived" > "$source/repositories"
     [[ $(wc -l < "$source/repositories") == 4 ]]
     cp "$dir/ce/issues" "$source/issues"
-    source tools/e8/forward-core.sh
+    source tools/e8/forward-core.sh --full
     ce -v project="$(jq -er .projects.ui "$manifest")" -v iid="$(jq -er .marker.iid "$manifest")" \
         -v title="$E7_LABEL-ce" <tools/e8/issue-edit.sql >"$source/edit"
     jq -es --slurpfile m "$manifest" --arg owner "$owner" \
@@ -197,11 +197,13 @@ failed_stage() {
 }
 
 prepare() {
+    local group_loaded=false
     forward_base
     issue_credentials
     source tools/e8/revoke-record.sh
     capture_revoked ce ce "$source/revoked-pat"
     restore_revoked forge target_db "$source/revoked-pat"
+    if [[ $group_loaded == false ]]; then source tools/e8/forward-group.sh; fi
     source tools/e8/forward-project.sh
     source tools/e8/forward-identity.sh
     forward_identity import

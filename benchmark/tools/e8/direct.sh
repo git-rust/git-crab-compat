@@ -25,7 +25,7 @@ pool.with_connection do |db|
   titles = %w[ce forge].map { |side| db.quote("#{ENV.fetch('E7_LABEL')}-#{side}") }
   columns = db.columns("projects").to_h { |column| [column.name, column.sql_type] }
   versions = db.select_values("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
-  if (403..412).cover?(versions.last) && versions == (401..versions.last).to_a
+  if (403..413).cover?(versions.last) && versions == (401..versions.last).to_a
     raise unless columns.fetch("id") == "bigint" && columns.fetch("storage_id") == "uuid"
   else
     raise unless versions.last <= 400 && columns.fetch("id") == "uuid"

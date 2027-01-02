@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import sys
 
-from compare import PAIRS, TARGETS, active_record_confirmed, copy_error
+from compare import PAIRS, TARGETS, active_record_confirmed, replay_copy_error
 
 MEASURES = ("p50_ms", "p95_ms", "p99_ms", "rps", "mean_mib", "peak_mib")
 
@@ -71,9 +71,9 @@ def compare_runs(before, after):
     replay_ready = {}
     for target in PAIRS["replay"]:
         replay_ready[target] = all(isinstance(run, dict) and run.get("startup") == "started"
-                                   and copy_error(target, run.get("witness")) is None
+                                   and replay_copy_error(target, report["runs"]) is None
                                    and (target != "C" or active_record_confirmed(run))
-                                   for run in observations[target])
+                                   for report, run in zip((before, after), observations[target]))
     evidence = {}
     for phase in PAIRS:
         old, new = (d["pairs"][phase] for d in (before, after))

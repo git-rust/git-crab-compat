@@ -9,7 +9,7 @@ import conversion
 import conversion_checkpoint as checkpoint
 import snapshot
 
-PINNED_COUNTS = ((400, 348), (403, 3), (404, 4), (405, 5), (406, 6), (407, 7), (408, 8), (409, 9), (410, 10), (411, 11), (412, 12))
+PINNED_COUNTS = ((400, 348), (403, 3), (404, 4), (405, 5), (406, 6), (407, 7), (408, 8), (409, 9), (410, 10), (411, 11), (412, 12), (413, 13))
 
 
 def response(code, stdout=b"", stderr=b""):
@@ -40,13 +40,13 @@ class CheckpointControls(unittest.TestCase):
 
     def test_refusal_is_specific_to_the_selected_version(self):
         err = (b"Unsupported SQLx migration 321\nReverse conversion requires a complete SQLx "
-               b"history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411 or 412.\n")
+               b"history ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412 or 413.\n")
         self.assertEqual(checkpoint.classify(response(1, stderr=err), 321, 292), "unsupported")
         self.assertEqual(checkpoint.classify(response(1, stderr=err.replace(b"321", b"401")), 401, 349), "unsupported")
         with self.assertRaises(snapshot.CheckpointError):
             checkpoint.classify(response(1, stderr=err), 320, 291)
         with self.assertRaises(snapshot.CheckpointError):
-            checkpoint.classify(response(1, stderr=err.replace(b", 411 or 412", b" or 411")), 321, 292)
+            checkpoint.classify(response(1, stderr=err.replace(b", 412 or 413", b" or 412")), 321, 292)
         branch = response(1, stderr=b"Cannot replay namespaces.default_branch_name on CE\n")
         for version, count in PINNED_COUNTS:
             self.assertEqual(checkpoint.classify(branch, version, count), "nonreplayable")
@@ -64,7 +64,9 @@ class CheckpointControls(unittest.TestCase):
                                       (410, 10, b"Invalid SQLx 410 namespaces.default_branch_name column\n"),
                                       (411, 11, b"Invalid SQLx 411 namespaces.default_branch_name column\n"),
                                       (412, 12, b"Invalid SQLx 412 namespace details\n"),
-                                      (412, 12, b"Missing SQLx 412 namespace details\n")):
+                                      (412, 12, b"Missing SQLx 412 namespace details\n"),
+                                      (413, 13, b"Invalid SQLx 413 project namespaces\n"),
+                                      (413, 13, b"Inconsistent SQLx 413 project namespace\n")):
             with self.assertRaises(snapshot.CheckpointError):
                 checkpoint.classify(response(1, stderr=error), version, count)
         for result in (response(1, stderr=b"ERROR: relation does not exist\n"),

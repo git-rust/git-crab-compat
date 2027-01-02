@@ -99,9 +99,15 @@ class PostgreSQL(unittest.TestCase):
         else:
             sql(self.env, """ALTER TABLE projects ALTER COLUMN id DROP IDENTITY;
                 ALTER TABLE projects ALTER COLUMN id TYPE uuid USING lpad(id::text,32,'0')::uuid""")
+        if 412 in expected:
+            sql(self.env, "CREATE TABLE namespace_details(namespace_id bigint PRIMARY KEY)")
+        if 413 in expected:
+            self.assertIs(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))["successful"], False)
+            sql(self.env, "ALTER TABLE projects ADD COLUMN project_namespace_id bigint")
         pin = sqlx_digest(revision)
         pg = json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))
         runtime_probe.verify_catalog(pg, "rust")
+        self.assertIs(pg["successful"], True)
         self.assertEqual(pg["sqlx_sha256"], pin)
         if 410 in expected:
             sql(self.env, "DROP EXTENSION pg_trgm")
@@ -229,6 +235,14 @@ class PostgreSQL(unittest.TestCase):
                 self.assertEqual(delta, deltas[version])
             if version >= 410:
                 self.check_namespace_settings(db, applied, previous, rows)
+            if version == 412 and 413 in sources:
+                sql(db, """INSERT INTO namespaces(kind,path,name) VALUES ('group','top','Top');
+                           INSERT INTO namespaces(kind,path,name,parent_id)
+                               SELECT 'group','sub','Sub',id FROM namespaces WHERE full_path='top';
+                           INSERT INTO projects(owner,path,name,description_is_null)
+                               VALUES ('probe','demo','Personal',true),('top/sub','demo','Nested',false)""")
+            if version == 413:
+                self.check_project_namespaces(db, applied, previous, rows)
             if version == 411:
                 key = ("function", "public", "", "forge_group_archived(group_id bigint)")
                 self.assertEqual(rows[key]["definition_sha256"], schema.ARCHIVE_411)
@@ -237,10 +251,11 @@ class PostgreSQL(unittest.TestCase):
                         schema.check_catalog(applied, invalid)
             previous = rows
             for other in schema.PROJECT_PROFILES.values():
-                changes = (applied.keys() ^ other.keys()) & (deltas.keys() | {410, 412})
+                changes = (applied.keys() ^ other.keys()) & (deltas.keys() | {410, 412, 413})
                 if changes:
                     reason = {409: "feature_gates", 410: "namespace_settings",
-                              411: "forge_group_archived", 412: "namespace_details"}.get(min(changes), "project_id")
+                              411: "forge_group_archived", 412: "namespace_details",
+                              413: "project_namespace_id"}.get(min(changes), "project_id")
                     with self.assertRaisesRegex(CheckpointError, reason):
                         schema.check_catalog(other, rows)
             for table in (*tables, "project_group_links", "integrations", "issues"):
@@ -276,6 +291,41 @@ class PostgreSQL(unittest.TestCase):
 
             if version == 409:
                 self.check_feature_gates(db, applied, rows)
+
+    def check_project_namespaces(self, db, applied, previous, rows):
+        changes = schema.compare(previous, rows)["changes"]
+        self.assertEqual(len(changes), 16)
+        for change in changes:
+            key = tuple(change[k] for k in schema.KEY)
+            for replacement in (None, previous.get(key, {})):
+                altered = rows.copy()
+                if replacement is None:
+                    del altered[key]
+                else:
+                    altered[key] = replacement
+                with self.subTest(key=key), self.assertRaisesRegex(CheckpointError, "project_namespace_id"):
+                    schema.check_catalog(applied, altered)
+        frozen = dict(db, PGOPTIONS="-c default_transaction_read_only=on")
+        schema.check_project_namespaces(frozen)
+        self.assertEqual(sql(db, "SELECT count(DISTINCT project_namespace_id) FROM projects").strip(), b"2")
+        for damage in (
+            "UPDATE namespaces SET parent_id=id WHERE kind='project'",
+            "UPDATE namespaces SET traversal_ids=ARRAY[id] WHERE kind='project'",
+            "UPDATE namespaces SET full_path=full_path||'-moved' WHERE kind='project'",
+            "UPDATE namespaces SET name='wrong' WHERE kind='project'",
+            "UPDATE namespaces SET description='' WHERE kind='project' AND description IS NULL",
+            "INSERT INTO namespaces(kind,path,name,full_path,parent_id,traversal_ids) "
+            "SELECT 'project','orphan','Orphan','top/orphan',id,ARRAY[id] FROM namespaces WHERE full_path='top'",
+            "DELETE FROM namespace_routes WHERE project_id IS NOT NULL",
+            "DELETE FROM namespace_settings",
+            "INSERT INTO namespace_settings(namespace_id,created_at,updated_at) "
+            "SELECT id,now(),now() FROM namespaces WHERE kind='project'",
+            "DELETE FROM namespace_details",
+            "UPDATE namespace_details SET description='' WHERE description IS NULL",
+        ):
+            with self.subTest(damage=damage):
+                self.assertEqual(sql(db, f"BEGIN; {damage}; {schema.PROJECT_NAMESPACES_VALID}; ROLLBACK").strip(), b"f")
+        schema.check_project_namespaces(frozen)
 
     def check_namespace_settings(self, db, applied, previous, rows):
         if max(applied) in (410, 412):

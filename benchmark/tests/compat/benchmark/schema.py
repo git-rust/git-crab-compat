@@ -27,6 +27,49 @@ DETAILS_CATALOG = "7d945fb29f63c7d65fe41a855b14818182c4d0bef877710524081693044a4
 DETAILS_SYNC = "ff7235e3c6bc5eebf74d32371fd15b13979546a1e113f773e89d68af98929141"
 DETAILS_TRIGGER = ("CREATE TRIGGER sync_namespace_details AFTER INSERT OR UPDATE OF description, deletion_marked_at "
                    "ON public.namespaces FOR EACH ROW EXECUTE FUNCTION forge_sync_namespace_details()")
+# Physical inventory entries introduced or changed by 413, including the three existing namespace triggers.
+PROJECT_NAMESPACE_CATALOG = "cdcc0128d6e7a664a8fdabc364d0b2b792c2f74353b4a4466c9222e2986152d8"
+PROJECT_NAMESPACE_KEYS = (
+    ("column", "public", "projects", "project_namespace_id"),
+    ("constraint", "public", "projects", "check_fa75869cb1"),
+    ("foreign_key", "public", "projects", "fk_6ca23af0a3"),
+    ("index", "public", "projects", "index_projects_on_project_namespace_id"),
+    ("function", "public", "", "forge_reserve_project_namespace()"),
+    ("function", "public", "", "forge_sync_project_namespace()"),
+    ("function", "public", "", "delete_associated_project_namespace()"),
+    ("trigger", "public", "projects", "reserve_project_namespace"),
+    ("trigger", "public", "projects", "Maintain_project_namespace"),
+    ("trigger", "public", "projects", "trigger_delete_project_namespace_on_project_delete"),
+    ("constraint", "public", "namespaces", "namespaces_kind_check"),
+    ("constraint", "public", "namespaces", "namespaces_path_check"),
+    ("constraint", "public", "namespaces", "namespaces_traversal_ids_check"),
+    ("trigger", "public", "namespaces", "namespace_path"),
+    ("trigger", "public", "namespaces", "namespace_route"),
+    ("trigger", "public", "namespaces", "sync_namespace_settings"),
+)
+PROJECT_NAMESPACES_VALID = """
+SELECT NOT EXISTS (
+    SELECT FROM public.namespaces n
+    FULL JOIN public.projects p ON p.project_namespace_id=n.id
+    LEFT JOIN public.namespace_settings s ON s.namespace_id=n.id
+    LEFT JOIN public.namespace_details d ON d.namespace_id=n.id
+    LEFT JOIN public.namespaces parent ON parent.id=p.namespace_id
+    LEFT JOIN public.namespace_routes r ON r.project_id=p.storage_id
+    WHERE d.namespace_id IS NULL
+       OR (n.kind IN ('user','group')) IS DISTINCT FROM (s.namespace_id IS NOT NULL)
+       OR (n.kind='project') IS DISTINCT FROM (p.id IS NOT NULL)
+       OR (p.id IS NOT NULL AND (
+           parent.kind NOT IN ('user','group') OR parent.full_path IS DISTINCT FROM p.owner
+           OR n.parent_id IS DISTINCT FROM p.namespace_id OR n.path IS DISTINCT FROM p.path
+           OR n.full_path IS DISTINCT FROM p.owner||'/'||p.path
+           OR n.name IS DISTINCT FROM coalesce(p.name,p.path) OR n.visibility IS DISTINCT FROM p.visibility
+           OR n.traversal_ids IS DISTINCT FROM parent.traversal_ids||n.id
+           OR n.description IS DISTINCT FROM CASE WHEN NOT p.description_is_null THEN p.description END
+           OR d.description IS DISTINCT FROM n.description
+           OR r.full_path IS DISTINCT FROM n.full_path OR r.namespace_id IS NOT NULL
+           OR EXISTS (SELECT FROM public.namespace_routes route WHERE route.namespace_id=n.id)
+       ))
+)"""
 ARCHIVE_410 = "4a51f056ecc5a427d4372b3699be5457dd10b509333b70c2ae136c9818d9cb73"
 ARCHIVE_411 = "cd7e9e32d0b1b60c500a952385a89d8321c8170e8ee569714d196b039a0bffd1"
 BACKGROUND = {
@@ -80,10 +123,14 @@ DETAILS_SOURCES = ARCHIVE_SOURCES | {
     412: dict(source="migrations/0412_namespace_details.sql",
               sha384="9f9593f2e98cb4d273f94c250c1bbff37025339af8b6af1318269aff9339efb3440c214018e4ffc6e0cc91386a87fcc6"),
 }
+PROJECT_NAMESPACE_SOURCES = DETAILS_SOURCES | {
+    413: dict(source="migrations/0413_project_namespaces.sql",
+              sha384="492cc0b409fe77000d8a6520796bbc894e9c38a6390aef60c81a80a1375d95d29ce8fe6b1380a976d3b7c3be0d98ed7d"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
                     (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES,
                      INTEGRATION_SOURCES, ISSUE_SOURCES, GATE_SOURCES, NAMESPACE_SOURCES, ARCHIVE_SOURCES,
-                     DETAILS_SOURCES)}
+                     DETAILS_SOURCES, PROJECT_NAMESPACE_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -276,15 +323,18 @@ def check_project_fk(rows, table, name, child, parent):
             f"{table}.{child} foreign key mismatch")
 
 
+def catalog_digest(entries):
+    return digest(json.dumps(sorted(entries), sort_keys=True, separators=(",", ":")).encode())
+
+
 def check_relation(rows, name, fingerprint):
     """Include all physical columns, keys, constraints, indexes and the owned sequence."""
-    entries = sorted((key, facts) for key, facts in rows.items()
-                     if key[1] == "public" and key[2] in (name, name + "_id_seq"))
+    entries = [(key, facts) for key, facts in rows.items()
+               if key[1] == "public" and key[2] in (name, name + "_id_seq")]
     if fingerprint is None:
         require(not entries, f"unexpected {name}")
     else:
-        require(digest(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()) == fingerprint,
-                f"{name} catalog mismatch")
+        require(catalog_digest(entries) == fingerprint, f"{name} catalog mismatch")
 
 
 def check_catalog(expected, rows):
@@ -330,7 +380,17 @@ def check_catalog(expected, rows):
                     "forge_sync_namespace_details definition mismatch")
             trigger = rows.get(("trigger", "public", "namespaces", "sync_namespace_details"))
             require(trigger == dict(enabled="O", definition=DETAILS_TRIGGER), "sync_namespace_details trigger mismatch")
+        if 413 in expected:
+            entries = [(key, rows.get(key)) for key in PROJECT_NAMESPACE_KEYS]
+            require(catalog_digest(entries) == PROJECT_NAMESPACE_CATALOG, "projects.project_namespace_id catalog mismatch")
+        else:
+            require(("column", "public", "projects", "project_namespace_id") not in rows,
+                    "unexpected projects.project_namespace_id")
     check_settings(expected, rows)
+
+
+def check_project_namespaces(env):
+    require(sql(env, PROJECT_NAMESPACES_VALID).strip() == b"t", "projects.project_namespace_id integrity mismatch")
 
 
 def check_empty_feature_gates(env):
@@ -642,6 +702,8 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
         ce, rust = bootstrap(env, structure, binary)
         catalogs = [inventory(item) for item in (ce, rust)]
         check_catalog(expected, catalogs[1])
+        if 413 in expected:
+            check_project_namespaces(rust)
         if 409 in expected:
             for item in (ce, rust):
                 check_empty_feature_gates(item)
