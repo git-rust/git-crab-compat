@@ -35,7 +35,7 @@ settings, target path or external snapshot.
   43 belongs to a renamed subgroup. Its original path must still resolve.
   Projects 42 and 43 both have issue IID 1 with distinct source IDs, authors
   and comments. Each issue includes one explicitly unsupported system note.
-  On SQLx 408 the import, checkpoint, allocation and round-trip checks use
+  On SQLx 408–409 the import, checkpoint, allocation and round-trip checks use
   `forge_issues.project_id` for joins to UUID receipts and issue counters.
   The view exposes `issues.project_storage_id`. The physical
   `issues.project_id` holds the numeric project ID.

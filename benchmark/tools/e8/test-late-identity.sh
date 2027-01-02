@@ -305,10 +305,17 @@ elif [[ $legacy == false ]]; then
     expected_schema=403
     src -c 'UPDATE _sqlx_migrations SET version=403'
     bash "$driver" verify
-    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects; do
+    for step in 0404_application_settings 0405_project_references 0406_project_group_links 0407_integration_project_id 0408_issue_projects 0409_feature_gates; do
         [[ -f migrations/$step.sql ]] || break
         expected_schema=${step:1:3}
         src -1 -f "migrations/$step.sql" -c "UPDATE _sqlx_migrations SET version=$expected_schema"
+        if [[ $expected_schema == 409 ]]; then
+            ce -f migrations/0409_feature_gates.sql
+            ce -c "INSERT INTO feature_gates VALUES(9,'example','boolean','true',now(),now())"
+            reject verify 'populated CE feature gates'
+            grep -Fq 'Cannot replay SQLx 409 populated CE feature_gates' "$root/error"
+            ce -c 'DELETE FROM feature_gates'
+        fi
         bash "$driver" verify
     done
 fi
@@ -413,8 +420,15 @@ refuse_forward() {
     [[ $(forge_digest) == "$before" ]]
 }
 refuse_forward verify 'no input'
+if [[ $expected_schema == 409 ]]; then
+    ce -c "INSERT INTO feature_gates VALUES(9,'example','boolean','true',now(),now())"
+    refuse_forward import 'populated CE feature gates'
+    grep -Fq 'Missing proof of empty CE feature_gates' "$root/error"
+    [[ ! -e $work/identity.json ]]
+    ce -c 'DELETE FROM feature_gates'
+fi
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
-if [[ $expected_schema == 400 || $expected_schema == 40[3-8] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] ]]; then
     capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
     ce -c "INSERT INTO namespace_settings VALUES(55,'release')"
     refuse_forward import 'unsupported CE group default branch'
@@ -469,24 +483,35 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
-if [[ $expected_schema == 40[4-8] ]]; then
+if [[ $expected_schema == 40[4-9] ]]; then
     src -c 'INSERT INTO public.application_settings(id, signup_enabled) VALUES (9,false)'
     refuse_forward verify 'populated target application settings'
     refuse_forward import 'populated target application settings on retry'
     src -c 'DELETE FROM public.application_settings'
 fi
-if [[ $expected_schema == 40[5-8] ]]; then
+if [[ $expected_schema == 409 ]]; then
+    src -c "INSERT INTO public.feature_gates VALUES(9,'example','boolean','true',now(),now())"
+    refuse_forward verify 'populated target feature gates'
+    refuse_forward import 'populated target feature gates on retry'
+    src -c 'DELETE FROM public.feature_gates'
+    mkdir "$root/no-gates-proof"
+    for edit in 'del(.feature_gates_empty)' '.feature_gates_empty=false'; do
+        jq "$edit" "$work/identity.json" > "$root/no-gates-proof/identity.json"
+        work=$root/no-gates-proof refuse_forward verify 'snapshot without confirmed empty CE feature gates'
+    done
+fi
+if [[ $expected_schema == 40[5-9] ]]; then
     references=(snippets)
-    if [[ $expected_schema == 40[6-8] ]]; then references+=(project_group_links); fi
-    if [[ $expected_schema == 40[78] ]]; then references+=(integrations); fi
-    if [[ $expected_schema == 408 ]]; then references+=(issues); fi
+    if [[ $expected_schema == 40[6-9] ]]; then references+=(project_group_links); fi
+    if [[ $expected_schema == 40[7-9] ]]; then references+=(integrations); fi
+    if [[ $expected_schema == 40[89] ]]; then references+=(issues); fi
     for table in "${references[@]}"; do
         src -c "ALTER TABLE public.$table DROP CONSTRAINT ${table}_project_id_fkey"
         refuse_forward verify "missing numeric $table project reference"
         src -c "ALTER TABLE public.$table ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE"
     done
 fi
-if [[ $expected_schema == 400 || $expected_schema == 40[3-8] ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[3-9] ]]; then
     mkdir "$root/legacy"
     for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
         jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"

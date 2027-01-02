@@ -37,6 +37,13 @@ def catalog(native, *, end=0):
                 rows.append(["foreign_key", "public", name, name + "_project_id_fkey",
                              {"type": "f", "validated": True, "definition":
                               f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"}])
+            if end >= 408:
+                rows.append(["column", "public", "issues", "project_storage_id", {"type": "uuid", "nullable": False}])
+                for name, child, parent in (("storage_id", "project_storage_id", "storage_id"),
+                                            ("pair", "project_id, project_storage_id", "id, storage_id")):
+                    rows.append(["foreign_key", "public", "issues", f"issues_project_{name}_fkey",
+                                 {"type": "f", "validated": True, "definition":
+                                  f"FOREIGN KEY ({child}) REFERENCES projects({parent}) ON DELETE CASCADE"}])
     return b"".join(ledger.encode(row) for row in rows)
 
 
@@ -271,7 +278,7 @@ class Receiver(unittest.TestCase):
                 if 404 in expected:
                     mismatch = {404: "application_settings", 405: "badges.project_id",
                                 406: "project_group_links.project_id", 407: "integrations.project_id",
-                                408: "issues.project_id"}
+                                408: "issues.project_id", 409: "feature_gates"}
                     with self.assertRaisesRegex(CheckpointError, mismatch[max(expected)]):
                         receiver.check(args)
                 else:

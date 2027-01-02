@@ -2,7 +2,7 @@
 \set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL TIME ZONE 'UTC';
-SELECT CASE WHEN max(version) BETWEEN 403 AND 408 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
+SELECT CASE WHEN max(version) BETWEEN 403 AND 409 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 DO $$
 DECLARE
     schema_version bigint := (SELECT max(version) FROM public._sqlx_migrations WHERE success);

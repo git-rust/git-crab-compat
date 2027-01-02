@@ -18,13 +18,13 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "984dad4e54d0ca715b2afebbd6eddde4fe45fc5aff833ad3af0635364214f6ac",
+    "reverse/schema.sh": "466aa72c135393d252dda5ee4434308c9be3d7cd57157b0420f915d80fb1186a",
     "forward.sh": "9b33d7c50f1a503088f152d30a23445ec8deff31855ffdcd63bc34ab393e571a",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408)
+PINNED = (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
 SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 REFERENCE_SOURCES = schema.REFERENCE_SOURCES
@@ -54,6 +54,7 @@ EMPTY = [
     (399, "wiki_activity", "*", ""),
     (400, "namespaces", "*", "default_branch_name"),
     (404, "application_settings", "*", ""),
+    (409, "feature_gates", "*", ""),
 ]
 # Necessary but insufficient for reverse/shape.v1 and check_schema's wiki check.
 COUNTS = {"accounts": 4, "projects": 4, "wiki_commits": 1, "wiki_edits": 1}

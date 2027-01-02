@@ -196,6 +196,15 @@ class PostgreSQL(unittest.TestCase):
                     "last_state_change", "milestone_id", "project_id", "start_date", "state_version", "time_estimate",
                     "title", "updated_at")),
             ]),
+            409: sorted([
+                ("table", "feature_gates", "", []),
+                ("sequence", "feature_gates_id_seq", "", []),
+                ("constraint", "feature_gates", "feature_gates_pkey", []),
+                ("index", "feature_gates", "feature_gates_pkey", []),
+                ("index", "feature_gates", "index_feature_gates_on_feature_key_and_key_and_value", []),
+                *(("column", "feature_gates", name, []) for name in
+                  ("id", "feature_key", "key", "value", "created_at", "updated_at")),
+            ]),
         }
         previous = {}
         applied = {}
@@ -213,8 +222,10 @@ class PostgreSQL(unittest.TestCase):
                 self.assertEqual(delta, deltas[version])
             previous = rows
             for other in schema.PROJECT_PROFILES.values():
-                if (applied.keys() ^ other.keys()) & deltas.keys():
-                    with self.assertRaisesRegex(CheckpointError, "project_id"):
+                changes = (applied.keys() ^ other.keys()) & deltas.keys()
+                if changes:
+                    reason = "feature_gates" if changes == {409} else "project_id"
+                    with self.assertRaisesRegex(CheckpointError, reason):
                         schema.check_catalog(other, rows)
             for table in (*tables, "project_group_links", "integrations", "issues"):
                 key = ("foreign_key", "public", table, table + "_project_id_fkey")
@@ -246,6 +257,40 @@ class PostgreSQL(unittest.TestCase):
             for change in (dict(type="bigint"), dict(nullable=True)):
                 with self.subTest(version=version, change=change), self.assertRaises(CheckpointError):
                     schema.check_catalog(applied, rows | {storage: rows[storage] | change})
+
+            if version == 409:
+                self.check_feature_gates(db, applied, rows)
+
+    def check_feature_gates(self, db, applied, rows):
+        frozen = dict(db, PGOPTIONS="-c default_transaction_read_only=on")
+        schema.check_empty_feature_gates(frozen)
+        for key in (("column", "public", "feature_gates", "id"),
+                    ("sequence", "public", "feature_gates_id_seq", ""),
+                    ("constraint", "public", "feature_gates", "feature_gates_pkey"),
+                    ("index", "public", "feature_gates", "index_feature_gates_on_feature_key_and_key_and_value")):
+            with self.subTest(key=key), self.assertRaisesRegex(CheckpointError, "feature_gates"):
+                schema.check_catalog(applied, {k: v for k, v in rows.items() if k != key})
+        insert = b"""INSERT INTO feature_gates(feature_key,key,value,created_at,updated_at)
+                     VALUES('probe','boolean','true',now(),now()) RETURNING id"""
+        self.assertEqual(schema.run_sql(db, insert).strip(), b"1")
+        self.assertEqual(schema.run_sql(db, insert, allow_failure=True), "23505")
+        with self.assertRaisesRegex(CheckpointError, "feature_gates"):
+            schema.check_empty_feature_gates(frozen)
+        self.assertEqual(sql(frozen, "SELECT id,feature_key,key,value FROM feature_gates").strip(), b"1|probe|boolean|true")
+        schema.check_catalog(applied, schema.inventory(frozen))
+        for change, restore in (
+            ("ALTER SEQUENCE feature_gates_id_seq OWNED BY NONE", "ALTER SEQUENCE feature_gates_id_seq OWNED BY feature_gates.id"),
+            ("ALTER TABLE feature_gates ALTER id DROP DEFAULT",
+             "ALTER TABLE feature_gates ALTER id SET DEFAULT nextval('feature_gates_id_seq')"),
+            ("ALTER TABLE feature_gates ALTER value SET NOT NULL", "ALTER TABLE feature_gates ALTER value DROP NOT NULL"),
+            ("ALTER TABLE feature_gates DROP CONSTRAINT feature_gates_pkey, ADD CONSTRAINT feature_gates_pkey UNIQUE(id)",
+             "ALTER TABLE feature_gates DROP CONSTRAINT feature_gates_pkey, ADD PRIMARY KEY(id)"),
+        ):
+            sql(db, change)
+            with self.subTest(change=change), self.assertRaisesRegex(CheckpointError, "feature_gates"):
+                schema.check_catalog(applied, schema.inventory(frozen))
+            sql(db, restore)
+        schema.check_catalog(applied, schema.inventory(frozen))
 
     def test_unique_id_is_not_a_primary_key(self):
         server = schema.ROOT / "server"
