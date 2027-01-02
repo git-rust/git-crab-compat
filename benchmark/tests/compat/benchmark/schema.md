@@ -115,6 +115,14 @@ definition of `public.forge_group_archived(group_id bigint)` for each of
 410 and 411. The only inventory change at 411 is this function, which now
 reads ancestor archive flags from `namespace_settings`.
 
+The 412 profile adds `0412_namespace_details.sql` and keeps the 411 archive
+function. D02 and D03 require the CE 19.6.2 catalog for the physical
+`public.namespace_details` table, including its nine columns, JSON object
+check, primary key, cascading namespace foreign key and four indexes.
+Earlier 401-based histories reject this table. The PostgreSQL test checks
+the backfill for an existing account. This leaves preservation of edited
+descriptions and metadata during exchange unverified.
+
 E8 refuses conversion if a CE project namespace has a settings row. The
 transfer would drop it. E8 also rejects unsupported group settings. During
 [group creation](https://gitlab.com/gitlab-org/gitlab-foss/-/blob/1d622aeef067af01274e9569ac3760c8c15c7e1d/app/services/groups/create_service.rb#L58-65),
@@ -186,7 +194,7 @@ use explicit read-only transactions. Teardown happens before any report is writt
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
   Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
   `projects.api_id` for allocation and `projects.name` for the slug. For
-  complete histories starting at 401 and ending at 403–411, B probes
+  complete histories starting at 401 and ending at 403–412, B probes
   the internal aliases in `forge_projects`. The physical `projects.id`
   allocates bigint IDs. C reads `projects.id`, `projects.path` and
   `issues.author_id` directly. A prepared query leaves the correctness of

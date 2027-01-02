@@ -20,6 +20,12 @@ def copy_witness(label):
     raise ValueError(label)
 
 
+CE_IDENTITY = {
+    "project_storage_id_type": None, "rails_table_before": True, "migration_count": 2071,
+    "migration_latest": "20261112221109", "migration_successful": True,
+}
+
+
 def run():
     return {
         "started": True,
@@ -703,7 +709,7 @@ class Comparison(unittest.TestCase):
         witness = self.runs["C"]["witness"]
         witness.update(project_id_type="bigint", project_storage_id_type="uuid",
                        rails_table_before=False, migration_successful=True)
-        histories = [(version - 400, str(version)) for version in range(403, 412)]
+        histories = [(version - 400, str(version)) for version in range(403, 413)]
         settings = dict(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True)
         for origin in histories:
             pg["migrations"], pg["latest"] = origin
@@ -714,6 +720,10 @@ class Comparison(unittest.TestCase):
                     self.runs["B"]["witness"] = copy_witness("B")
                     if max(int(origin[1]), int(copied[1])) >= 410:
                         self.runs["B"]["witness"].update(settings)
+                    if copied[1] == "412":
+                        self.runs["C"]["witness"].update(namespace_details=4, namespaces=4)
+                    if "412" in (origin[1], copied[1]):
+                        self.runs["B"]["witness"].update(CE_IDENTITY, namespace_details=5, namespaces=8)
                     if origin == copied:
                         self.assertTrue(self.evaluate()["passed"])
                     else:
@@ -743,15 +753,15 @@ class Comparison(unittest.TestCase):
         witness.update(project_id_type="bigint", project_storage_id_type="uuid",
                        rails_table_before=False, migration_successful=True,
                        namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True)
-        self.runs["B"]["witness"].update(project_storage_id_type=None, rails_table_before=True,
-                                         migration_count=2071, migration_latest="20261112221109",
-                                         migration_successful=True)
-        for latest in (410, 411):
+        self.runs["B"]["witness"].update(CE_IDENTITY)
+        for latest in (410, 411, 412):
             with self.subTest(source="copy", latest=latest):
                 witness.update(migration_count=latest - 400, migration_latest=str(latest))
+                if latest == 412:
+                    witness.update(namespace_details=4, namespaces=4)
                 self.assert_copy_blocked("B", "namespace settings")
         del self.runs["C"]
-        for latest in (410, 411):
+        for latest in (410, 411, 412):
             with self.subTest(source="runtime", latest=latest):
                 self.runs["rust"]["runtime"] = dict(origin="rust", postgres=dict(
                     project_id_type="bigint", project_storage_id_type="uuid", projects=True,
@@ -760,16 +770,57 @@ class Comparison(unittest.TestCase):
                 self.assertIn("namespace settings", " ".join(result["runs"]["B"]["errors"]))
                 self.assertEqual(result["pairs"]["replay"]["cases"]["git"]["B"]["result"], "blocked")
 
+    def test_412_requires_namespace_details_counts_on_both_copies(self):
+        ce = self.runs["B"]["witness"]
+        ce.update(CE_IDENTITY, namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True,
+                  namespace_details=4, namespaces=8)
+        native = self.runs["C"]["witness"]
+        native.update(project_id_type="bigint", project_storage_id_type="uuid", rails_table_before=False,
+                      migration_count=12, migration_latest="412", migration_successful=True,
+                      namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True,
+                      namespace_details=5, namespaces=5)
+        self.assertTrue(self.evaluate()["passed"])
+        for label in ("B", "C"):
+            witness = self.runs[label]["witness"]
+            for field in ("namespace_details", "namespaces"):
+                valid = witness.pop(field)
+                self.assert_copy_blocked(label, "namespace_details")
+                for count in (True, 0, -1, 4.0, None, "5"):
+                    with self.subTest(label=label, field=field, count=count):
+                        witness[field] = count
+                        self.assert_copy_blocked(label, "namespace_details")
+                witness[field] = valid
+        with self.subTest(case="more CE details than namespaces"):
+            self.runs["B"]["witness"] = ce | {"namespace_details": ce["namespaces"] + 1}
+            self.assert_copy_blocked("B", "namespace_details")
+        with self.subTest(case="new counts without CE history"):
+            self.runs["B"]["witness"] = {k: v for k, v in ce.items() if k not in CE_IDENTITY}
+            self.assert_copy_blocked("B", "migration history")
+        self.runs["B"]["witness"] = ce
+        native["namespace_details"] = 4
+        self.assert_copy_blocked("C", "namespace_details")
+        for version in (410, 411):
+            native.update(migration_count=version - 400, migration_latest=str(version), namespace_details=5)
+            self.assert_copy_blocked("C", "Unexpected namespace_details")
+        del self.runs["C"], ce["namespaces"], ce["namespace_details"]
+        self.runs["rust"]["runtime"] = {"origin": "rust", "postgres": {
+            "project_id_type": "bigint", "project_storage_id_type": "uuid", "projects": True,
+            "migrations": 12, "latest": "412", "successful": True, "server_version_num": 170012}}
+        result = self.evaluate()
+        self.assertIn("namespace_details", " ".join(result["runs"]["B"]["errors"]))
+        self.assertEqual(result["pairs"]["replay"]["cases"]["git"]["B"]["result"], "blocked")
+
     def test_numeric_gitcrab_id_requires_storage_and_complete_history(self):
-        self.runs["B"]["witness"].update(namespace_settings=4, compliance_management_frameworks=1, pg_trgm=True)
+        self.runs["B"]["witness"].update(CE_IDENTITY, namespace_settings=4, compliance_management_frameworks=1,
+                                         pg_trgm=True, namespace_details=5, namespaces=8)
         witness = self.runs["C"]["witness"]
         witness["project_id_type"] = "bigint"
         self.assert_copy_blocked("C", "project_id_type")
         witness.update(project_storage_id_type="uuid", rails_table_before=False,
                        migration_count=3, migration_latest="403", migration_successful=True)
         for field, values in (("project_storage_id_type", (None, "bigint")),
-                              ("migration_count", (2, 4, 5, 6, 7, 8, 9, 10, 11, 3.0)),
-                              ("migration_latest", ("400", "402", "404", "405", "406", "407", "408", "409", "410", "411", 403)),
+                              ("migration_count", (2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 3.0)),
+                              ("migration_latest", ("400", "402", "404", "405", "406", "407", "408", "409", "410", "411", "412", 403)),
                               ("migration_successful", (False, 1)),
                               ("rails_table_before", (True, 0))):
             valid = witness.pop(field)
@@ -781,15 +832,18 @@ class Comparison(unittest.TestCase):
             witness[field] = valid
 
         for count, latest in ((7, "408"), (8, "407"), (8, "409"), (9, "408"),
-                              (9, "410"), (10, "409"), (10, "411"), (11, "410"), (12, "412")):
+                              (9, "410"), (10, "409"), (10, "411"), (11, "410"),
+                              (11, "412"), (12, "411"), (13, "413")):
             with self.subTest(count=count, latest=latest):
                 witness.update(migration_count=count, migration_latest=latest)
                 self.assert_copy_blocked("C", "copy")
 
         base = witness
-        for latest in (410, 411):
+        for latest in (410, 411, 412):
             witness = dict(base, migration_count=latest - 400, migration_latest=str(latest))
             self.runs["C"]["witness"] = witness
+            if latest == 412:
+                witness.update(namespace_details=4, namespaces=4)
             self.assert_copy_blocked("C", "copy")
             witness.update(namespace_settings=3, compliance_management_frameworks=0, pg_trgm=True)
             self.assertTrue(self.evaluate()["passed"])

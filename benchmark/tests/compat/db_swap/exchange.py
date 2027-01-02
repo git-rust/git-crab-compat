@@ -9,10 +9,13 @@ import time
 
 import runtime_probe
 from compare import (
+    DETAILS_COUNTS,
+    DETAILS_VERSIONS,
     LEGACY_PROJECT_ERROR,
     PROJECT_STORAGE_ERROR,
     SETTINGS_COUNTS,
     SETTINGS_VERSIONS,
+    valid_details,
     valid_project_identity,
     valid_settings,
 )
@@ -98,7 +101,11 @@ SETTINGS_WITNESS = """
 SELECT json_build_object(
  'namespace_settings',(SELECT count(*) FROM public.namespace_settings),
  'compliance_management_frameworks',(SELECT count(*) FROM public.compliance_management_frameworks),
- 'pg_trgm',EXISTS(SELECT FROM pg_catalog.pg_extension WHERE extname='pg_trgm'))
+ 'pg_trgm',EXISTS(SELECT FROM pg_catalog.pg_extension WHERE extname='pg_trgm')%s)
+"""
+DETAILS_WITNESS = """,
+ 'namespace_details',(SELECT count(*) FROM public.namespace_details),
+ 'namespaces',(SELECT count(*) FROM public.namespaces)
 """
 
 
@@ -112,8 +119,14 @@ def read_witness(query, origin):
         raise RuntimeError("unexpected project storage or migration history")
     # PostgreSQL resolves table names before evaluating CASE, even on pre-410 databases.
     if origin == "ce" or row["migration_latest"] in SETTINGS_VERSIONS:
-        settings = json.loads(query(SETTINGS_WITNESS))
-        if set(settings) != {*SETTINGS_COUNTS, "pg_trgm"} or not valid_settings(settings):
+        details = origin == "ce" or row["migration_latest"] in DETAILS_VERSIONS
+        settings = json.loads(query(SETTINGS_WITNESS % (DETAILS_WITNESS if details else "")))
+        keys = {*SETTINGS_COUNTS, "pg_trgm"}
+        if details:
+            keys.update(DETAILS_COUNTS)
+            if not valid_details(settings, from_ce=origin == "ce"):
+                raise RuntimeError("invalid namespace_details counts")
+        if set(settings) != keys or not valid_settings(settings):
             raise RuntimeError("invalid namespace settings counts or pg_trgm")
         row.update(settings)
     return row

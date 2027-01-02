@@ -12,9 +12,11 @@ TARGETS = {
     "C": "CE on GitCrab data",
 }
 PAIRS = {"seed": ("ce", "rust"), "replay": ("B", "C")}
-MAX_NATIVE_VERSION = 411
+MAX_NATIVE_VERSION = 412
 SETTINGS_VERSIONS = tuple(str(v) for v in range(410, MAX_NATIVE_VERSION + 1))
 SETTINGS_COUNTS = ("namespace_settings", "compliance_management_frameworks")
+DETAILS_VERSIONS = tuple(str(v) for v in range(412, MAX_NATIVE_VERSION + 1))
+DETAILS_COUNTS = ("namespace_details", "namespaces")
 REST_CASES = frozenset(json.loads(Path(__file__).with_name("rest-cases.json").read_text()))
 PRIVATE = re.compile(
     r"(^|_)(emails?|password|passwd|secret|tokens?|credentials?|cookie|authorization|"
@@ -166,6 +168,13 @@ def valid_settings(witness):
             and all(type(witness.get(key)) is int and witness[key] >= 0 for key in SETTINGS_COUNTS))
 
 
+def valid_details(witness, *, from_ce):
+    details = witness.get("namespace_details")
+    namespaces = witness.get("namespaces")
+    return (type(details) is int and type(namespaces) is int and details > 0
+            and (details <= namespaces if from_ce else details == namespaces))
+
+
 def copy_error(label, witness):
     """Check the database origin and the cold Git copy before crediting replay."""
     if not isinstance(witness, dict) or not witness:
@@ -182,7 +191,8 @@ def copy_error(label, witness):
     from_ce = label == "B"
     identity = {"project_storage_id_type", "rails_table_before", "migration_count",
                 "migration_latest", "migration_successful"}
-    if identity.intersection(witness):
+    details = any(key in witness for key in DETAILS_COUNTS)
+    if details or identity.intersection(witness):
         if (not identity.issubset(witness) or witness["rails_table_before"] is not from_ce
                 or witness["migration_successful"] is not True
                 or not valid_project_identity("ce" if from_ce else "rust", witness.get("project_id_type"),
@@ -191,9 +201,14 @@ def copy_error(label, witness):
             return "Wrong or incomplete project_id_type or migration history for copy origin"
     elif witness.get("project_id_type") != ("bigint" if from_ce else "uuid"):
         return "Wrong project_id_type for legacy copy origin"
-    if witness.get("migration_latest") in SETTINGS_VERSIONS or any(k in witness for k in (*SETTINGS_COUNTS, "pg_trgm")):
-        if not valid_settings(witness):
-            return "Missing or invalid namespace settings counts or pg_trgm in copy witness"
+    latest = witness.get("migration_latest")
+    settings = any(key in witness for key in (*SETTINGS_COUNTS, "pg_trgm"))
+    if (latest in SETTINGS_VERSIONS or details or settings) and not valid_settings(witness):
+        return "Missing or invalid namespace settings counts or pg_trgm in copy witness"
+    if not from_ce and details and latest not in DETAILS_VERSIONS:
+        return "Unexpected namespace_details counts in copy witness"
+    if (latest in DETAILS_VERSIONS or details) and not valid_details(witness, from_ce=from_ce):
+        return "Missing or invalid namespace_details counts in copy witness"
     if witness.get("sqlx_table_before") is not (label == "C"):
         return "Wrong or missing sqlx_table_before for copy origin"
     foreign = "source_postgres" if from_ce else "sqlx_table_after"
@@ -213,14 +228,17 @@ def _replay_copy_error(label, runs):
     witness = runs[label].get("witness")
     if reason := copy_error(label, witness):
         return reason
-    if label == "B" and not valid_settings(witness):
+    if label == "B":
         # B carries the CE migration timestamp. The GitCrab version comes from C or its seed.
         copied = runs.get("C", {}).get("witness")
         runtime = runs.get("rust", {}).get("runtime")
         pg = runtime.get("postgres") if isinstance(runtime, dict) else None
-        if ((isinstance(copied, dict) and copied.get("migration_latest") in SETTINGS_VERSIONS)
-                or (isinstance(pg, dict) and pg.get("latest") in SETTINGS_VERSIONS)):
+        versions = (copied.get("migration_latest") if isinstance(copied, dict) else None,
+                    pg.get("latest") if isinstance(pg, dict) else None)
+        if any(v in SETTINGS_VERSIONS for v in versions) and not valid_settings(witness):
             return "Missing namespace settings counts or pg_trgm in CE copy witness"
+        if any(v in DETAILS_VERSIONS for v in versions) and not valid_details(witness, from_ce=True):
+            return "Missing namespace_details counts in CE copy witness"
     origin = "ce" if label == "B" else "rust"
     seed = runs.get(origin, {})
     if "runtime" not in seed:

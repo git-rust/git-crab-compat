@@ -7,9 +7,10 @@ DECLARE
     gates regclass := to_regclass('public.feature_gates');
     ns regclass := to_regclass('public.namespace_settings');
     frameworks regclass := to_regclass('public.compliance_management_frameworks');
+    details regclass := to_regclass('public.namespace_details');
     columns_sha256 text;
 BEGIN
-    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 411) THEN
+    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 412) THEN
         IF settings IS NOT NULL THEN
             RAISE EXCEPTION 'Unexpected application_settings before SQLx 404';
         END IF;
@@ -40,7 +41,7 @@ BEGIN
                    AND c.confrelid='public.oauth_applications'::regclass)))<>4 THEN
         RAISE EXCEPTION 'Invalid SQLx 404 application_settings shape';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 411) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 412) THEN
         IF NOT EXISTS (SELECT FROM pg_class WHERE oid=gates AND relkind='r' AND NOT relrowsecurity)
            OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
                                ORDER BY attnum)
@@ -61,7 +62,7 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 409 populated feature_gates';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 410 AND 411) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 410 AND 412) THEN
         IF (SELECT count(*) FROM pg_class WHERE oid IN (ns,frameworks) AND relkind='r' AND NOT relrowsecurity)<>2
            OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.namespaces'::regclass
                           AND tgname='sync_namespace_settings' AND tgenabled IN ('O','A')
@@ -94,7 +95,7 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 410 compliance frameworks';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version)=411)
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 411 AND 412)
        AND NOT EXISTS (
            SELECT FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
            WHERE p.oid=to_regprocedure('public.forge_group_archived(bigint)')
@@ -105,6 +106,32 @@ BEGIN
                  = '93a5f56c77e476860f88c959953c4d389850e7fb7b90d4cca6dac69851087f07'
        ) THEN
         RAISE EXCEPTION 'Invalid SQLx 411 group archive function';
+    END IF;
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version)=412) THEN
+        SELECT encode(sha256(convert_to(string_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),
+                      attnotnull,atthasdef),',' ORDER BY attnum),'UTF8')),'hex')
+        INTO columns_sha256 FROM pg_attribute WHERE attrelid=details AND attnum>0 AND NOT attisdropped;
+        IF columns_sha256 IS DISTINCT FROM '430ba123ba703c0faffba8eac80742f0563f62ebdc8b5c325d2d3c9058810b95'
+           OR NOT EXISTS (SELECT FROM pg_class WHERE oid=details AND relkind='r' AND NOT relrowsecurity)
+           OR (SELECT count(*) FROM pg_index WHERE indrelid=details AND indisvalid)<>4
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=details AND contype='p' AND conkey=ARRAY[1]::smallint[])
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=details AND contype='f' AND convalidated
+                          AND confrelid='public.namespaces'::regclass AND confdeltype='c'
+                          AND conkey=ARRAY[1]::smallint[] AND confkey=ARRAY[1]::smallint[])
+           OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=details AND contype='c' AND convalidated
+                          AND pg_get_constraintdef(oid)='CHECK ((jsonb_typeof(state_metadata) = ''object''::text))')
+           OR NOT EXISTS (SELECT FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+                          WHERE t.tgrelid='public.namespaces'::regclass AND t.tgname='sync_namespace_details'
+                          AND t.tgenabled IN ('O','A') AND t.tgtype=21 AND t.tgattr='20 21'::int2vector
+                          AND p.oid=to_regprocedure('public.forge_sync_namespace_details()')
+                          AND encode(sha256(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8')),'hex')
+                              = '61e5f03a3c9142abea434a61e204f2168122561d36fba66b2994a4b49337fe04') THEN
+            RAISE EXCEPTION 'Invalid SQLx 412 namespace details';
+        END IF;
+        IF EXISTS (SELECT FROM public.namespaces n LEFT JOIN public.namespace_details d ON d.namespace_id=n.id
+                   WHERE d.namespace_id IS NULL) THEN
+            RAISE EXCEPTION 'Missing SQLx 412 namespace details';
+        END IF;
     END IF;
 END $$;
 ROLLBACK;
