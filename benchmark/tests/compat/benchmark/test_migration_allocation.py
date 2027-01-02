@@ -53,7 +53,8 @@ class Allocation(unittest.TestCase):
                 allocation.identities([dict(actors[0], **{key: value}), actors[1]])
 
     def test_project_sequence_follows_the_numeric_column_of_each_profile(self):
-        for profile, column in (("legacy_0239", "api_id"), ("baseline_401_403", "id"), ("baseline_401_404", "id")):
+        for profile, column in (("legacy_0239", "api_id"), ("baseline_401_403", "id"),
+                                ("baseline_401_404", "id"), ("baseline_401_405", "id")):
             sequence = f"public.projects_{column}_seq"
             rows = [[dict(relation=sequence)], [dict(last_value=44, is_called=True)]]
             with patch.object(allocation.migration, "records", side_effect=rows) as records:
@@ -72,6 +73,7 @@ class Allocation(unittest.TestCase):
         self.assertNotIn("author_id", old)
         fresh = allocation.item_query("baseline_401_403")
         self.assertEqual(allocation.item_query("baseline_401_404"), fresh)
+        self.assertEqual(allocation.item_query("baseline_401_405"), fresh)
         self.assertEqual(fresh.count("storage_id AS id,id AS api_id"), 2)
         self.assertIn("a.api_id=i.author_id", fresh)
         self.assertIn("a.username=i.author", fresh)

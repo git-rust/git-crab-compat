@@ -22,6 +22,13 @@ def catalog(native, *, baseline=False):
         rows.append(["table", "public", "_sqlx_migrations", "", {"kind": "r"}])
         if baseline:
             rows.append(["column", "public", "projects", "storage_id", {"type": "uuid", "nullable": False}])
+            for name in ("badges", "deploy_tokens", "pages_deployments", "snippets"):
+                rows.append(["table", "public", name, "", {"kind": "r", "persistence": "p"}])
+                rows.append(["column", "public", name, "project_id",
+                             {"type": "uuid", "nullable": name != "pages_deployments"}])
+                rows.append(["foreign_key", "public", name, name + "_project_id_fkey",
+                             {"type": "f", "validated": True, "definition":
+                              "FOREIGN KEY (project_id) REFERENCES projects(storage_id) ON DELETE CASCADE"}])
     return b"".join(ledger.encode(row) for row in rows)
 
 
@@ -214,11 +221,12 @@ class Receiver(unittest.TestCase):
         self.assertFalse(schema.project_baseline({399: {}, 400: {}}))
         self.assertTrue(schema.project_baseline(schema.BASELINE_SOURCES))
         self.assertTrue(schema.project_baseline(schema.SETTINGS_SOURCES))
-        for expected in (schema.BASELINE_SOURCES, schema.SETTINGS_SOURCES):
+        self.assertTrue(schema.project_baseline(schema.REFERENCE_SOURCES))
+        for expected in schema.PROJECT_PROFILES.values():
             for version, row in expected.items():
                 with self.subTest(version=version, end=max(expected)), self.assertRaises(CheckpointError):
                     schema.project_baseline(expected | {version: dict(row, sha384="0"*96)})
-        for versions in ((400, 401, 402, 403), (401, 403)):
+        for versions in ((400, 401, 402, 403), (401, 403), (401, 402, 403, 405)):
             with self.assertRaises(CheckpointError):
                 schema.project_baseline(dict.fromkeys(versions))
         probes = {side: dict.fromkeys(schema.PROBES, "prepared") for side in ("ce", "rust")}
@@ -239,7 +247,7 @@ class Receiver(unittest.TestCase):
                                ce_source=None)
         self.enterContext(patch.object(receiver, "evidence", return_value=files))
         self.enterContext(patch.object(schema, "git", return_value=b"3"*40))
-        for expected in (schema.BASELINE_SOURCES, schema.SETTINGS_SOURCES):
+        for expected in schema.PROJECT_PROFILES.values():
             archive = dict(rails_source={}, sqlx_errors=[], sqlx_expected={str(n): r for n, r in expected.items()},
                            sqlx_applied=[[n, True, row["sha384"]] for n, row in expected.items()])
             self.report["control"]["after"], native = receiver.catalog(
@@ -251,7 +259,10 @@ class Receiver(unittest.TestCase):
             files["comparison.json"] = ledger.encode(comparison)
             files["direct_b.json"] = ledger.encode(self.report)
             with patch.object(schema, "sources", return_value=(None, {}, expected)):
-                if 404 in expected:
+                if 405 in expected:
+                    with self.assertRaisesRegex(CheckpointError, "project_id"):
+                        receiver.check(args)
+                elif 404 in expected:
                     with self.assertRaisesRegex(CheckpointError, "application_settings"):
                         receiver.check(args)
                 else:

@@ -88,7 +88,9 @@ PY
     echo 'Verified the empty 0302 fixture and rejected missing tables and migration state.'
     exit 0
 fi
-if [[ -f migrations/0404_application_settings.sql ]]; then
+if [[ -f migrations/0405_project_references.sql ]]; then
+    first_fixture=405
+elif [[ -f migrations/0404_application_settings.sql ]]; then
     first_fixture=404
 elif [[ -f migrations/0403_defaults.sql ]]; then
     first_fixture=403
@@ -133,7 +135,7 @@ create_user tester
 # Test the real embedded SQLx history before simulating earlier prefixes.
 current_version=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations')
 current_count=$(check_sqlx_history migrations "$current_version")
-if [[ $first_fixture == 403 || $first_fixture == 404 ]]; then
+if [[ $first_fixture == 40[345] ]]; then
     [[ $current_version:$current_count == "$first_fixture:$((first_fixture - 400))" ]] || exit 1
     native_projects=forge_projects
 elif [[ -f migrations/0400_group_default_branch.sql ]]; then
@@ -143,7 +145,7 @@ else
 fi
 if check_schema migrations "$current_version" 2>"$root/error"; then exit 1; fi
 grep -Fxq 'Missing Git project ID for wiki verification' "$root/error"
-if [[ $current_version == 404 ]]; then
+if [[ $current_version == 40[45] ]]; then
 (
     # Rebuild the 403 schema from the pinned SQL and only its matching ledger rows.
     mkdir "$root/baseline"
@@ -157,14 +159,14 @@ if [[ $current_version == 404 ]]; then
     export PGDATABASE=upgrade_403
     [[ $(check_sqlx_history "$root/baseline" 403) == 3 ]] || exit 1
     [[ $(source_sql -c "SELECT to_regclass('public.application_settings') IS NULL") == t ]] || exit 1
-    source_sql -f tools/e8/application-settings.sql
+    source_sql -f tools/e8/application-settings.sql -f tools/e8/project-references.sql
     source_sql -c "INSERT INTO accounts(username,token_digest) VALUES ('prior',sha256(gen_random_uuid()::text::bytea))"
     before=$(source_sql -c 'SELECT * FROM _sqlx_migrations ORDER BY version')
     create_user nextuser
     [[ $(source_sql -c 'SELECT * FROM _sqlx_migrations WHERE version<=403 ORDER BY version') == "$before" ]] || exit 1
-    [[ $(check_sqlx_history migrations 404) == 4 ]] || exit 1
+    [[ $(check_sqlx_history migrations "$current_version") == "$current_count" ]] || exit 1
     [[ $(source_sql -c "SELECT count(*) FROM accounts WHERE username IN ('prior','nextuser')") == 2 ]] || exit 1
-    source_sql -f tools/e8/application-settings.sql
+    source_sql -f tools/e8/application-settings.sql -f tools/e8/project-references.sql
 )
 fi
 for ((fixture_version=first_fixture; fixture_version<=current_version; fixture_version++)); do
@@ -314,7 +316,7 @@ echo 'Verified dump recovery for projects, requests, repository health, daily fe
 # Migration 393 is absent. A failed row above the previous endpoint must
 # invalidate that prefix even when its last successful migration is correct.
 echo "Verified $current_count SQLx rows through $current_version."
-if [[ $current_version == 403 || $current_version == 404 ]]; then
+if [[ $current_version == 40[345] ]]; then
     ledger() { source_sql -c 'SELECT * FROM _sqlx_migrations ORDER BY version'; }
     before=$(ledger)
     create_user second

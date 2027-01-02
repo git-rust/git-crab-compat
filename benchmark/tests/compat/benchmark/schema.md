@@ -58,7 +58,7 @@ maximum raises `2200H`. The serial controls also replace, remove and redirect
 the default while retaining ownership. A separate control damages two
 API IDs without changing project counts, the maximum or UUID joins.
 
-Both the 401–403 and 401–404 fixtures separate the numeric allocator from the UUID used by
+The baselines starting at 401 separate the numeric allocator from the UUID used by
 issues. A restricted role exercises the `forge_projects` view before and
 after receiving table grants. The test rolls back a write with distinct
 slug and title values. It then removes physical columns while keeping
@@ -72,6 +72,14 @@ from the pinned CE declaration, sorted by name. PostgreSQL supplies each
 type through `format_type`. Defaults, constraints and indexes have separate
 inventory entries. The check makes no claim about stored values or which
 settings the application uses.
+
+Migration 405 moves `project_id` in `badges`, `deploy_tokens`,
+`pages_deployments` and `snippets` from UUID `projects.storage_id` to bigint
+`projects.id`. D02 and D03 check the column type and nullability and require
+a validated foreign key with cascading deletion. Only `pages_deployments`
+requires a project. With a 405 checkout the PostgreSQL test applies all five
+migrations in order and checks that the catalog changes from 404 consist
+of exactly these four types and four foreign key definitions.
 
 The background migration test uses small local tables by default. To run the same
 control on the complete pinned CE DDL, with real Rails source markers and synthetic
@@ -136,7 +144,7 @@ use explicit read-only transactions. Teardown happens before any report is writt
   on GitCrab. Shared probes serve as controls. No prepared statement is executed.
   Pinned SQLx histories through 400 use `projects.id` for internal UUIDs,
   `projects.api_id` for allocation and `projects.name` for the slug. For
-  both 401–403 and 401–404, B probes the internal aliases in `forge_projects`. The physical
+  the 401–403, 401–404 and 401–405 histories, B probes the internal aliases in `forge_projects`. The physical
   `projects.id` allocates bigint IDs and `issues.project_id` references
   `projects.storage_id`. C reads `projects.id`, `projects.path` and
   `issues.author_id` directly. A prepared query leaves the correctness of

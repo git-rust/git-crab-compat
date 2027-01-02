@@ -9,6 +9,7 @@ import conversion
 import conversion_grants as grants
 import conversion_keys as keys
 import ledger
+import schema
 import test_conversion_copies as inputs
 
 
@@ -55,7 +56,11 @@ class GrantImport(unittest.TestCase):
         self.assertEqual(profile(rows), "baseline_401_404")
         self.assertEqual(profile(rows[:-1]), "baseline_401_403")
         self.assertEqual(grants.PROJECTS["baseline_401_404"], grants.PROJECTS["baseline_401_403"])
-        for invalid in (rows[1:], rows[:-1]+[[404, False, rows[-1][2]]], rows[:-1]+[[404, True, "0"*96]]):
+        reference = [405, True, schema.REFERENCE_SOURCES[405]["sha384"]]
+        self.assertEqual(profile(rows+[reference]), "baseline_401_405")
+        self.assertEqual(grants.PROJECTS["baseline_401_405"], grants.PROJECTS["baseline_401_403"])
+        for invalid in (rows[1:], rows[:-1]+[[404, False, rows[-1][2]]], rows[:-1]+[[404, True, "0"*96]],
+                        rows[:-1]+[reference], rows+[[405, False, reference[2]]], rows+[[405, True, "0"*96]]):
             with self.assertRaises(ValueError):
                 profile(invalid)
 

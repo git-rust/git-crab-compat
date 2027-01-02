@@ -14,7 +14,6 @@ import subprocess
 import time
 import zipfile
 
-import conversion
 import conversion_grants as git
 import fixtures_local as lab
 import ledger
@@ -393,8 +392,8 @@ def observe(home, env, binary, tokens, rows, fault, totals):
 
 def candidate_sources(candidate):
     expected = schema.native_sources(candidate)
-    if conversion.fresh_baseline(expected):
-        profile = f"baseline_401_{max(expected)}"
+    profile = schema.baseline_profile(expected)
+    if profile is not None:
         migrations = tuple(item["source"] for item in expected.values())
     else:
         legacy = "migrations/0239_import_ci_history.sql"

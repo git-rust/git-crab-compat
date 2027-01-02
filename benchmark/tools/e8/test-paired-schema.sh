@@ -17,7 +17,7 @@ echo 'exit 42' > tools/e8/require-ce.sh
 
 # 312 through 314 have no SQLx files. The next unsupported migration adds daily fetch counts.
 source tools/e8/reverse/schema.sh
-for version in 312 313 314 321 {383..386} {388..394} {396..398} 401 402 405; do
+for version in 312 313 314 321 {383..386} {388..394} {396..398} 401 402 406; do
     if check_schema_version "$version" 2>error; then exit 1; fi
     grep -Fxq "Unsupported SQLx migration $version" error
     grep -Fq '284-311 or 315-320' error
@@ -33,7 +33,7 @@ check_pinned_history() (
     source_sql() { cat <<<"$rows"; }
     rows=$(LC_ALL=C sha384sum migrations/*.sql | awk -F '[ /]+' '{print $3+0, $1}')
     [[ $(check_sqlx_history migrations "$version") -eq $count ]]
-    if [[ $version == 403 || $version == 404 ]]; then
+    if [[ $version == 40[345] ]]; then
         local good=$rows change
         for change in '1s/^401 /400 /' '2d' '2s/ .*/ /' '2s/ .*/ wrong/' '3p'; do
             rows=$(sed "$change" <<<"$good")
@@ -52,21 +52,25 @@ check_pinned_history() (
 # Use tree IDs for candidate histories and a separate commit for the driver.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 git -C server init -q --object-format=sha1
-if [[ $latest == 403 || $latest == 404 ]]; then
+if [[ $latest == 40[345] ]]; then
     check_sqlx_prefix "$latest" <versions
-    if [[ $latest == 404 ]]; then
-        for sequence in '401 402 403' '401 402 404' '401 402 404 403' '401 402 403 404 404'; do
-            if check_sqlx_prefix 404 < <(tr ' ' '\n' <<<"$sequence") 2>error; then exit 1; fi
-            grep -Fxq 'Expected SQLx migrations 401, 402, 403, 404.' error
+    reject_prefixes() {
+        local version=$1 expected=$2 sequence
+        shift 2
+        for sequence in "$@"; do
+            if check_sqlx_prefix "$version" < <(tr ' ' '\n' <<<"$sequence") 2>error; then
+                echo "Accepted invalid baseline sequence $sequence" >&2
+                exit 1
+            fi
+            grep -Fxq "Expected SQLx migrations $expected." error
         done
-    fi
-    for sequence in '400' '401 402' '401 403' '402 401 403' '401 401 403' '400 401 402 403' '401 402 403 404'; do
-        if check_sqlx_prefix 403 < <(tr ' ' '\n' <<<"$sequence") 2>error; then
-            echo "Accepted invalid baseline sequence $sequence" >&2
-            exit 1
-        fi
-        grep -Fxq 'Expected SQLx migrations 401, 402, 403.' error
-    done
+    }
+    reject_prefixes 403 '401, 402, 403' \
+        '400' '401 402' '401 403' '402 401 403' '401 401 403' '400 401 402 403' '401 402 403 404'
+    reject_prefixes 404 '401, 402, 403, 404' \
+        '401 402 403' '401 402 404' '401 402 404 403' '401 402 403 404 404'
+    reject_prefixes 405 '401, 402, 403, 404, 405' \
+        '401 402 403 404' '401 402 403 405' '401 402 403 405 404' '401 402 403 404 405 405'
     cp "$driver"/../../migrations/*.sql migrations/
     git -C server add migrations
     pinned=$(git -C server write-tree)
@@ -77,11 +81,11 @@ if [[ $latest == 403 || $latest == 404 ]]; then
     older=$(git -C server write-tree)
     current=$pinned
     supported=("$pinned" "$older")
-    if [[ $latest == 404 ]]; then
-        check_pinned_history 404 4 migrations/0404_application_settings.sql
-    else
-        check_pinned_history 403 3 migrations/0402_integrity.sql
-    fi
+    case $latest in
+        403) check_pinned_history 403 3 migrations/0402_integrity.sql ;;
+        404) check_pinned_history 404 4 migrations/0404_application_settings.sql ;;
+        405) check_pinned_history 405 5 migrations/0405_project_references.sql ;;
+    esac
     git -C server add migrations
     altered=$(git -C server write-tree)
     git -C server restore --source="$pinned" --staged --worktree -- migrations
@@ -93,13 +97,13 @@ if [[ $latest == 403 || $latest == 404 ]]; then
     git -C server add migrations
     mixed=$(git -C server write-tree)
     git -C server restore --source="$pinned" --staged --worktree -- migrations
-    touch migrations/0405_future.sql
+    touch migrations/0406_future.sql
     git -C server add migrations
     future=$(git -C server write-tree)
     git -C server restore --source="$pinned" --staged --worktree -- migrations
     invalid=("$altered" "$renamed" "$mixed" "$future")
     bad_tree="Unexpected SQLx $latest migration tree"
-    reasons=("$bad_tree" "$bad_tree" "$bad_tree" 'Unsupported SQLx migration 405')
+    reasons=("$bad_tree" "$bad_tree" "$bad_tree" 'Unsupported SQLx migration 406')
 else
 [[ $latest == 399 || $latest == 400 ]]
 sed '${ /^400$/d; }' versions >complete
@@ -264,14 +268,14 @@ for mode in '' --from-checkpoint; do
         E8_FORGE_SHA=${invalid[i]} bash "$driver/paired.sh" "${args[@]}" 2>error || status=$?
         [[ $status == 1 ]]
         grep -Fxq "${reasons[i]}" error
-        if [[ $latest != 403 && $latest != 404 && $i == 0 ]]; then
+        if [[ $latest != 40[345] && $i == 0 ]]; then
             grep -Fq 'SQLx migration history does not match the supported GitCrab schema through 320' error
         fi
     done
 done
 status=0
 E8_FORGE_SHA=0000000000000000000000000000000000000000 bash "$driver/paired.sh" 2>error || status=$?
-if [[ $latest == 403 || $latest == 404 ]]; then
+if [[ $latest == 40[345] ]]; then
     [[ $status == 1 ]]
     grep -Fq 'Candidate migrations unavailable locally' error
 else

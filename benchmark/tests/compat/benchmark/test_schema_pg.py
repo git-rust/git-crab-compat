@@ -117,12 +117,13 @@ class PostgreSQL(unittest.TestCase):
         revision = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
         expected = schema.native_sources(revision)
         if 404 in expected:
-            self.assertEqual(expected, schema.SETTINGS_SOURCES)
+            self.assertTrue(schema.project_baseline(expected))
             sql(self.env, "ALTER TABLE projects ADD PRIMARY KEY(id); CREATE TABLE oauth_applications(id bigint PRIMARY KEY)")
             schema.run_sql(self.env, schema.git(schema.ROOT / "server", "cat-file", "blob",
                                                revision + ":" + expected[404]["source"]))
             catalog = schema.inventory(self.env)
-            schema.check_settings(expected, catalog)
+            for history in (schema.SETTINGS_SOURCES, schema.REFERENCE_SOURCES):
+                schema.check_settings(history, catalog)
             with self.assertRaises(CheckpointError):
                 schema.check_settings(schema.BASELINE_SOURCES, catalog)
             for key, field, value in ((("table", "public", "application_settings", ""), "persistence", "u"),
@@ -137,6 +138,41 @@ class PostgreSQL(unittest.TestCase):
         for expected in (schema.BASELINE_SOURCES, schema.SETTINGS_SOURCES):
             with self.assertRaises(CheckpointError):
                 schema.check_settings(expected, schema.inventory(self.env))
+
+    def test_project_reference_types_and_targets_follow_the_pinned_history(self):
+        sql(self.env, "CREATE DATABASE project_refs TEMPLATE template0")
+        db = dict(self.env, PGDATABASE="project_refs")
+        revision = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
+        sources = schema.native_sources(revision)
+        if not schema.project_baseline(sources):
+            self.assertIsNone(schema.baseline_profile(sources))
+            return
+        tables = ("badges", "deploy_tokens", "pages_deployments", "snippets")
+        previous = {}
+        applied = {}
+        for version, source in sorted(sources.items()):
+            statement = schema.git(schema.ROOT / "server", "cat-file", "blob", revision + ":" + source["source"])
+            schema.run_sql(db, b"BEGIN;\n" + statement + b"\nCOMMIT;")
+            applied[version] = source
+            if version < 403:
+                continue
+            rows = schema.inventory(db)
+            schema.check_catalog(applied, rows)
+            if version == 405:
+                delta = schema.compare(previous, rows)["changes"]
+                self.assertEqual([(r["kind"], r["relation"], r["object"], r["fields"]) for r in delta],
+                                 [("column", t, "project_id", ["type"]) for t in tables] +
+                                 [("foreign_key", t, t + "_project_id_fkey", ["definition"]) for t in tables])
+            previous = rows
+            with self.assertRaisesRegex(CheckpointError, "project_id"):
+                schema.check_catalog(schema.SETTINGS_SOURCES if version == 405 else schema.REFERENCE_SOURCES, rows)
+            for table in tables:
+                key = ("foreign_key", "public", table, table + "_project_id_fkey")
+                column = ("column", "public", table, "project_id")
+                for item, change in ((column, dict(type="text")), (column, dict(nullable=not rows[column]["nullable"])),
+                                     (key, dict(validated=False)), (key, dict(definition="REFERENCES other(id)"))):
+                    with self.subTest(table=table, version=version, change=change), self.assertRaises(CheckpointError):
+                        schema.check_catalog(applied, rows | {item: rows[item] | change})
 
     def test_sqlx_checksum_change_in_fixture(self):
         expected = {1: dict(sha384="01"*48)}

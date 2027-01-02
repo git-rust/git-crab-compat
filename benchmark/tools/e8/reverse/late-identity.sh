@@ -8,7 +8,7 @@ schema=$(source_sql -c 'SELECT max(version) FROM _sqlx_migrations WHERE success'
 case $schema in
     28[4-9]|29[0-9]|30[0-9]|31[01]|31[5-9]|320) exit 0 ;;
     387) current=false ;;
-    395|399|400|403|404) current=true ;;
+    395|399|400|40[345]) current=true ;;
     *) echo 'Unsupported SQLx history for identity recovery.' >&2; exit 1 ;;
 esac
 [[ $(<version) == "1-$E7_LABEL" ]]

@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 import gzip
 import io
+from itertools import permutations
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -85,7 +86,16 @@ class History(unittest.TestCase):
         settings_paths = (*paths, "migrations/0404_application_settings.sql")
         self.assertEqual(pins(settings), ("baseline_401_404", {
             path: ledger.digest(f"{candidate}:{path}".encode()) for path in settings_paths}))
+        references = ci.schema.REFERENCE_SOURCES
+        reference_paths = (*settings_paths, "migrations/0405_project_references.sql")
+        self.assertEqual(pins(references), ("baseline_401_405", {
+            path: ledger.digest(f"{candidate}:{path}".encode()) for path in reference_paths}))
+        for version in references:
+            with self.subTest(changed=version), self.assertRaises(ValueError):
+                pins(references | {version: dict(references[version], sha384="0"*96)})
         for invalid in ({}, legacy | fresh, {401: fresh[401], 402: fresh[402]},
+                        references | {405: dict(references[405], source="migrations/0405_other.sql")},
+                        {n: item for n, item in references.items() if n != 404},
                         settings | {404: dict(settings[404], sha384="0"*96)},
                         settings | {404: dict(settings[404], source="migrations/0404_other.sql")},
                         {n: item for n, item in settings.items() if n != 403},
@@ -94,8 +104,8 @@ class History(unittest.TestCase):
                 pins(invalid)
 
     def test_ci_rejects_an_installed_baseline_from_a_different_candidate(self):
-        for candidate, installed in ((403, 404), (404, 403)):
-            with (self.subTest(candidate=candidate), patch.object(ci.lab, "operator"),
+        for candidate, installed in permutations((403, 404, 405), 2):
+            with (self.subTest(candidate=candidate, installed=installed), patch.object(ci.lab, "operator"),
                   patch.object(ci.git, "project_profile", return_value=f"baseline_401_{installed}"),
                   patch.object(ci.lab.local, "create", side_effect=AssertionError),
                   self.assertRaisesRegex(snapshot.CheckpointError, "project schema does not match candidate")):
@@ -110,9 +120,9 @@ class History(unittest.TestCase):
             return ci.dispositions(rows, observations)
 
         receipt = ledger.encode(ci.receipt(self.rows, "matched"))
-        for candidate, restarted in ((403, 404), (404, 403)):
+        for candidate, restarted in permutations((403, 404, 405), 2):
             profile = f"baseline_401_{candidate}"
-            with (self.subTest(candidate=candidate), patch.object(ci.lab, "cluster") as cluster,
+            with (self.subTest(candidate=candidate, restarted=restarted), patch.object(ci.lab, "cluster") as cluster,
                   patch.object(ci.lab.local, "verify_database"), patch.object(ci.migration, "verify_binary"),
                   patch.object(ci, "candidate_sources", return_value=(profile, {})),
                   patch.object(ci, "setup", return_value=({}, TIPS)),
@@ -135,7 +145,7 @@ class History(unittest.TestCase):
         with patch.object(ci.lab.local, "pg", return_value=ledger.encode(empty)) as pg:
             ci.read({})
             pg.assert_called_once_with({}, ci.COUNTS)
-        for profile in ("legacy_0239", "baseline_401_403", "baseline_401_404"):
+        for profile in ("legacy_0239", "baseline_401_403", "baseline_401_404", "baseline_401_405"):
             with (patch.object(ci.git, "project_profile", return_value=profile),
                   patch.object(ci.lab.local, "pg", side_effect=[ledger.encode(counts), ledger.encode(observed)]) as pg):
                 ci.read({}, self.rows)

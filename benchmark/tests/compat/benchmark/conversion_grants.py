@@ -5,15 +5,11 @@ import re
 import conversion_copies as copies
 import fixtures_local as lab
 import ledger
-from schema import project_profile
+from schema import PROJECT_PROFILES, project_profile
 import snapshot
 
 BASELINE_PROJECTS = "(SELECT storage_id AS id,id AS api_id,path AS name,owner,ready,visibility FROM public.projects)"
-PROJECTS = {
-    "legacy_0239": "public.projects",
-    "baseline_401_403": BASELINE_PROJECTS,
-    "baseline_401_404": BASELINE_PROJECTS,
-}
+PROJECTS = {"legacy_0239": "public.projects", **dict.fromkeys(PROJECT_PROFILES, BASELINE_PROJECTS)}
 
 READBACK = """
 SELECT json_build_object(

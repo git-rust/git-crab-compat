@@ -309,6 +309,11 @@ elif [[ $legacy == false ]]; then
         expected_schema=404
         src -f migrations/0404_application_settings.sql -c 'UPDATE _sqlx_migrations SET version=404'
         bash "$driver" verify
+        if [[ -f migrations/0405_project_references.sql ]]; then
+            expected_schema=405
+            src -1 -f migrations/0405_project_references.sql -c 'UPDATE _sqlx_migrations SET version=405'
+            bash "$driver" verify
+        fi
     fi
 fi
 drift src 'UPDATE projects SET group_runners_enabled=false WHERE api_id=101' 'UPDATE projects SET group_runners_enabled=true'
@@ -413,7 +418,7 @@ refuse_forward() {
 }
 refuse_forward verify 'no input'
 capture_forward_identity false | jq -e '(.users|length)==4 and all(.users[]; has("updated_at")|not)' >/dev/null
-if [[ $expected_schema == 400 || $expected_schema == 403 || $expected_schema == 404 ]]; then
+if [[ $expected_schema == 400 || $expected_schema == 40[345] ]]; then
     capture_forward_identity true true | jq -es 'length==1 and .[0].group_default_branch_unset==true' >/dev/null
     ce -c "INSERT INTO namespace_settings VALUES(55,'release')"
     refuse_forward import 'unsupported CE group default branch'
@@ -468,13 +473,18 @@ offline=1
 before=$(forge_digest)
 forward_identity import
 forward_identity verify
-if [[ $expected_schema == 404 ]]; then
+if [[ $expected_schema == 40[45] ]]; then
     src -c 'INSERT INTO public.application_settings(id, signup_enabled) VALUES (9,false)'
     refuse_forward verify 'populated target application settings'
     refuse_forward import 'populated target application settings on retry'
     src -c 'DELETE FROM public.application_settings'
 fi
-if [[ $expected_schema == 400 || $expected_schema == 403 || $expected_schema == 404 ]]; then
+if [[ $expected_schema == 405 ]]; then
+    src -c 'ALTER TABLE public.snippets DROP CONSTRAINT snippets_project_id_fkey'
+    refuse_forward verify 'missing numeric snippet project reference'
+    src -c 'ALTER TABLE public.snippets ADD CONSTRAINT snippets_project_id_fkey FOREIGN KEY(project_id) REFERENCES public.projects(id) ON DELETE CASCADE'
+fi
+if [[ $expected_schema == 400 || $expected_schema == 40[345] ]]; then
     mkdir "$root/legacy"
     for edit in 'del(.group_default_branch_unset)' '.group_default_branch_unset=false'; do
         jq "$edit" "$work/identity.json" > "$root/legacy/identity.json"

@@ -274,6 +274,8 @@ class Workers(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
+    baselines = ((3, "403"), (4, "404"), (5, "405"))
+
     def setUp(self):
         self.socket = self.enterContext(patch.object(probe.socket, "create_connection"))
         self.channel = self.socket.return_value.__enter__.return_value
@@ -431,14 +433,15 @@ class Runtime(unittest.TestCase):
     def test_numeric_gitcrab_ids_need_uuid_storage_and_complete_baseline(self):
         item = receipt("rust")
         db = item["postgres"]
-        for latest, count, wrong in (("403", 3, 4), ("404", 4, 3)):
+        for count, latest in self.baselines:
             db.update(project_id_type="bigint", project_storage_id_type="uuid", latest=latest, migrations=count)
             probe.verify(item, "rust")
             for change in (dict(project_storage_id_type=None), dict(project_storage_id_type="bigint"),
                            dict(project_id_type="uuid"), dict(latest="400"), dict(latest="20261112221109"),
-                           dict(migrations=2), dict(migrations=float(count)), dict(migrations=wrong),
+                           dict(migrations=2), dict(migrations=float(count)),
+                           *(dict(migrations=wrong) for wrong, _ in self.baselines if wrong != count),
                            dict(successful=False), dict(project_id_type="uuid", project_storage_id_type=None),
-                           dict(latest="405", migrations=5)):
+                           dict(latest="406", migrations=6)):
                 with self.subTest(latest=latest, change=change), self.assertRaises(ValueError):
                     probe.verify(item | {"postgres": db | change}, "rust")
             del db["project_storage_id_type"]
@@ -449,8 +452,7 @@ class Runtime(unittest.TestCase):
         self.ce.cid = "disposable"
         row = dict(postgres="160016", project_id_type="bigint", project_storage_id_type="uuid",
                    sqlx_table_before=True, rails_table_before=False, migration_successful=True)
-        versions = [dict(row, migration_count=3, migration_latest="403"),
-                    dict(row, migration_count=4, migration_latest="404")]
+        versions = [dict(row, migration_count=count, migration_latest=latest) for count, latest in self.baselines]
         for source in versions:
             for dest in versions:
                 with (self.subTest(source=source["migration_latest"], dest=dest["migration_latest"]),

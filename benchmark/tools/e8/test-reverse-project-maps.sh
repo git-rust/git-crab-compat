@@ -10,11 +10,13 @@ cat > env.sh <<'STUB'
 set -euo pipefail
 FBASE=$PWD MAP=$PWD/map.json E7_LABEL=e712345678
 source_sql() {
-    if [[ $# == 0 ]]; then
+    if [[ $# == 4 && $1 == -f && $2 == "$FBASE/../project-references.sql" && $3 == -f && $4 == - ]]; then
         cat fixture.source
-    else
+    elif [[ $# == 2 && $1 == -c && $2 == 'SELECT head_commit_sha FROM review_diff_versions' ]]; then
         echo sha
         return "${REVIEW_HEAD_STATUS:-0}"
+    else
+        return 2
     fi
 }
 target_sql() { cat fixture.target; }

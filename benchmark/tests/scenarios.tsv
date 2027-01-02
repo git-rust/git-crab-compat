@@ -547,7 +547,7 @@ compat.benchmark.conversion_packages	tests/compat/benchmark/conversion_packages.
 compat.benchmark.test_conversion_packages	tests/compat/benchmark/test_conversion_packages.py	pr	12	database-exchange	fixture	python	-	-
 compat.benchmark.schema	tests/compat/benchmark/schema.py	manual	1	database-exchange	fixture	ce-source,git,local,python	-	--ce-source <checkout> --candidate <sha> --binary <binary> --binary-sha256 <digest> --out <new-directory>
 compat.benchmark.test_schema	tests/compat/benchmark/test_schema.py	pr	15	database-exchange	fixture	python	-	-
-compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	13	database-exchange	fixture	git,postgres,python	-	-
+compat.benchmark.test_schema_pg	tests/compat/benchmark/test_schema_pg.py	manual	14	database-exchange	fixture	git,postgres,python	-	-
 compat.benchmark.schema_impact	tests/compat/benchmark/schema_impact.py	manual	1	database-exchange	files	git,postgres,python	-	capture --driver <sha> --out <new-report>
 compat.benchmark.test_schema_impact	tests/compat/benchmark/test_schema_impact.py	pr	12	database-exchange	fixture	git,python	-	-
 compat.benchmark.schema_declarations	tests/compat/benchmark/schema_declarations.py	manual	1	database-exchange	files	ce-source,git,python	-	write --ce-source <checkout> --scope <scope> --scope-receipt <digest> --d02 <reports> --receipt <digest> --ce-catalog-sha256 <digest> --candidate <sha> --binary-sha256 <digest> --out <new-directory>
@@ -586,7 +586,7 @@ compat.benchmark.lab_measurements	tests/compat/benchmark/lab_measurements.py	man
 compat.benchmark.test_lab_measurements	tests/compat/benchmark/test_lab_measurements.py	pr	13	database-exchange	fixture	python	-	-
 compat.benchmark.swap_samples	tests/compat/benchmark/swap_samples.py	helper	0	database-exchange	fixture	python	compat.db_swap.bench	-
 compat.benchmark.test_swap_samples	tests/compat/benchmark/test_swap_samples.py	pr	10	database-exchange	fixture	python	-	-
-compat.benchmark.test_lab_checkpoints	tests/compat/benchmark/test_lab_checkpoints.py	pr	15	database-exchange	fixture	python	-	-
+compat.benchmark.test_lab_checkpoints	tests/compat/benchmark/test_lab_checkpoints.py	pr	16	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_interruption	tests/compat/benchmark/test_lab_interruption.py	pr	4	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_isolation	tests/compat/benchmark/test_lab_isolation.py	pr	44	database-exchange	fixture	python	-	-
 compat.benchmark.test_lab_build	tests/compat/benchmark/test_lab_build.py	pr	11	database-exchange	fixture	git,python	-	-

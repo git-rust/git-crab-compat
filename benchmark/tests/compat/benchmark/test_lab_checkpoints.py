@@ -114,6 +114,9 @@ class Checkpoints(fixture.Laboratory):
     def test_changed_creator_after_moving_repos_blocks_installing_the_404_copy(self):
         self.check_creator_after_move(4, "404")
 
+    def test_changed_creator_after_moving_repos_blocks_installing_the_405_copy(self):
+        self.check_creator_after_move(5, "405")
+
     def check_creator_after_move(self, count, latest):
         def command(name, *args, **kwargs):
             if name == "mv":

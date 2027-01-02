@@ -23,6 +23,7 @@ NEW_PATH = "fresh-after-import"
 TOPIC = "d06-followup"
 PAYLOAD = "local d06"
 READS = [dict(phase="write", gets=21, posts=5), dict(phase="restart", gets=13, posts=0)]
+PROJECT_IDS = {"legacy_0239": "api_id", **dict.fromkeys(schema.PROJECT_PROFILES, "id")}
 ITEMS = """
  SELECT 'issues' AS kind, p.api_id AS project, i.iid, i.id, {author} AS author, i.title, c.last_iid,
         x.source_issue AS source
@@ -68,7 +69,7 @@ def first_project(state):
 
 
 def next_project(env, profile):
-    column = {"legacy_0239": "api_id", "baseline_401_403": "id", "baseline_401_404": "id"}[profile]
+    column = PROJECT_IDS[profile]
     row, = migration.records(env, f"SELECT pg_get_serial_sequence('public.projects','{column}') AS relation")
     sequence = row["relation"]
     snapshot.require(sequence == f"public.projects_{column}_seq", "unexpected project sequence")
@@ -78,7 +79,7 @@ def next_project(env, profile):
 
 def item_query(profile):
     author = "i.author"
-    if profile in ("baseline_401_403", "baseline_401_404"):
+    if profile in schema.PROJECT_PROFILES:
         author = "(SELECT a.username FROM public.accounts a WHERE a.api_id=i.author_id AND a.username=i.author)"
     return ITEMS.format(projects=grants.PROJECTS[profile], author=author)
 
