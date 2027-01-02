@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 STRUCTURE = "3d3c22e67ba3c734aa181f7de0c762aff8cae0ee8279f3fd268dcbd619ae0aa8"
+SETTINGS_COLUMNS = "593038073f837d66c4ed04874366e7e8537f8b924ff2ae7ad83b28beb85456c8"
 BACKGROUND = {
     "batched_migration": ("ac3c8cb33f0b586e590470368cea4e40fdf04cc26c90063829de7fe594a01b45",
                           {0: "paused", 1: "active", 3: "finished", 4: "failed", 5: "finalizing", 6: "finalized"}),
@@ -33,6 +34,16 @@ BASELINE_SOURCES = {
     403: dict(source="migrations/0403_defaults.sql",
               sha384="7401453f64fb1aeb28ccd0eafb10398e441e0e821b69132f92fdfcaeb9f407755e2bf6def03a3169f3c0b3c15f796cd4"),
 }
+SETTINGS_SOURCES = BASELINE_SOURCES | {
+    404: dict(source="migrations/0404_application_settings.sql",
+              sha384="e79fd9294ebc3f991c3c372e1c4a5e5d62ff173f973a50d22c4fd7b8ee981d2c49dc2298f01665bfd76a9fd446e4150a"),
+}
+REFERENCE_SOURCES = SETTINGS_SOURCES | {
+    405: dict(source="migrations/0405_project_references.sql",
+              sha384="3b7e8481513ecd27402b375e6470ec901ea2b3255f66b524cc78c8f96320567ae3b68ab668bf815a87a80cccf9064c53"),
+}
+PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
+                    (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -72,11 +83,15 @@ PROJECT_PROBES = PROBES | {
 }
 
 
+def baseline_profile(expected):
+    return next((profile for profile, sources in PROJECT_PROFILES.items() if expected == sources), None)
+
+
 def project_baseline(expected):
     """Choose project keys from the pinned SQLx sources before inspecting either database."""
     if expected and max(expected) <= 400:
         return False
-    require(set(expected) == {401, 402, 403}, "unsupported SQLx project history")
+    require(baseline_profile(expected) is not None, "unsupported SQLx project history")
     return True
 
 
@@ -96,18 +111,21 @@ def project_profile(env, expected=None):
     if not isinstance(rows, list) or not rows:
         raise ValueError("missing applied project history")
     if expected is not None:
+        project_baseline(expected)
         require(not check_history(expected, rows), "unexpected SQLx history")
     if (key, storage) == ("uuid", None):
         if not all(0 < version <= 400 and success is True for version, success, _ in rows):
             raise ValueError("unexpected legacy project history")
         return "legacy_0239"
-    if (key, storage) != ("bigint", "uuid") or check_history(BASELINE_SOURCES, rows):
-        raise ValueError("project identity or baseline mismatch")
-    return "baseline_401_403"
+    if (key, storage) == ("bigint", "uuid"):
+        for profile, sources in PROJECT_PROFILES.items():
+            if not check_history(sources, rows):
+                return profile
+    raise ValueError("project identity or baseline mismatch")
 
 
 def project_relation(env, expected=None):
-    return "public.forge_projects" if project_profile(env, expected) == "baseline_401_403" else "public.projects"
+    return "public.projects" if project_profile(env, expected) == "legacy_0239" else "public.forge_projects"
 
 
 def git(repo, *args, data=b""):
@@ -194,6 +212,36 @@ def inventory(env):
         indexed[key] = facts
     require(("database", "", "", "") in indexed, "missing database facts")
     return indexed
+
+
+def check_settings(expected, rows):
+    """Bind the physical application_settings projection to the pinned SQLx history."""
+    relation = ("public", "application_settings")
+    if 404 not in expected:
+        require(not any(key[1:3] == relation for key in rows), "unexpected application_settings")
+        return
+    table = rows.get(("table", *relation, ""), {})
+    columns = sorted((name, facts.get("type"), facts.get("nullable"))
+                     for (kind, ns, rel, name), facts in rows.items()
+                     if kind == "column" and (ns, rel) == relation)
+    require(table.get("kind") == "r" and table.get("persistence") == "p"
+            and digest(json.dumps(columns, separators=(",", ":")).encode()) == SETTINGS_COLUMNS,
+            "application_settings column mismatch")
+
+
+def check_catalog(expected, rows):
+    if 401 in expected:
+        kind, parent = ("bigint", "id") if 405 in expected else ("uuid", "storage_id")
+        definition = f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"
+        for name in ("badges", "deploy_tokens", "pages_deployments", "snippets"):
+            table = rows.get(("table", "public", name, ""), {})
+            column = rows.get(("column", "public", name, "project_id"), {})
+            key = rows.get(("foreign_key", "public", name, name + "_project_id_fkey"), {})
+            require(table.get("kind") == "r" and table.get("persistence") == "p"
+                    and column.get("type") == kind and column.get("nullable") is (name != "pages_deployments")
+                    and key.get("type") == "f" and key.get("validated") is True
+                    and key.get("definition") == definition, f"{name}.project_id foreign key mismatch")
+    check_settings(expected, rows)
 
 
 def compare(ce, rust):
@@ -490,6 +538,7 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
     with tempfile.TemporaryDirectory(prefix="d02-") as scratch, cluster(Path(scratch)) as env:
         ce, rust = bootstrap(env, structure, binary)
         catalogs = [inventory(item) for item in (ce, rust)]
+        check_catalog(expected, catalogs[1])
         native = scope(rust, "id", parent="storage_id") if baseline else scope(rust, "api_id")
         integrity = dict(ce=scope(ce, "id"), rust=native)
         prepared = {side: probe(item, queries) for side, item in (("ce", ce), ("rust", rust))}

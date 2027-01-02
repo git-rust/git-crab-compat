@@ -85,18 +85,20 @@ export APPROVED_REVISION APPROVED_BINARY_SHA256
 ## Check the server before changing the lab
 
 Use the commit that built the selected server, including any `--access-log`
-override. SQLx 403 requires a fresh GitCrab database with exactly three
-migrations in order, 401 (schema), 402 (integrity) and 403 (defaults).
-Keep the candidate revision available locally for both startup paths.
-The [reverse converter](reverse/README.md) checks its pinned migration tree
-and all three SHA-384 checksums before replay.
+override. Start with a fresh GitCrab database. SQLx 403 requires exactly
+401 (schema), 402 (integrity) and 403 (defaults), in order. SQLx 404
+adds `0404_application_settings.sql`. SQLx 405 adds `0405_project_references.sql`
+for badges, deploy tokens, Pages deployments and snippets. Keep the GitCrab
+settings table empty throughout the exchange on both 404 and 405.
+Use a local checkout of the candidate revision for both startup paths. The [reverse converter](reverse/README.md)
+checks the selected migration tree and every SHA-384 checksum before replay.
 
 For historical candidates, complete histories ending at 284–311 or
 315–320 remain eligible. The exact trees at 387, 395, 399 and 400
 require 336, 343, 347 and 348 checksums respectively. There is no
-migration 393. Keep these histories separate from the 403 baseline.
+migration 393. Keep these histories separate from 403–405.
 
-For SQLx 400 and 403, leave the CE fixture group's default branch unset. Every
+For SQLx 400 and 403–405, leave the CE fixture group's default branch unset. Every
 GitCrab `namespaces.default_branch_name` value must be `NULL` in both
 conversion directions. Even an empty string blocks conversion.
 

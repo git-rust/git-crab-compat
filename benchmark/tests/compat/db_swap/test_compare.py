@@ -641,6 +641,24 @@ class Comparison(unittest.TestCase):
                        migration_count=3, migration_latest="403")
         self.assertTrue(self.evaluate()["passed"])
 
+    def test_numeric_gitcrab_copy_requires_the_same_complete_history_as_its_origin(self):
+        pg = dict(project_id_type="bigint", project_storage_id_type="uuid", projects=True,
+                  successful=True, server_version_num=170012)
+        self.runs["rust"]["runtime"] = dict(origin="rust", postgres=pg)
+        witness = self.runs["C"]["witness"]
+        witness.update(project_id_type="bigint", project_storage_id_type="uuid",
+                       rails_table_before=False, migration_successful=True)
+        histories = ((3, "403"), (4, "404"), (5, "405"))
+        for origin in histories:
+            pg["migrations"], pg["latest"] = origin
+            for copied in histories:
+                with self.subTest(origin=origin, copied=copied):
+                    witness["migration_count"], witness["migration_latest"] = copied
+                    if origin == copied:
+                        self.assertTrue(self.evaluate()["passed"])
+                    else:
+                        self.assert_copy_blocked("C", "Copy does not match the origin database")
+
     def test_copy_history_matches_the_corresponding_seed_runtime(self):
         for origin, target, key, count, latest, version in (
                 ("ce", "B", "bigint", 2071, "20261112221109", 180007),
@@ -667,8 +685,8 @@ class Comparison(unittest.TestCase):
         witness.update(project_storage_id_type="uuid", rails_table_before=False,
                        migration_count=3, migration_latest="403", migration_successful=True)
         for field, values in (("project_storage_id_type", (None, "bigint")),
-                              ("migration_count", (2, 4, 3.0)),
-                              ("migration_latest", ("400", "402", "404", 403)),
+                              ("migration_count", (2, 4, 5, 3.0)),
+                              ("migration_latest", ("400", "402", "404", "405", 403)),
                               ("migration_successful", (False, 1)),
                               ("rails_table_before", (True, 0))):
             valid = witness.pop(field)

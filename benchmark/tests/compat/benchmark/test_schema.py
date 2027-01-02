@@ -11,6 +11,28 @@ from snapshot import CheckpointError
 
 
 class SchemaTests(unittest.TestCase):
+    def test_project_profile_distinguishes_exact_histories(self):
+        histories = (schema.BASELINE_SOURCES, schema.SETTINGS_SOURCES, schema.REFERENCE_SOURCES)
+        for end, expected in enumerate(histories, 403):
+            self.assertEqual(list(expected), list(range(401, end+1)))
+            self.assertEqual({k: schema.REFERENCE_SOURCES[k] for k in expected}, expected)
+            self.assertEqual(schema.baseline_profile(expected), f"baseline_401_{end}")
+            rows = [[version, True, row["sha384"]] for version, row in expected.items()]
+            with patch.object(schema, "run_sql", return_value=json.dumps(["bigint", "uuid", rows])):
+                self.assertEqual(schema.project_profile({}, expected), f"baseline_401_{end}")
+                self.assertEqual(schema.project_relation({}), "public.forge_projects")
+                with self.assertRaises(CheckpointError):
+                    schema.project_profile({}, expected | {end: dict(expected[end], source="unreviewed.sql")})
+                for other in histories:
+                    if other != expected:
+                        with self.assertRaises(CheckpointError):
+                            schema.project_profile({}, other)
+            for row in rows:
+                updated = [r if r is not row else [r[0], True, "f"*96] for r in rows]
+                with (patch.object(schema, "run_sql", return_value=json.dumps(["bigint", "uuid", updated])),
+                      self.assertRaises(ValueError)):
+                    schema.project_profile({})
+
     def test_candidate_migrations_come_from_the_linked_server_commit(self):
         with tempfile.TemporaryDirectory() as work:
             benchmark = Path(work) / "companion/benchmark"

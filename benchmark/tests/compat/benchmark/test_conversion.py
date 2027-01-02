@@ -51,9 +51,9 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403):
+        for end in (387, 395, 399, 400, 403, 404, 405):
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 404):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 406):
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
         for text, expected in ((help_text, True), (b"--preflight\n", False),
@@ -105,6 +105,27 @@ class Conversion(unittest.TestCase):
                 reject_pair(expected | {n: dict(expected[n], source=f"migrations/{n:04d}_bad.sql")})
         self.assertFalse(conversion.history(expected, [*rows, [404, True, "f"*96]])["valid"])
         self.assertFalse(conversion.history(expected, [*rows[:-1], [403, False, rows[-1][-1]]])["valid"])
+
+        settings = expected | {404: dict(source="migrations/0404_application_settings.sql",
+                                        sha384="e79fd9294ebc3f991c3c372e1c4a5e5d62ff173f973a50d2"
+                                               "2c4fd7b8ee981d2c49dc2298f01665bfd76a9fd446e4150a")}
+        references = settings | {405: dict(source="migrations/0405_project_references.sql",
+                                          sha384="3b7e8481513ecd27402b375e6470ec901ea2b3255f66b524"
+                                                 "cc78c8f96320567ae3b68ab668bf815a87a80cccf9064c53")}
+        for end, manifest in ((404, settings), (405, references)):
+            with self.subTest(end=end):
+                applied = [[v, True, item["sha384"]] for v, item in sorted(manifest.items())]
+                for other in (expected, settings, references):
+                    self.assertIs(conversion.history(other, applied)["valid"], max(other) == end)
+                self.assertFalse(conversion.history(manifest, rows)["valid"])
+                self.assertEqual(conversion.boundaries(manifest), [
+                    dict(version=n, source_present=True, version_allowed=n >= 403,
+                         prefix=True if n >= 403 else None) for n in range(401, end+1)])
+                self.assertFalse(conversion.history(manifest, [*applied[:-1], [end, False, applied[-1][-1]]])["valid"])
+                reject_pair(manifest | {end: dict(manifest[end], sha384="0"*96)})
+                reject_pair(manifest | {end: dict(manifest[end], source=f"migrations/{end:04d}_other.sql")})
+                reject_pair(manifest | {end+1: manifest[end]})
+                reject_pair({v: item for v, item in manifest.items() if v != end-1})
 
     def test_intact_history_does_not_make_a_later_schema_supported(self):
         for end in (284, 311, 315, 320, 321):
@@ -163,7 +184,7 @@ class Conversion(unittest.TestCase):
             if sql.startswith("SELECT count"):
                 return b"0"
             return b"t" if any(marker in sql for marker in (
-                "resource_group_id IS NOT NULL", "migration_runs",
+                "resource_group_id IS NOT NULL", "migration_runs", "FROM public.application_settings",
                 "FROM public.namespaces WHERE default_branch_name IS NOT NULL")) else b"f"
 
         old = conversion.contents(query, 301)
@@ -178,6 +199,8 @@ class Conversion(unittest.TestCase):
         self.assertEqual(conversion.contents(query, 400)["nonreplayable"], [
             *got["nonreplayable"], dict(version=400, table="namespaces", column="default_branch_name")])
         self.assertEqual(conversion.contents(query, 403), conversion.contents(query, 400))
+        self.assertEqual(conversion.contents(query, 404)["nonreplayable"], [
+            *conversion.contents(query, 403)["nonreplayable"], dict(version=404, table="application_settings", column=None)])
 
     def test_failed_checks_are_not_driver_refusals(self):
         with patch.dict(conversion.GATES, {"reverse/schema.sh": "0"*64}):
@@ -193,7 +216,7 @@ class Conversion(unittest.TestCase):
             server = conversion.schema.ROOT / "server"
             head = conversion.schema.git(server, "rev-parse", "HEAD").decode().strip()
             current = conversion.schema.native_sources(head)
-            for expected in (records()[0], current, conversion.BASELINE_SOURCES):
+            for expected in (records()[0], current, *conversion.schema.PROJECT_PROFILES.values()):
                 with (self.subTest(end=max(expected)),
                       patch.object(conversion.schema, "sources", return_value=(b"", {conversion.MARKER: {}}, expected)),
                       patch.object(conversion.schema, "git", return_value=b"a"*40),

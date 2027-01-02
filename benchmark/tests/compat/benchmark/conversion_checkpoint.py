@@ -165,13 +165,13 @@ def classify(result, version, count):
     snapshot.require(result.returncode == 1 and not result.stdout, "reverse gate failed")
     messages = {
         f"Unsupported SQLx migration {version}\nReverse conversion requires a complete SQLx history "
-        "ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400 or 403.": "unsupported",
+        "ending at 284-311 or 315-320, or a pinned tree at 387, 395, 399, 400, 403, 404 or 405.": "unsupported",
         f"SQLx migration history does not match the supported GitCrab schema through {version}.": "history",
         "Cannot replay unexpected wiki page on CE": "wiki",
         "Cannot replay migration state on CE": "migration_runs",
         "Cannot replay additional project data on CE": "nonreplayable",
     }
-    if version in (400, 403):
+    if version in (400, 403, 404, 405):
         messages["Cannot replay namespaces.default_branch_name on CE"] = "nonreplayable"
     message = result.stderr.decode().strip()
     snapshot.require(message in messages, "unrecognized E8 refusal or lab failure")

@@ -59,7 +59,10 @@ and QA inventory sizes are context only. They do not measure executed scenarios 
 4. **D — evidence.** Write `results.json` with normalized observations and latency samples, `diff.json` with typed JSON Pointer differences, and `compat_report.md` with counts, measurements, diagnostics and the differences grouped by path and value. The report is checkpointed between phases. The exit status and final report determine the result. A successful transfer alone cannot demonstrate application compatibility.
 
 The copy witness checks the project keys and migration history before replay. B requires CE's Rails history, a bigint `projects.id` and no `storage_id` or SQLx ledger before startup.
-C requires successful SQLx history and no Rails ledger. GitCrab through migration 400 uses a UUID project key. The 401–403 schema uses a bigint project key and a separate UUID `storage_id`.
+C requires successful SQLx history and no Rails ledger. GitCrab through migration 400 uses a UUID project key.
+The 401–403, 401–404 and 401–405 schemas use a bigint project key and a separate UUID `storage_id`. Each requires its complete SQLx sequence.
+For these schemas the managed driver checks the migration paths and SHA-384 checksums against the reviewed files before computing the candidate digest.
+When the seed runtime is recorded, the migration count and latest version in the copy must match that runtime.
 Older reports without any history fields retain the original B bigint and C UUID checks. A partial set of history fields blocks replay credit.
 
 The two swaps use independent copies of A. There is no conversion, schema rewriting, credential reissuance during replay or fallback to an origin application. PostgreSQL format, roles and filesystem ownership can differ between hosts. The storage comparison covers regular file paths and bytes. Git operations on a started target verify actual refs and file contents. A blocked application leaves repository readability by that application unverified.

@@ -154,7 +154,8 @@ def valid_project_identity(origin, project_id_type, storage_type, count, latest)
     if project_id_type == "uuid":
         return (storage_type is None and re.fullmatch(r"[1-9][0-9]{0,2}", latest) is not None
                 and count <= int(latest) <= 400)
-    return project_id_type == "bigint" and storage_type == "uuid" and count == 3 and latest == "403"
+    return (project_id_type == "bigint" and storage_type == "uuid"
+            and (count, latest) in ((3, "403"), (4, "404"), (5, "405")))
 
 
 def copy_error(label, witness):

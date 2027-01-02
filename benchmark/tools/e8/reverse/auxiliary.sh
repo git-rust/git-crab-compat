@@ -34,8 +34,12 @@ SQL
 
 snippet() {
     local src repo endpoint sid url
-    src=$(source_sql -c "SELECT json_build_object('repo_id',repo_id,'title',title,'head',head,'description',description,'owner',owner)
-        FROM snippets WHERE project_id='$git_uuid' AND visibility='private' AND file_paths='{demo.txt}'")
+    src=$(source_sql -v project="$git_uuid" -f "$base/../project-references.sql" -f - <<'SQL'
+SELECT json_build_object('repo_id',s.repo_id,'title',s.title,'head',s.head,'description',s.description,'owner',s.owner)
+FROM snippets s JOIN :"native_projects" p ON p.:"snippet_ref"=s.project_id
+WHERE p.id=:'project'::uuid AND s.visibility='private' AND s.file_paths='{demo.txt}';
+SQL
+    )
     repo=$FBASE/repos/$(jq -er .repo_id <<<"$src").git
     [[ $(git --git-dir="$repo" rev-parse refs/heads/main) == "$(jq -er .head <<<"$src")" ]]
     git --git-dir="$repo" show main:demo.txt >snippet.file

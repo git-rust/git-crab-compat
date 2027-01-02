@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 import gzip
 import io
+from itertools import permutations
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -81,10 +82,60 @@ class History(unittest.TestCase):
         paths = ("migrations/0401_schema.sql", "migrations/0402_integrity.sql", "migrations/0403_defaults.sql")
         self.assertEqual(pins(fresh), ("baseline_401_403", {
             path: ledger.digest(f"{candidate}:{path}".encode()) for path in paths}))
+        settings = conversion.SETTINGS_SOURCES
+        settings_paths = (*paths, "migrations/0404_application_settings.sql")
+        self.assertEqual(pins(settings), ("baseline_401_404", {
+            path: ledger.digest(f"{candidate}:{path}".encode()) for path in settings_paths}))
+        references = ci.schema.REFERENCE_SOURCES
+        reference_paths = (*settings_paths, "migrations/0405_project_references.sql")
+        self.assertEqual(pins(references), ("baseline_401_405", {
+            path: ledger.digest(f"{candidate}:{path}".encode()) for path in reference_paths}))
+        for version in references:
+            with self.subTest(changed=version), self.assertRaises(ValueError):
+                pins(references | {version: dict(references[version], sha384="0"*96)})
         for invalid in ({}, legacy | fresh, {401: fresh[401], 402: fresh[402]},
+                        references | {405: dict(references[405], source="migrations/0405_other.sql")},
+                        {n: item for n, item in references.items() if n != 404},
+                        settings | {404: dict(settings[404], sha384="0"*96)},
+                        settings | {404: dict(settings[404], source="migrations/0404_other.sql")},
+                        {n: item for n, item in settings.items() if n != 403},
                         fresh | {402: dict(fresh[402], sha384="0"*96)}, {239: dict(legacy[239], source="other.sql")}):
             with self.subTest(versions=sorted(invalid)), self.assertRaises(ValueError):
                 pins(invalid)
+
+    def test_ci_rejects_an_installed_baseline_from_a_different_candidate(self):
+        for candidate, installed in permutations((403, 404, 405), 2):
+            with (self.subTest(candidate=candidate, installed=installed), patch.object(ci.lab, "operator"),
+                  patch.object(ci.git, "project_profile", return_value=f"baseline_401_{installed}"),
+                  patch.object(ci.lab.local, "create", side_effect=AssertionError),
+                  self.assertRaisesRegex(snapshot.CheckpointError, "project schema does not match candidate")):
+                ci.setup(None, {}, None, f"baseline_401_{candidate}")
+
+    def test_restart_cannot_change_the_candidate_profile(self):
+        observations = {(i, kind): ledger.digest(data)
+                        for i in (1, 2) for kind, data in ci.payloads(i).items()}
+
+        def observe(home, env, binary, tokens, rows, fault, totals):
+            totals.update(api_starts=1, execution_denials=8, downloads=8, download_denials=16)
+            return ci.dispositions(rows, observations)
+
+        receipt = ledger.encode(ci.receipt(self.rows, "matched"))
+        for candidate, restarted in permutations((403, 404, 405), 2):
+            profile = f"baseline_401_{candidate}"
+            with (self.subTest(candidate=candidate, restarted=restarted), patch.object(ci.lab, "cluster") as cluster,
+                  patch.object(ci.lab.local, "verify_database"), patch.object(ci.migration, "verify_binary"),
+                  patch.object(ci, "candidate_sources", return_value=(profile, {})),
+                  patch.object(ci, "setup", return_value=({}, TIPS)),
+                  patch.object(ci, "import_history", return_value=([], {})),
+                  patch.object(ci, "read"), patch.object(ci, "attempt"),
+                  patch.object(ci.snapshot, "invoke", return_value=receipt),
+                  patch.object(ci, "observe", side_effect=observe) as starts,
+                  patch.object(ci.git, "histories", return_value={"repo": TIPS}),
+                  patch.object(ci.git, "project_profile", side_effect=[profile, f"baseline_401_{restarted}"])):
+                cluster.return_value.__enter__.return_value = (None, {})
+                with self.assertRaisesRegex(snapshot.CheckpointError, "project schema does not match candidate"):
+                    ci.run(None, "0"*64, "a"*40)
+                self.assertEqual(starts.call_count, 2)
 
     def test_ci_history_matches_numeric_source_and_repository_uuid_for_each_profile(self):
         ids = [2, True]
@@ -94,14 +145,14 @@ class History(unittest.TestCase):
         with patch.object(ci.lab.local, "pg", return_value=ledger.encode(empty)) as pg:
             ci.read({})
             pg.assert_called_once_with({}, ci.COUNTS)
-        for profile in ("legacy_0239", "baseline_401_403"):
+        for profile in ("legacy_0239", "baseline_401_403", "baseline_401_404", "baseline_401_405"):
             with (patch.object(ci.git, "project_profile", return_value=profile),
                   patch.object(ci.lab.local, "pg", side_effect=[ledger.encode(counts), ledger.encode(observed)]) as pg):
                 ci.read({}, self.rows)
             query = pg.call_args.args[1]
             self.assertIn("x.id=p.project_id AND x.api_id=r.source_project AND x.ready", query)
             self.assertIn("public.projects", query)
-            if profile == "baseline_401_403":
+            if profile != "legacy_0239":
                 self.assertIn("storage_id AS id", query)
                 self.assertIn("id AS api_id", query)
             else:

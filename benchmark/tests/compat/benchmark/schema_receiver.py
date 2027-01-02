@@ -167,6 +167,7 @@ def check(args):
     ce, rows = catalog(raw["ce.jsonl"], dict(present=False, rows=0, success=0, sha256=None))
     rust, native = catalog(raw["rust.jsonl"], applied)
     baseline = schema.project_baseline(expected)
+    schema.check_catalog(expected, native)
     ledger.require(ce["project_id"] == "bigint" and rust["project_id"] == ("bigint" if baseline else "uuid"),
                    "project key type does not match pinned history")
     mappings = schema.map_fields(rows, native, baseline=baseline)

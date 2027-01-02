@@ -61,11 +61,14 @@ catalog ending at 383 cannot establish that this column exists. The
 offline test checks source lines on a checkout containing those migrations.
 Verifying an applied history still requires the candidate's own D02 receipt and files.
 
-The fresh baseline has three files, 401–403. The offline checks compare
-their paths and SHA-384 hashes against the [conversion pins](conversion.py).
-The historical review has no object anchors for this baseline. Even a
-valid three-row SQLx history and an accepted E8 source gate leave this
-inventory unreviewed (exit 2). Keep the original review and its digest intact.
+The offline checks compare each complete history (401–403, 401–404 or
+401–405) with the [migration pins](schema.py) and the server commit.
+Migration 404 adds `application_settings`. Migration 405 changes the project
+references in `badges`, `deploy_tokens`, `pages_deployments` and `snippets`
+to `bigint` keys referencing `public.projects.id`. The historical review
+has no object anchors for these profiles. Even a valid SQLx history
+and an accepted E8 source gate leave this inventory unreviewed (exit 2).
+Keep the original review and its digest intact.
 
 Each `impact` item contains a source path, version, checksum and object
 anchors in the [review](reverse_inventory.jsonl). Each anchor contains

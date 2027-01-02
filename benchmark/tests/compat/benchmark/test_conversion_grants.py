@@ -9,6 +9,7 @@ import conversion
 import conversion_grants as grants
 import conversion_keys as keys
 import ledger
+import schema
 import test_conversion_copies as inputs
 
 
@@ -44,6 +45,24 @@ class GrantImport(unittest.TestCase):
                                    ("bigint", "uuid", changed), ("bigint", "uuid", fresh[:-1]), ("uuid", None, [])):
             with self.subTest(key=key, storage=storage, versions=[r[0] for r in rows]), self.assertRaises(ValueError):
                 profile(key, storage, rows)
+
+    def test_settings_history_has_its_own_profile_for_the_same_project_columns(self):
+        rows = [[n, True, item["sha384"]] for n, item in sorted(conversion.SETTINGS_SOURCES.items())]
+
+        def profile(applied):
+            with patch("schema.run_sql", return_value=ledger.encode(["bigint", "uuid", applied])):
+                return grants.project_profile({})
+
+        self.assertEqual(profile(rows), "baseline_401_404")
+        self.assertEqual(profile(rows[:-1]), "baseline_401_403")
+        self.assertEqual(grants.PROJECTS["baseline_401_404"], grants.PROJECTS["baseline_401_403"])
+        reference = [405, True, schema.REFERENCE_SOURCES[405]["sha384"]]
+        self.assertEqual(profile(rows+[reference]), "baseline_401_405")
+        self.assertEqual(grants.PROJECTS["baseline_401_405"], grants.PROJECTS["baseline_401_403"])
+        for invalid in (rows[1:], rows[:-1]+[[404, False, rows[-1][2]]], rows[:-1]+[[404, True, "0"*96]],
+                        rows[:-1]+[reference], rows+[[405, False, reference[2]]], rows+[[405, True, "0"*96]]):
+            with self.assertRaises(ValueError):
+                profile(invalid)
 
     def test_project_owners_and_members_are_distinct(self):
         expected = self.expected

@@ -121,6 +121,7 @@ def sqlx_digest(candidate):
     """Bind each version to its recorded SHA-384, in numeric order without a trailing newline."""
     try:
         expected = schema.native_sources(candidate)
+        schema.project_baseline(expected)
     except CheckpointError as error:
         raise ValueError("unavailable candidate migrations") from error
     return ledger.digest("\n".join(f"{version}:{expected[version]['sha384']}" for version in sorted(expected)).encode())

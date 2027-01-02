@@ -6,7 +6,7 @@ WITH namespaces AS (
   SELECT oid, nspname::text AS ns FROM pg_namespace
   WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
 ), relations AS MATERIALIZED (
-  SELECT r.oid, n.ns, r.relname::text AS rel, r.relkind, r.relispartition, r.relpartbound, r.reloptions
+  SELECT r.oid, n.ns, r.relname::text AS rel, r.relkind, r.relpersistence, r.relispartition, r.relpartbound, r.reloptions
   FROM pg_class r JOIN namespaces n ON n.oid=r.relnamespace
   WHERE r.relkind IN ('r','p','f','v','m','S')
     AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass
@@ -20,7 +20,7 @@ WITH namespaces AS (
   SELECT 'extension', n.ns, '', e.extname, jsonb_build_object('version',e.extversion)
   FROM pg_extension e JOIN namespaces n ON n.oid=e.extnamespace
   UNION ALL
-  SELECT 'table', ns, rel, '', jsonb_build_object('kind',relkind,'partition',relispartition,
+  SELECT 'table', ns, rel, '', jsonb_build_object('kind',relkind,'persistence',relpersistence,'partition',relispartition,
     'key',pg_get_partkeydef(oid),'bound',pg_get_expr(relpartbound,oid),
     'parents',(SELECT jsonb_agg(i.inhparent::regclass::text ORDER BY i.inhseqno)
                FROM pg_inherits i WHERE i.inhrelid=r.oid))

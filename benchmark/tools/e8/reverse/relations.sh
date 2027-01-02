@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Record generated CE IDs locally. Do not retain tokens or upload URLs here.
-source "$(dirname "$0")/env.sh"
+base=$(cd "$(dirname "$0")" && pwd)
+source "$base/env.sh"
 cd "$FBASE"
 # Git probes use the project list. API probes also use the individual create
 # responses. Require all four to describe the same projects as the combined map.
@@ -14,8 +15,7 @@ for kind in git registry ui ci; do
                  $p.namespace==$created[0].namespace.id)
         | [.key,$p.id,$p.path] | @tsv' "$kind.map"
 done | cmp - projects >&2
-source_sql >links.source <<'SQL'
-SELECT CASE WHEN max(version)=403 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
+source_sql -f "$base/../project-references.sql" -f - >links.source <<'SQL'
 SELECT json_build_object(
  'users',(SELECT json_agg(json_build_object('name',a.username,'id',a.api_id,'namespace',n.id) ORDER BY a.api_id)
           FROM accounts a JOIN namespaces n ON n.personal_owner=a.username JOIN namespace_routes r
@@ -25,7 +25,8 @@ SELECT json_build_object(
           FROM :"native_projects" p JOIN namespace_routes r ON r.project_id=p.id AND r.full_path=p.owner||'/'||p.name),
  'release',(SELECT json_build_object('id',id,'api',api_id,'author',author,'project',project_id,'sha',commit_sha) FROM project_releases),
  'upload',(SELECT json_build_object('id',id,'owner',uploaded_by,'project',project_id) FROM project_uploads),
- 'snippet',(SELECT json_build_object('id',id,'repo',repo_id,'project',project_id,'owner',owner) FROM snippets),
+ 'snippet',(SELECT json_build_object('id',s.id,'repo',s.repo_id,'project',p.id,'owner',s.owner)
+            FROM snippets s LEFT JOIN :"native_projects" p ON p.:"snippet_ref"=s.project_id),
  'board',(SELECT json_build_object('id',id,'project',project_id,'name',name) FROM project_boards WHERE NOT hide_closed_list AND NOT hide_backlog_list),
  'environment',(SELECT json_build_object('id',id,'project',project_id,'name',name) FROM ci_environments),
  'opened',(SELECT json_build_object('id',id,'actor',actor,'review',review_id) FROM review_activity WHERE action='opened'),

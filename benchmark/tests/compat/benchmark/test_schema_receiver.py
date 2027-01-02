@@ -13,13 +13,22 @@ import schema_receiver as receiver
 from snapshot import CheckpointError
 
 
-def catalog(native):
+def catalog(native, *, baseline=False):
     rows = [["database", "", "", "", {"version": "170012"}],
             ["table", "public", "projects", "", {"kind": "r"}],
             ["sequence", "public", "projects_id_seq", "", {"start": 1}],
-            ["column", "public", "projects", "id", {"type": "uuid" if native else "bigint"}]]
+            ["column", "public", "projects", "id", {"type": "uuid" if native and not baseline else "bigint"}]]
     if native:
         rows.append(["table", "public", "_sqlx_migrations", "", {"kind": "r"}])
+        if baseline:
+            rows.append(["column", "public", "projects", "storage_id", {"type": "uuid", "nullable": False}])
+            for name in ("badges", "deploy_tokens", "pages_deployments", "snippets"):
+                rows.append(["table", "public", name, "", {"kind": "r", "persistence": "p"}])
+                rows.append(["column", "public", name, "project_id",
+                             {"type": "uuid", "nullable": name != "pages_deployments"}])
+                rows.append(["foreign_key", "public", name, name + "_project_id_fkey",
+                             {"type": "f", "validated": True, "definition":
+                              "FOREIGN KEY (project_id) REFERENCES projects(storage_id) ON DELETE CASCADE"}])
     return b"".join(ledger.encode(row) for row in rows)
 
 
@@ -210,8 +219,14 @@ class Receiver(unittest.TestCase):
 
     def test_project_shapes_follow_pinned_history_not_the_report(self):
         self.assertFalse(schema.project_baseline({399: {}, 400: {}}))
-        self.assertTrue(schema.project_baseline({401: {}, 402: {}, 403: {}}))
-        for versions in ((400, 401, 402, 403), (401, 403)):
+        self.assertTrue(schema.project_baseline(schema.BASELINE_SOURCES))
+        self.assertTrue(schema.project_baseline(schema.SETTINGS_SOURCES))
+        self.assertTrue(schema.project_baseline(schema.REFERENCE_SOURCES))
+        for expected in schema.PROJECT_PROFILES.values():
+            for version, row in expected.items():
+                with self.subTest(version=version, end=max(expected)), self.assertRaises(CheckpointError):
+                    schema.project_baseline(expected | {version: dict(row, sha384="0"*96)})
+        for versions in ((400, 401, 402, 403), (401, 403), (401, 402, 403, 405)):
             with self.assertRaises(CheckpointError):
                 schema.project_baseline(dict.fromkeys(versions))
         probes = {side: dict.fromkeys(schema.PROBES, "prepared") for side in ("ce", "rust")}
@@ -222,6 +237,36 @@ class Receiver(unittest.TestCase):
             receiver.prepare(comparison)
         with self.assertRaises(ValueError):
             receiver.prepare(comparison | dict(sql_shapes=schema.PROBES), baseline=True)
+
+    def test_settings_history_rejects_an_older_catalog_even_with_matching_applied_checksums(self):
+        comparison, self.report["metadata"] = self.metadata()
+        self.ready_copies()
+        files = {"ce.jsonl": catalog(False), "rust.jsonl": catalog(True, baseline=True)}
+        _, ce = receiver.catalog(files["ce.jsonl"], self.ce["sqlx"])
+        args = SimpleNamespace(d02=None, d03=None, receipt="4"*64, candidate="1"*40, binary_sha256="b"*64,
+                               ce_source=None)
+        self.enterContext(patch.object(receiver, "evidence", return_value=files))
+        self.enterContext(patch.object(schema, "git", return_value=b"3"*40))
+        for expected in schema.PROJECT_PROFILES.values():
+            archive = dict(rails_source={}, sqlx_errors=[], sqlx_expected={str(n): r for n, r in expected.items()},
+                           sqlx_applied=[[n, True, row["sha384"]] for n, row in expected.items()])
+            self.report["control"]["after"], native = receiver.catalog(
+                files["rust.jsonl"], receiver.history(archive, expected, {}))
+            comparison.update(mapping_version=2, mappings=schema.map_fields(ce, native, baseline=True),
+                              sql_shapes=schema.PROJECT_PROBES, read_only_prepare={
+                                  side: dict.fromkeys(schema.PROJECT_PROBES, "prepared") for side in ("rust", "ce")})
+            files["migrations.json"] = ledger.encode(archive)
+            files["comparison.json"] = ledger.encode(comparison)
+            files["direct_b.json"] = ledger.encode(self.report)
+            with patch.object(schema, "sources", return_value=(None, {}, expected)):
+                if 405 in expected:
+                    with self.assertRaisesRegex(CheckpointError, "project_id"):
+                        receiver.check(args)
+                elif 404 in expected:
+                    with self.assertRaisesRegex(CheckpointError, "application_settings"):
+                        receiver.check(args)
+                else:
+                    self.assertEqual(receiver.check(args)["source_end"], 403)
 
     def metadata(self):
         base = dict(ce=schema.CE, structure_sha256=schema.STRUCTURE, version="19.6.2",
