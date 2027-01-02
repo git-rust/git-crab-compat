@@ -38,10 +38,12 @@ class Conversion(unittest.TestCase):
         with patch.object(conversion.schema, "git", read):
             record = link
             self.assertEqual(conversion.verify_drivers(candidate), head.decode())
-            self.assertIn("namespace-settings.sql", conversion.GATES)
-            with patch.dict(conversion.GATES, {"namespace-settings.sql": "0"*64}):
-                with self.assertRaisesRegex(snapshot.CheckpointError, "unreviewed E8 gate"):
-                    conversion.verify_drivers(candidate)
+            for gate in ("namespace-settings.sql", "application-settings.sql"):
+                with self.subTest(gate=gate):
+                    self.assertIn(gate, conversion.GATES)
+                    with (patch.dict(conversion.GATES, {gate: "0"*64}),
+                          self.assertRaisesRegex(snapshot.CheckpointError, "unreviewed E8 gate")):
+                        conversion.verify_drivers(candidate)
             for record in (b"", link.replace(head, b"0"*40), link.replace(b"160000 commit", b"040000 tree")):
                 with self.subTest(record=record), self.assertRaisesRegex(snapshot.CheckpointError, "gitlink"):
                     conversion.verify_drivers(candidate)
@@ -55,10 +57,10 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410):
+        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409, 410, 411):
             self.assertIn(end, conversion.PINNED)
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 411):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 412):
             self.assertNotIn(end, conversion.PINNED)
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
@@ -133,7 +135,10 @@ class Conversion(unittest.TestCase):
         namespaces = gates | {410: dict(source="migrations/0410_namespace_settings.sql",
                                           sha384="81cea0bc986c91c6c57fb70fc43e824e20550add020e4278"
                                                  "4312e61a64bd56eef258374a0bd276223dfaac935445f73a")}
-        extensions = (settings, references, links, integrations, issues, gates, namespaces)
+        archive = namespaces | {411: dict(source="migrations/0411_group_archived.sql",
+                                          sha384="a801f986db0db70d3c38cc75780a9fc9309dfc9f1f52ef6d"
+                                                 "34499130a8eb46b24ea8c1b43bf63b6fff54776daee77aaa")}
+        extensions = (settings, references, links, integrations, issues, gates, namespaces, archive)
         for manifest in extensions:
             end = max(manifest)
             with self.subTest(end=end):
@@ -232,9 +237,12 @@ class Conversion(unittest.TestCase):
             *conversion.contents(query, 409)["nonreplayable"],
             dict(version=410, table="compliance_management_frameworks", column=None),
             dict(version=410, table="namespace_settings", column=None)])
-        clean = conversion.contents(lambda sql: b"0" if sql.startswith("SELECT count") else b"f", 410)
-        self.assertEqual(clean["nonreplayable"], [])
-        for end in (406, 407, 408, 409, 410):
+        self.assertEqual(conversion.contents(query, 411), conversion.contents(query, 410))
+        for end in (410, 411):
+            clean = conversion.contents(lambda sql: b"0" if sql.startswith("SELECT count") else b"f", end)
+            self.assertEqual(clean["nonreplayable"], [])
+            self.assertEqual(clean["complete_shape"], "not_checked")
+        for end in (406, 407, 408, 409, 410, 411):
             self.assertIn(dict(version=398, table="project_group_links", column=None),
                           conversion.contents(lambda sql: b"t" if "project_group_links" in sql else query(sql),
                                               end)["nonreplayable"])

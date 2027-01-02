@@ -2,26 +2,26 @@
 
 [Exchange](exchange.md) records two separate experiments. The [direct probe](direct.sh)
 expects GitCrab to reject the unconverted CE database before applying
-migrations. SQLx 403–410 use numeric `projects.id` values and a separate UUID
+migrations. SQLx 403–411 use numeric `projects.id` values and a separate UUID
 in `projects.storage_id`. The original CE table lacks that storage key.
 
-On SQLx 404–410 the converter requires an empty GitCrab `application_settings`
+On SQLx 404–411 the converter requires an empty GitCrab `application_settings`
 table. The CE source still uses its own settings for the supported lab
 profile. The converter does not transfer instance settings from CE.
 The [project reference check](project-references.sql) verifies four numeric
 project foreign keys on 405. SQLx 406 adds `project_group_links.project_id`
 and 407 adds the nullable `integrations.project_id` to that set. SQLx 408
 links `issues.project_id` and `issues.project_storage_id` to the same project.
-The converter joins UUID receipts through `forge_issues` on 408–410.
+The converter joins UUID receipts through `forge_issues` on 408–411.
 It restores the project's external wiki through the API. Project shares remain
 outside the fixture.
 
-On SQLx 409 and 410 the source and target `feature_gates` tables must be empty.
+On SQLx 409–411 the source and target `feature_gates` tables must be empty.
 The frozen CE snapshot records `feature_gates_empty: true` in `identity.json`.
 Retries and offline verification require this evidence and check the GitCrab
 table again. The converter does not transfer feature gate rows.
 
-On SQLx 410 the converter checks the [namespace settings](namespace-settings.sql)
+On SQLx 410 and 411 the converter checks the [namespace settings](namespace-settings.sql)
 of the selected CE namespaces and the GitCrab target. The snapshot records
 `namespace_settings_default: true` and `project_settings_absent: true`
 only after both checks pass. Offline verification and retries require

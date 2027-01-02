@@ -9,7 +9,7 @@ DECLARE
     frameworks regclass := to_regclass('public.compliance_management_frameworks');
     columns_sha256 text;
 BEGIN
-    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 410) THEN
+    IF NOT EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 404 AND 411) THEN
         IF settings IS NOT NULL THEN
             RAISE EXCEPTION 'Unexpected application_settings before SQLx 404';
         END IF;
@@ -40,7 +40,7 @@ BEGIN
                    AND c.confrelid='public.oauth_applications'::regclass)))<>4 THEN
         RAISE EXCEPTION 'Invalid SQLx 404 application_settings shape';
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 410) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 409 AND 411) THEN
         IF NOT EXISTS (SELECT FROM pg_class WHERE oid=gates AND relkind='r' AND NOT relrowsecurity)
            OR (SELECT array_agg(concat_ws(':',attname,format_type(atttypid,atttypmod),attnotnull,atthasdef)
                                ORDER BY attnum)
@@ -61,7 +61,7 @@ BEGIN
             RAISE EXCEPTION 'Cannot replay SQLx 409 populated feature_gates';
         END IF;
     END IF;
-    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version)=410) THEN
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version) BETWEEN 410 AND 411) THEN
         IF (SELECT count(*) FROM pg_class WHERE oid IN (ns,frameworks) AND relkind='r' AND NOT relrowsecurity)<>2
            OR NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.namespaces'::regclass
                           AND tgname='sync_namespace_settings' AND tgenabled IN ('O','A')
@@ -93,6 +93,18 @@ BEGIN
         IF EXISTS (SELECT FROM public.compliance_management_frameworks) THEN
             RAISE EXCEPTION 'Cannot replay SQLx 410 compliance frameworks';
         END IF;
+    END IF;
+    IF EXISTS (SELECT FROM public._sqlx_migrations WHERE success HAVING max(version)=411)
+       AND NOT EXISTS (
+           SELECT FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
+           WHERE p.oid=to_regprocedure('public.forge_group_archived(bigint)')
+             AND p.prokind='f' AND l.lanname='sql' AND p.provolatile='s' AND p.prorettype='boolean'::regtype
+             AND NOT p.proretset AND NOT p.prosecdef AND NOT p.proisstrict AND p.proconfig IS NULL
+             AND p.proargnames=ARRAY['group_id']
+             AND encode(sha256(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8')),'hex')
+                 = '93a5f56c77e476860f88c959953c4d389850e7fb7b90d4cca6dac69851087f07'
+       ) THEN
+        RAISE EXCEPTION 'Invalid SQLx 411 group archive function';
     END IF;
 END $$;
 ROLLBACK;
