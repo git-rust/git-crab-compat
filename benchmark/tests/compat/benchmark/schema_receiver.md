@@ -52,8 +52,8 @@ that a receiver can read existing projects.
   evidence and require a fresh capture.
 * The verifier derives the project layout from the pinned SQLx history. Through
   migration 400 it expects mapping version 1 and UUID project IDs. Histories
-  starting at 401 and ending at 403–408 require version 2 and bigint project
-  IDs. On 408 both issue project keys must match the [D02 catalog](schema.md).
+  starting at 401 and ending at 403–409 require version 2 and bigint project
+  IDs. On 408–409 both issue project keys must match the [D02 catalog](schema.md).
   The verifier derives types and nullability from physical columns only.
 * All ten query shapes are required on both engines. Only the two B project
   probes switch to `forge_projects` on those baselines. Native and shared probes are

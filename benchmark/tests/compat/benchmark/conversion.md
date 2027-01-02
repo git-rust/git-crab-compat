@@ -14,7 +14,7 @@ The importer must advertise both `--preflight` and `--preserve-source-ids`.
 
 The [schema gate](../../../tools/e8/reverse/schema.sh) accepts complete
 prefixes ending at 284–311 or 315–320. It also checks the exact server
-migration trees at 387, 395, 399, 400 and 403–408. Version 388 is rejected.
+migration trees at 387, 395, 399, 400 and 403–409. Version 388 is rejected.
 The historic inventory from
 `3e2b4bb9` describes a different migration at 388 and omits 384–387.
 Its offline checks cover that inventory only. The synthetic D05 projection
@@ -38,18 +38,20 @@ A composite foreign key requires both values to identify the same project.
 
 D05 checks all file names and SHA-384 digests against the reviewed sources
 for each tree. A candidate at 407 requires all seven applied rows. A candidate
-at 408 requires all eight, even when the first seven match 407.
+at 408 requires all eight, even when the first seven match 407. The 409
+profile requires all nine, including `0409_feature_gates.sql`.
 Versions 401 and 402 are incomplete. A mixed history containing older
 rows, an unknown migration or a coordinated change to the SQL and its
 applied digest fails the check. These trees retain the content checks
 from 400, including the refusal of a non-null
-`namespaces.default_branch_name`. At 404–408 the native check also requires
-an empty `application_settings` table.
+`namespaces.default_branch_name`. At 404–409 the native check also requires
+an empty `application_settings` table. At 409, `feature_gates` must also
+be empty. A passing preflight provides no evidence of CE startup.
 
 All these baseline trees store the numeric project ID in `projects.id`,
 the slug in `path`, the optional title in `name` and the repository UUID
 in `storage_id`. Through 407, `issues.project_id` stores the UUID directly.
-On 408, `forge_issues.project_id` exposes the UUID for existing import receipts.
+On 408–409, `forge_issues.project_id` exposes the UUID for existing import receipts.
 `issues.author_id` is a bigint. A different 403 tree with UUID project IDs
 fails the source check even if its applied checksums match its own files.
 

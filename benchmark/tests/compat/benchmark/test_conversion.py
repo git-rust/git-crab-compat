@@ -51,10 +51,10 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408):
+        for end in (387, 395, 399, 400, 403, 404, 405, 406, 407, 408, 409):
             self.assertIn(end, conversion.PINNED)
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 409):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 410):
             self.assertNotIn(end, conversion.PINNED)
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
@@ -123,7 +123,10 @@ class Conversion(unittest.TestCase):
         issues = integrations | {408: dict(source="migrations/0408_issue_projects.sql",
                                            sha384="1d1d29d08e51e8531205b27465ccc8ca03e4097529cf9786"
                                                   "ee7f1589a20180521e780564185c2f250c3b56b5de35fd5e")}
-        extensions = (settings, references, links, integrations, issues)
+        gates = issues | {409: dict(source="migrations/0409_feature_gates.sql",
+                                     sha384="84e5433b5fb76216bfe8459c9702e34942efcbca87c15b99"
+                                            "369b4521ffc7aea1c632ca4c41b2c764b2bcee0910a49a18")}
+        extensions = (settings, references, links, integrations, issues, gates)
         for manifest in extensions:
             end = max(manifest)
             with self.subTest(end=end):
@@ -198,6 +201,7 @@ class Conversion(unittest.TestCase):
                 return b"0"
             return b"t" if any(marker in sql for marker in (
                 "resource_group_id IS NOT NULL", "migration_runs", "FROM public.application_settings",
+                "FROM public.feature_gates",
                 "FROM public.namespaces WHERE default_branch_name IS NOT NULL")) else b"f"
 
         old = conversion.contents(query, 301)
@@ -214,7 +218,9 @@ class Conversion(unittest.TestCase):
         self.assertEqual(conversion.contents(query, 403), conversion.contents(query, 400))
         self.assertEqual(conversion.contents(query, 404)["nonreplayable"], [
             *conversion.contents(query, 403)["nonreplayable"], dict(version=404, table="application_settings", column=None)])
-        for end in (406, 407, 408):
+        self.assertEqual(conversion.contents(query, 409)["nonreplayable"], [
+            *conversion.contents(query, 408)["nonreplayable"], dict(version=409, table="feature_gates", column=None)])
+        for end in (406, 407, 408, 409):
             self.assertIn(dict(version=398, table="project_group_links", column=None),
                           conversion.contents(lambda sql: b"t" if "project_group_links" in sql else query(sql),
                                               end)["nonreplayable"])
