@@ -10,7 +10,7 @@ import subprocess
 import time
 
 import lab
-from compare import valid_project_identity
+from compare import MAX_NATIVE_VERSION, valid_project_identity
 
 SERVICES = {"gitaly", "gitlab-workhorse", "nginx", "postgresql", "puma", "redis", "sidekiq"}
 DATABASES = {"ce": lab.DB, "rust": "postgres"}
@@ -28,11 +28,11 @@ PROJECT = """
       AND a.attname='id' AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
 """
 CE_SUCCESS = "to_regclass('public._sqlx_migrations') IS NULL"
-NATIVE_SUCCESS = """to_regclass('public.schema_migrations') IS NULL
+NATIVE_SUCCESS = f"""to_regclass('public.schema_migrations') IS NULL
     AND bool_and(success IS TRUE AND checksum IS NOT NULL AND octet_length(checksum)=48)
-    AND (max(version)<=400 OR array_agg(version ORDER BY version) IN
-         (ARRAY[401,402,403]::bigint[], ARRAY[401,402,403,404]::bigint[],
-          ARRAY[401,402,403,404,405]::bigint[]))"""
+    AND (max(version)<=400 OR (
+        min(version)=401 AND max(version) BETWEEN 403 AND {MAX_NATIVE_VERSION}
+        AND count(DISTINCT version)=count(*) AND max(version)=400+count(*)))"""
 CLUSTER = """(SELECT encode(sha256(convert_to(system_identifier::text, 'UTF8')), 'hex')
               FROM pg_catalog.pg_control_system())"""
 QUERY = f"""

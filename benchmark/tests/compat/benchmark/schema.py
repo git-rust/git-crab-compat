@@ -42,8 +42,12 @@ REFERENCE_SOURCES = SETTINGS_SOURCES | {
     405: dict(source="migrations/0405_project_references.sql",
               sha384="3b7e8481513ecd27402b375e6470ec901ea2b3255f66b524cc78c8f96320567ae3b68ab668bf815a87a80cccf9064c53"),
 }
+GROUP_LINK_SOURCES = REFERENCE_SOURCES | {
+    406: dict(source="migrations/0406_project_group_links.sql",
+              sha384="99f607c4602e3b1a646c1d145ebafd7a8caa379158b6a75e5dddf6cf478c36c1e8a6390fd6f4c36e54bb18788383b1b1"),
+}
 PROJECT_PROFILES = {f"baseline_401_{max(sources)}": sources for sources in
-                    (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES)}
+                    (BASELINE_SOURCES, SETTINGS_SOURCES, REFERENCE_SOURCES, GROUP_LINK_SOURCES)}
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
     ("projects.id", "projects.id", "project lookup", "internal key type"),
@@ -231,14 +235,16 @@ def check_settings(expected, rows):
 
 def check_catalog(expected, rows):
     if 401 in expected:
-        kind, parent = ("bigint", "id") if 405 in expected else ("uuid", "storage_id")
-        definition = f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"
-        for name in ("badges", "deploy_tokens", "pages_deployments", "snippets"):
+        for name, version, nullable in (("badges", 405, True), ("deploy_tokens", 405, True),
+                                        ("pages_deployments", 405, False), ("snippets", 405, True),
+                                        ("project_group_links", 406, False)):
+            kind, parent = ("bigint", "id") if version in expected else ("uuid", "storage_id")
+            definition = f"FOREIGN KEY (project_id) REFERENCES projects({parent}) ON DELETE CASCADE"
             table = rows.get(("table", "public", name, ""), {})
             column = rows.get(("column", "public", name, "project_id"), {})
             key = rows.get(("foreign_key", "public", name, name + "_project_id_fkey"), {})
             require(table.get("kind") == "r" and table.get("persistence") == "p"
-                    and column.get("type") == kind and column.get("nullable") is (name != "pages_deployments")
+                    and column.get("type") == kind and column.get("nullable") is nullable
                     and key.get("type") == "f" and key.get("validated") is True
                     and key.get("definition") == definition, f"{name}.project_id foreign key mismatch")
     check_settings(expected, rows)

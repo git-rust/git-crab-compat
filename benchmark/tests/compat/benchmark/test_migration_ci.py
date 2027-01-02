@@ -79,37 +79,33 @@ class History(unittest.TestCase):
 
         self.assertEqual(pins(legacy), ("legacy_0239", {old: ledger.digest(f"{candidate}:{old}".encode())}))
         fresh = conversion.BASELINE_SOURCES
-        paths = ("migrations/0401_schema.sql", "migrations/0402_integrity.sql", "migrations/0403_defaults.sql")
-        self.assertEqual(pins(fresh), ("baseline_401_403", {
-            path: ledger.digest(f"{candidate}:{path}".encode()) for path in paths}))
-        settings = conversion.SETTINGS_SOURCES
-        settings_paths = (*paths, "migrations/0404_application_settings.sql")
-        self.assertEqual(pins(settings), ("baseline_401_404", {
-            path: ledger.digest(f"{candidate}:{path}".encode()) for path in settings_paths}))
-        references = ci.schema.REFERENCE_SOURCES
-        reference_paths = (*settings_paths, "migrations/0405_project_references.sql")
-        self.assertEqual(pins(references), ("baseline_401_405", {
-            path: ledger.digest(f"{candidate}:{path}".encode()) for path in reference_paths}))
-        for version in references:
-            with self.subTest(changed=version), self.assertRaises(ValueError):
-                pins(references | {version: dict(references[version], sha384="0"*96)})
+        paths = ("migrations/0401_schema.sql", "migrations/0402_integrity.sql", "migrations/0403_defaults.sql",
+                 "migrations/0404_application_settings.sql", "migrations/0405_project_references.sql",
+                 "migrations/0406_project_group_links.sql")
+        for end in (403, 404, 405, 406):
+            profile = f"baseline_401_{end}"
+            manifest = ci.schema.PROJECT_PROFILES[profile]
+            self.assertEqual(pins(manifest), (profile, {
+                path: ledger.digest(f"{candidate}:{path}".encode()) for path in paths[:end-400]}))
+            for version in manifest:
+                with self.subTest(end=end, changed=version), self.assertRaises(ValueError):
+                    pins(manifest | {version: dict(manifest[version], sha384="0"*96)})
+            with self.subTest(end=end, changed="source"), self.assertRaises(ValueError):
+                pins(manifest | {end: dict(manifest[end], source=f"migrations/{end:04d}_other.sql")})
+            with self.subTest(end=end, missing=end-1), self.assertRaises(ValueError):
+                pins({n: item for n, item in manifest.items() if n != end-1})
         for invalid in ({}, legacy | fresh, {401: fresh[401], 402: fresh[402]},
-                        references | {405: dict(references[405], source="migrations/0405_other.sql")},
-                        {n: item for n, item in references.items() if n != 404},
-                        settings | {404: dict(settings[404], sha384="0"*96)},
-                        settings | {404: dict(settings[404], source="migrations/0404_other.sql")},
-                        {n: item for n, item in settings.items() if n != 403},
-                        fresh | {402: dict(fresh[402], sha384="0"*96)}, {239: dict(legacy[239], source="other.sql")}):
+                        {239: dict(legacy[239], source="other.sql")}):
             with self.subTest(versions=sorted(invalid)), self.assertRaises(ValueError):
                 pins(invalid)
 
     def test_ci_rejects_an_installed_baseline_from_a_different_candidate(self):
-        for candidate, installed in permutations((403, 404, 405), 2):
+        for candidate, installed in permutations(ci.schema.PROJECT_PROFILES, 2):
             with (self.subTest(candidate=candidate, installed=installed), patch.object(ci.lab, "operator"),
-                  patch.object(ci.git, "project_profile", return_value=f"baseline_401_{installed}"),
+                  patch.object(ci.git, "project_profile", return_value=installed),
                   patch.object(ci.lab.local, "create", side_effect=AssertionError),
                   self.assertRaisesRegex(snapshot.CheckpointError, "project schema does not match candidate")):
-                ci.setup(None, {}, None, f"baseline_401_{candidate}")
+                ci.setup(None, {}, None, candidate)
 
     def test_restart_cannot_change_the_candidate_profile(self):
         observations = {(i, kind): ledger.digest(data)
@@ -120,9 +116,8 @@ class History(unittest.TestCase):
             return ci.dispositions(rows, observations)
 
         receipt = ledger.encode(ci.receipt(self.rows, "matched"))
-        for candidate, restarted in permutations((403, 404, 405), 2):
-            profile = f"baseline_401_{candidate}"
-            with (self.subTest(candidate=candidate, restarted=restarted), patch.object(ci.lab, "cluster") as cluster,
+        for profile, restarted in permutations(ci.schema.PROJECT_PROFILES, 2):
+            with (self.subTest(candidate=profile, restarted=restarted), patch.object(ci.lab, "cluster") as cluster,
                   patch.object(ci.lab.local, "verify_database"), patch.object(ci.migration, "verify_binary"),
                   patch.object(ci, "candidate_sources", return_value=(profile, {})),
                   patch.object(ci, "setup", return_value=({}, TIPS)),
@@ -131,7 +126,7 @@ class History(unittest.TestCase):
                   patch.object(ci.snapshot, "invoke", return_value=receipt),
                   patch.object(ci, "observe", side_effect=observe) as starts,
                   patch.object(ci.git, "histories", return_value={"repo": TIPS}),
-                  patch.object(ci.git, "project_profile", side_effect=[profile, f"baseline_401_{restarted}"])):
+                  patch.object(ci.git, "project_profile", side_effect=[profile, restarted])):
                 cluster.return_value.__enter__.return_value = (None, {})
                 with self.assertRaisesRegex(snapshot.CheckpointError, "project schema does not match candidate"):
                     ci.run(None, "0"*64, "a"*40)
@@ -145,7 +140,7 @@ class History(unittest.TestCase):
         with patch.object(ci.lab.local, "pg", return_value=ledger.encode(empty)) as pg:
             ci.read({})
             pg.assert_called_once_with({}, ci.COUNTS)
-        for profile in ("legacy_0239", "baseline_401_403", "baseline_401_404", "baseline_401_405"):
+        for profile in ("legacy_0239", *ci.schema.PROJECT_PROFILES):
             with (patch.object(ci.git, "project_profile", return_value=profile),
                   patch.object(ci.lab.local, "pg", side_effect=[ledger.encode(counts), ledger.encode(observed)]) as pg):
                 ci.read({}, self.rows)

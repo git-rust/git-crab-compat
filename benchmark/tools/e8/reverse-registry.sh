@@ -15,7 +15,7 @@ esac
 docker exec "$E7_CE_CONTAINER" cat /opt/gitlab/embedded/service/gitlab-rails/REVISION | grep -q '^1d622aeef06'
 [[ $E7_LABEL =~ ^e7[a-f0-9]{8}$ ]]
 psql -XAtq -v ON_ERROR_STOP=1 -v name="$E7_LABEL-registry" <<'SQL' |
-SELECT CASE WHEN max(version) BETWEEN 403 AND 405 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
+SELECT CASE WHEN max(version) BETWEEN 403 AND 406 THEN 'forge_projects' ELSE 'projects' END AS native_projects FROM _sqlx_migrations WHERE success \gset
 SELECT json_build_object('uuid',pr.id,'path',pr.owner||'/'||pr.name,'visibility',pr.visibility,
     'images',(SELECT json_agg(json_build_object('id',r.id,'name',r.name,'created',r.created_at,
       'pending',r.cleanup_requested_at)) FROM container_registry_repositories r WHERE r.project_id=pr.id),

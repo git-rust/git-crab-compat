@@ -6,7 +6,7 @@ set -euo pipefail
 case $fixture_version in
     399) fixture_count=347 ;;
     400) fixture_count=348 ;;
-    40[345]) fixture_count=$((fixture_version-400)) ;;
+    40[3-6]) fixture_count=$((fixture_version-400)) ;;
     *) exit 2 ;;
 esac
 source_sql <<'SQL'
@@ -24,7 +24,7 @@ export PGDATABASE=$copy
 source_inventory | cmp - "$root/current.counts"
 [[ $(check_schema migrations "$fixture_version" "$git_id" "$wiki_head") == "$fixture_count" ]]
 [[ $(source_sql -c "SELECT updated_at=created_at+interval '1 microsecond' FROM accounts WHERE username='reader'") == t ]]
-if [[ $fixture_version == 40[345] ]]; then
+if [[ $fixture_version == 40[3-6] ]]; then
     source_sql <<'SQL'
 UPDATE forge_projects SET display_name='Different display name' WHERE name='e7aabbccdd-git';
 SELECT true AS identity_checked FROM projects p
@@ -106,8 +106,11 @@ deny_current 'additional project data' \
 deny_current 'additional project data' \
     'INSERT INTO review_work_items(review_id,issue_id,closes) SELECT r.id,i.id,true FROM reviews r JOIN issues i USING(project_id)' \
     'DELETE FROM review_work_items'
+link_ref=id
+if [[ $fixture_version == 406 ]]; then link_ref=api_id; fi
 deny_current 'additional project data' \
-    "INSERT INTO project_group_links(project_id,group_id,group_access) SELECT '$git_id',id,20 FROM namespaces LIMIT 1" \
+    "INSERT INTO project_group_links(project_id,group_id,group_access)
+     SELECT p.$link_ref,n.id,20 FROM $native_projects p CROSS JOIN namespaces n WHERE p.id='$git_id' LIMIT 1" \
     'DELETE FROM project_group_links'
 deny_current 'additional project data' \
     "INSERT INTO wiki_activity(seq,slug,actor,action) SELECT seq,slug,'tester','created' FROM wiki_edits" \
@@ -124,14 +127,14 @@ for field in projects.remove_source_branch_after_merge namespaces.request_access
     deny_current "$column" "ALTER TABLE $table RENAME COLUMN $column TO absent" \
         "ALTER TABLE $table RENAME COLUMN absent TO $column"
 done
-if [[ $fixture_version == 40[345] ]]; then
+if [[ $fixture_version == 40[3-6] ]]; then
     deny_current '403 project identity' 'ALTER VIEW forge_projects SET (security_invoker=false)' \
         'ALTER VIEW forge_projects SET (security_invoker=true)'
     deny_current '403 project identity' 'ALTER TABLE issues DROP CONSTRAINT issues_project_id_fkey' \
         'ALTER TABLE issues ADD CONSTRAINT issues_project_id_fkey FOREIGN KEY(project_id) REFERENCES projects(storage_id) ON DELETE CASCADE'
     deny_current 'author_id' 'ALTER TABLE issues RENAME COLUMN author_id TO absent' \
         'ALTER TABLE issues RENAME COLUMN absent TO author_id'
-    if [[ $fixture_version == 40[45] ]]; then
+    if [[ $fixture_version == 40[4-6] ]]; then
         deny_current '404 populated application_settings' \
             'INSERT INTO application_settings(id,signup_enabled,default_projects_limit) VALUES (9,false,10)' \
             'DELETE FROM application_settings'
@@ -151,14 +154,26 @@ if [[ $fixture_version == 40[345] ]]; then
     failed=402
     missing=401
     gap=400
-    if [[ $fixture_version == 405 ]]; then
-        for table in badges deploy_tokens pages_deployments snippets; do
-            deny_current 'Invalid SQLx 405 project references' \
+    if [[ $fixture_version == 40[56] ]]; then
+        references=(badges deploy_tokens pages_deployments snippets)
+        if [[ $fixture_version == 406 ]]; then references+=(project_group_links); fi
+        for table in "${references[@]}"; do
+            deny_current "Invalid SQLx $fixture_version project references" \
                 "ALTER TABLE $table DROP CONSTRAINT ${table}_project_id_fkey" \
                 "ALTER TABLE $table ADD CONSTRAINT ${table}_project_id_fkey FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE"
         done
     fi
-    future=406
+    if [[ $fixture_version == 406 ]]; then
+        deny_current 'Invalid SQLx 406 project references' \
+            'ALTER TABLE project_group_links ALTER COLUMN project_id DROP NOT NULL' \
+            'ALTER TABLE project_group_links ALTER COLUMN project_id SET NOT NULL'
+        change='ALTER TABLE project_group_links DROP CONSTRAINT project_group_links_project_id_fkey,
+            ADD CONSTRAINT project_group_links_project_id_fkey FOREIGN KEY(project_id) REFERENCES'
+        for target in 'projects(id)' 'projects(id) ON DELETE CASCADE NOT VALID' 'namespaces(id) ON DELETE CASCADE'; do
+            deny_current 'Invalid SQLx 406 project references' "$change $target" "$change projects(id) ON DELETE CASCADE"
+        done
+    fi
+    future=407
 else
     failed=388
     missing=394
@@ -169,7 +184,7 @@ deny_current 'history does not match' "UPDATE _sqlx_migrations SET success=false
     "UPDATE _sqlx_migrations SET success=true WHERE version=$failed"
 deny_current 'history does not match' "UPDATE _sqlx_migrations SET version=$gap WHERE version=$missing" \
     "UPDATE _sqlx_migrations SET version=$missing WHERE version=$gap"
-if [[ $fixture_version == 400 || $fixture_version == 40[345] ]]; then
+if [[ $fixture_version == 400 || $fixture_version == 40[3-6] ]]; then
     for branch in trunk ''; do
         deny_current 'Cannot replay namespaces.default_branch_name on CE' \
             "INSERT INTO namespaces(kind,path,name,default_branch_name) VALUES('group','fixture','Fixture','$branch')" \

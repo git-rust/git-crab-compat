@@ -35,21 +35,18 @@ class Migration(unittest.TestCase):
         self.manifest.write_bytes(b"{}")
 
     def test_issue_receipts_use_the_applied_project_identity(self):
-        baseline = [[version, True, row["sha384"]]
-                    for version, row in sorted(schema.BASELINE_SOURCES.items())]
-        settings = baseline + [[404, True, schema.SETTINGS_SOURCES[404]["sha384"]]]
-        references = settings + [[405, True, schema.REFERENCE_SOURCES[405]["sha384"]]]
-        for key, storage, rows, profile in (
-                ("uuid", None, [[400, True, "a"*96]], "legacy_0239"),
-                ("bigint", "uuid", baseline, "baseline_401_403"),
-                ("bigint", "uuid", settings, "baseline_401_404"),
-                ("bigint", "uuid", references, "baseline_401_405")):
+        profiles = {"legacy_0239": ("uuid", None, [[400, True, "a"*96]])}
+        for name, manifest in schema.PROJECT_PROFILES.items():
+            rows = [[version, True, row["sha384"]] for version, row in sorted(manifest.items())]
+            profiles[name] = ("bigint", "uuid", rows)
+        for profile, (key, storage, rows) in profiles.items():
             with (self.subTest(profile=profile),
                   patch.object(schema, "run_sql", return_value=ledger.encode([key, storage, rows])),
                   patch.object(snapshot, "sql", return_value=b"[]") as query):
                 migration.issues({})
                 self.assertIn(f"JOIN {conversion_grants.PROJECTS[profile]} p ON p.id=i.project_id",
                               query.call_args.args[1])
+        baseline = profiles["baseline_401_403"][2]
         with (patch.object(schema, "run_sql", return_value=ledger.encode(["bigint", None, baseline])),
               patch.object(snapshot, "sql", return_value=b"[]") as query,
               self.assertRaisesRegex(ValueError, "project identity or baseline mismatch")):
