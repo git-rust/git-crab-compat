@@ -611,6 +611,9 @@ def report(data, outdir):
     for label in PAIRS["replay"]:
         if runs[label]["startup"] == "started" and (reason := _replay_copy_error(label, raw)):
             runs[label]["errors"].append(reason)
+    # Only the raw observations still include the seed runtime.
+    if runs["B"]["startup"] != "blocked" and not _replay_copy_error("B", raw):
+        runs["B"]["copy_witness_valid"] = True
     if runs["C"]["startup"] == "started" and not active_record_confirmed(raw["C"]):
         runs["C"]["errors"].append("ActiveRecord read and write probes must both complete")
     pairs = {phase: _pair(phase, raw, data.get("expected", {}).get(phase, []), differences)
@@ -785,6 +788,9 @@ def ci_summary(report):
         keys = (key for key in ("samples", "failures", *measures) if key in metrics)
         runs[label] = dict(startup=startup, counts=numbers(field(run, "counts"), counts),
                            metrics=numbers(metrics, keys), errors=len(field(run, "errors", list)))
+        if (label == "B" and startup != "blocked" and run.get("copy_witness_valid") is True
+                and not _replay_copy_error(label, report["runs"])):
+            runs[label]["sqlx_table_after"] = field(run["witness"], "sqlx_table_after", bool)
         if codes := _ci_codes(label, run):
             runs[label]["codes"] = codes
         if label in PAIRS["seed"] and "mr_followup" in run:

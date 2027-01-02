@@ -57,15 +57,38 @@ class Comparison(unittest.TestCase):
         self.markdown = (self.out / "compat_report.md").read_text()
         return result
 
-    def test_ci_summary_keeps_only_counts_and_numeric_samples(self):
+    def test_ci_summary_keeps_counts_numeric_samples_and_b_ledger_presence(self):
         run = dict(startup="started", counts=dict(passed=3, failed=0, skipped=0),
                    metrics=dict(samples=1, p95_ms=8.6), errors=0)
         counts = dict(passed=3, failed=0, skipped=0, missing=0, blocked=0)
         self.assertEqual(ci_summary(self.evaluate()), {
             "passed": True,
-            "runs": {key: run for key in ("ce", "rust", "B", "C")},
+            "runs": {"ce": run, "rust": run, "B": dict(run, sqlx_table_after=False), "C": run},
             "pairs": {"seed": dict(counts=counts, failed_cases=[]), "replay": dict(counts=counts)},
         })
+
+    def test_ci_summary_limits_b_ledger_presence_to_verified_startup_attempts(self):
+        target = self.runs["B"]
+        target.update(started=False, cases={})
+        target["witness"].update(CE_IDENTITY)
+        for present in (False, True):
+            target["witness"]["sqlx_table_after"] = present
+            result = self.evaluate()
+            summary = ci_summary(result)
+            self.assertIs(summary["runs"]["B"].get("sqlx_table_after"), present)
+            self.assertFalse(summary["passed"])
+            self.assertEqual(summary["pairs"]["replay"]["counts"]["blocked"], 3)
+        for value in (0, 1, None, "false", "true", [], {}):
+            with self.subTest(value=value):
+                result["runs"]["B"]["witness"]["sqlx_table_after"] = value
+                self.assertNotIn("sqlx_table_after", ci_summary(result)["runs"]["B"])
+        target["started"] = None
+        self.assertNotIn("sqlx_table_after", ci_summary(self.evaluate())["runs"]["B"])
+        target["started"] = False
+        self.runs["ce"]["runtime"] = dict(origin="ce", postgres=dict(
+            project_id_type="bigint", project_storage_id_type=None, projects=True, successful=True,
+            migrations=2071, latest=CE_IDENTITY["migration_latest"], server_version_num=180008))
+        self.assertNotIn("sqlx_table_after", ci_summary(self.evaluate())["runs"]["B"])
 
     def test_ci_summary_excludes_details_and_unlisted_case_names_on_failure(self):
         marker = "synthetic-private-marker"
@@ -686,7 +709,7 @@ class Comparison(unittest.TestCase):
             bad["postgres"] = (180007, True, "unknown", "")
             bad["sqlx_table_before"] = (label == "B", int(label == "C"), "false")
             if label == "B":
-                bad["sqlx_table_after"] = (0, "false", None)
+                bad["sqlx_table_after"] = (0, 1, "false", "true", None, [], {})
             else:
                 bad["source_postgres"] = (170012, "invalid", None)
             for key, values in bad.items():
