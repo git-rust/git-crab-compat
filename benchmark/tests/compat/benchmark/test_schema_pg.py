@@ -109,6 +109,35 @@ class PostgreSQL(unittest.TestCase):
         sql(self.env, f"UPDATE _sqlx_migrations SET checksum=NULL WHERE version={first}")
         self.assertIs(json.loads(sql(self.env, runtime_probe.NATIVE_QUERY))["successful"], False)
 
+    def test_settings_table_matches_the_pinned_physical_column_types(self):
+        original = schema.inventory(self.env)
+        schema.check_settings(schema.BASELINE_SOURCES, original)
+        with self.assertRaises(CheckpointError):
+            schema.check_settings(schema.SETTINGS_SOURCES, original)
+        revision = schema.git(schema.ROOT / "server", "rev-parse", "HEAD").decode().strip()
+        expected = schema.native_sources(revision)
+        if 404 in expected:
+            self.assertEqual(expected, schema.SETTINGS_SOURCES)
+            sql(self.env, "ALTER TABLE projects ADD PRIMARY KEY(id); CREATE TABLE oauth_applications(id bigint PRIMARY KEY)")
+            schema.run_sql(self.env, schema.git(schema.ROOT / "server", "cat-file", "blob",
+                                               revision + ":" + expected[404]["source"]))
+            catalog = schema.inventory(self.env)
+            schema.check_settings(expected, catalog)
+            with self.assertRaises(CheckpointError):
+                schema.check_settings(schema.BASELINE_SOURCES, catalog)
+            for key, field, value in ((("table", "public", "application_settings", ""), "persistence", "u"),
+                                      (("column", "public", "application_settings", "id"), "nullable", True)):
+                with self.subTest(field=field), self.assertRaises(CheckpointError):
+                    schema.check_settings(expected, catalog | {key: catalog[key] | {field: value}})
+            sql(self.env, "ALTER TABLE application_settings ALTER COLUMN default_projects_limit TYPE bigint")
+            with self.assertRaises(CheckpointError):
+                schema.check_settings(expected, schema.inventory(self.env))
+            sql(self.env, "ALTER TABLE application_settings RENAME TO saved_settings")
+        sql(self.env, "CREATE VIEW application_settings AS SELECT id FROM projects")
+        for expected in (schema.BASELINE_SOURCES, schema.SETTINGS_SOURCES):
+            with self.assertRaises(CheckpointError):
+                schema.check_settings(expected, schema.inventory(self.env))
+
     def test_sqlx_checksum_change_in_fixture(self):
         expected = {1: dict(sha384="01"*48)}
         sql(self.env, """CREATE TABLE _sqlx_migrations(version bigint, success boolean, checksum bytea);

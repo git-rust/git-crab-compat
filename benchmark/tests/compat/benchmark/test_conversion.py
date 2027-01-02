@@ -51,9 +51,9 @@ class Conversion(unittest.TestCase):
                 conversion.gate("version", 320)
 
     def test_pinned_endpoints_and_paired_importer(self):
-        for end in (387, 395, 399, 400, 403):
+        for end in (387, 395, 399, 400, 403, 404):
             self.assertTrue(conversion.gate("version", end))
-        for end in (386, 388, 394, 396, 397, 398, 401, 402, 404):
+        for end in (386, 388, 394, 396, 397, 398, 401, 402, 405):
             self.assertFalse(conversion.gate("version", end))
         help_text = b"    --preflight\n    --preserve-source-ids\n"
         for text, expected in ((help_text, True), (b"--preflight\n", False),
@@ -105,6 +105,21 @@ class Conversion(unittest.TestCase):
                 reject_pair(expected | {n: dict(expected[n], source=f"migrations/{n:04d}_bad.sql")})
         self.assertFalse(conversion.history(expected, [*rows, [404, True, "f"*96]])["valid"])
         self.assertFalse(conversion.history(expected, [*rows[:-1], [403, False, rows[-1][-1]]])["valid"])
+
+        settings = expected | {404: dict(source="migrations/0404_application_settings.sql",
+                                        sha384="e79fd9294ebc3f991c3c372e1c4a5e5d62ff173f973a50d2"
+                                               "2c4fd7b8ee981d2c49dc2298f01665bfd76a9fd446e4150a")}
+        applied = [*rows, [404, True, settings[404]["sha384"]]]
+        self.assertTrue(conversion.history(settings, applied)["valid"])
+        self.assertEqual(conversion.boundaries(settings), conversion.boundaries(expected) + [
+            dict(version=404, source_present=True, version_allowed=True, prefix=True)])
+        self.assertFalse(conversion.history(settings, rows)["valid"])
+        self.assertFalse(conversion.history(expected, applied)["valid"])
+        self.assertFalse(conversion.history(settings, [*rows, [404, False, settings[404]["sha384"]]])["valid"])
+        reject_pair(settings | {404: dict(settings[404], sha384="0"*96)})
+        reject_pair(settings | {404: dict(settings[404], source="migrations/0404_other.sql")})
+        reject_pair(settings | {405: settings[404]})
+        reject_pair({v: item for v, item in settings.items() if v != 403})
 
     def test_intact_history_does_not_make_a_later_schema_supported(self):
         for end in (284, 311, 315, 320, 321):
@@ -163,7 +178,7 @@ class Conversion(unittest.TestCase):
             if sql.startswith("SELECT count"):
                 return b"0"
             return b"t" if any(marker in sql for marker in (
-                "resource_group_id IS NOT NULL", "migration_runs",
+                "resource_group_id IS NOT NULL", "migration_runs", "FROM public.application_settings",
                 "FROM public.namespaces WHERE default_branch_name IS NOT NULL")) else b"f"
 
         old = conversion.contents(query, 301)
@@ -178,6 +193,8 @@ class Conversion(unittest.TestCase):
         self.assertEqual(conversion.contents(query, 400)["nonreplayable"], [
             *got["nonreplayable"], dict(version=400, table="namespaces", column="default_branch_name")])
         self.assertEqual(conversion.contents(query, 403), conversion.contents(query, 400))
+        self.assertEqual(conversion.contents(query, 404)["nonreplayable"], [
+            *conversion.contents(query, 403)["nonreplayable"], dict(version=404, table="application_settings", column=None)])
 
     def test_failed_checks_are_not_driver_refusals(self):
         with patch.dict(conversion.GATES, {"reverse/schema.sh": "0"*64}):

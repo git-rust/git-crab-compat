@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CE = "1d622aeef067af01274e9569ac3760c8c15c7e1d"
 STRUCTURE = "3d3c22e67ba3c734aa181f7de0c762aff8cae0ee8279f3fd268dcbd619ae0aa8"
+SETTINGS_COLUMNS = "593038073f837d66c4ed04874366e7e8537f8b924ff2ae7ad83b28beb85456c8"
 BACKGROUND = {
     "batched_migration": ("ac3c8cb33f0b586e590470368cea4e40fdf04cc26c90063829de7fe594a01b45",
                           {0: "paused", 1: "active", 3: "finished", 4: "failed", 5: "finalizing", 6: "finalized"}),
@@ -32,6 +33,10 @@ BASELINE_SOURCES = {
               sha384="c56b0bf338ec79bbc5e1e8ef963edd3c432052daa3531262472af1d73ff2263f43a867c9fb3356b9300bb667c7a602ae"),
     403: dict(source="migrations/0403_defaults.sql",
               sha384="7401453f64fb1aeb28ccd0eafb10398e441e0e821b69132f92fdfcaeb9f407755e2bf6def03a3169f3c0b3c15f796cd4"),
+}
+SETTINGS_SOURCES = BASELINE_SOURCES | {
+    404: dict(source="migrations/0404_application_settings.sql",
+              sha384="e79fd9294ebc3f991c3c372e1c4a5e5d62ff173f973a50d22c4fd7b8ee981d2c49dc2298f01665bfd76a9fd446e4150a"),
 }
 # Candidates for data-level checks. These are not assertions of semantic equivalence.
 LEGACY_PROJECTS = (
@@ -76,7 +81,7 @@ def project_baseline(expected):
     """Choose project keys from the pinned SQLx sources before inspecting either database."""
     if expected and max(expected) <= 400:
         return False
-    require(set(expected) == {401, 402, 403}, "unsupported SQLx project history")
+    require(expected in (BASELINE_SOURCES, SETTINGS_SOURCES), "unsupported SQLx project history")
     return True
 
 
@@ -101,13 +106,15 @@ def project_profile(env, expected=None):
         if not all(0 < version <= 400 and success is True for version, success, _ in rows):
             raise ValueError("unexpected legacy project history")
         return "legacy_0239"
-    if (key, storage) != ("bigint", "uuid") or check_history(BASELINE_SOURCES, rows):
-        raise ValueError("project identity or baseline mismatch")
-    return "baseline_401_403"
+    if (key, storage) == ("bigint", "uuid"):
+        for sources in (BASELINE_SOURCES, SETTINGS_SOURCES):
+            if not check_history(sources, rows):
+                return f"baseline_401_{max(sources)}"
+    raise ValueError("project identity or baseline mismatch")
 
 
 def project_relation(env, expected=None):
-    return "public.forge_projects" if project_profile(env, expected) == "baseline_401_403" else "public.projects"
+    return "public.projects" if project_profile(env, expected) == "legacy_0239" else "public.forge_projects"
 
 
 def git(repo, *args, data=b""):
@@ -194,6 +201,21 @@ def inventory(env):
         indexed[key] = facts
     require(("database", "", "", "") in indexed, "missing database facts")
     return indexed
+
+
+def check_settings(expected, rows):
+    """Bind the physical application_settings projection to the pinned SQLx history."""
+    relation = ("public", "application_settings")
+    if expected != SETTINGS_SOURCES:
+        require(not any(key[1:3] == relation for key in rows), "unexpected application_settings")
+        return
+    table = rows.get(("table", *relation, ""), {})
+    columns = sorted((name, facts.get("type"), facts.get("nullable"))
+                     for (kind, ns, rel, name), facts in rows.items()
+                     if kind == "column" and (ns, rel) == relation)
+    require(table.get("kind") == "r" and table.get("persistence") == "p"
+            and digest(json.dumps(columns, separators=(",", ":")).encode()) == SETTINGS_COLUMNS,
+            "application_settings column mismatch")
 
 
 def compare(ce, rust):
@@ -490,6 +512,7 @@ def experiment(ce_repo, candidate, binary, binary_sha256):
     with tempfile.TemporaryDirectory(prefix="d02-") as scratch, cluster(Path(scratch)) as env:
         ce, rust = bootstrap(env, structure, binary)
         catalogs = [inventory(item) for item in (ce, rust)]
+        check_settings(expected, catalogs[1])
         native = scope(rust, "id", parent="storage_id") if baseline else scope(rust, "api_id")
         integrity = dict(ce=scope(ce, "id"), rust=native)
         prepared = {side: probe(item, queries) for side, item in (("ce", ce), ("rust", rust))}

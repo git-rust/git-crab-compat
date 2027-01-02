@@ -18,14 +18,15 @@ import snapshot
 # The read-only subset below mirrors these drivers. Fail closed on driver drift.
 GATES = {
     "reverse/shape.v1": "52270cf2615bfee40f132137817907f5965e736c57484ce0658d6c3fe4f270eb",
-    "reverse/schema.sh": "0c5416432403d545eb99c6a481cfdbf24220d0ab335dcd023a30cda13fa26c13",
+    "reverse/schema.sh": "5c4da69f78676ccd771dc2e6cc4811ce1832506751ce27567af46e9b93ae3f6c",
     "forward.sh": "32977e414fc2cf482d4cf85523a4faf8e51ac5f157bdcaa782d18f28610ae4b9",
     "paired.sh": "ad3f25864cb0e0b2550f2ec89a42a061dee1ef455436c751796916500c9c9879",
 }
 MARKER = "20261112221109"
 BOUNDARIES = (311, 312, 313, 314, 315, 320, 321)
-PINNED = (387, 395, 399, 400, 403)
+PINNED = (387, 395, 399, 400, 403, 404)
 BASELINE_SOURCES = schema.BASELINE_SOURCES
+SETTINGS_SOURCES = schema.SETTINGS_SOURCES
 # Only constant predicates. Select the same columns as check_schema so an
 # absent column also blocks the probe on an otherwise empty relation.
 EMPTY = [
@@ -51,6 +52,7 @@ EMPTY = [
     (398, "project_group_links", "created_at", ""),
     (399, "wiki_activity", "*", ""),
     (400, "namespaces", "*", "default_branch_name"),
+    (404, "application_settings", "*", ""),
 ]
 # Necessary but insufficient for reverse/shape.v1 and check_schema's wiki check.
 COUNTS = {"accounts": 4, "projects": 4, "wiki_commits": 1, "wiki_edits": 1}
@@ -103,7 +105,7 @@ esac
 
 
 def fresh_baseline(expected):
-    return expected == BASELINE_SOURCES
+    return expected in (BASELINE_SOURCES, SETTINGS_SOURCES)
 
 
 def boundaries(expected):

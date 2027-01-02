@@ -394,7 +394,7 @@ def observe(home, env, binary, tokens, rows, fault, totals):
 def candidate_sources(candidate):
     expected = schema.native_sources(candidate)
     if conversion.fresh_baseline(expected):
-        profile = "baseline_401_403"
+        profile = f"baseline_401_{max(expected)}"
         migrations = tuple(item["source"] for item in expected.values())
     else:
         legacy = "migrations/0239_import_ci_history.sql"
@@ -431,6 +431,7 @@ def run(binary, digest, candidate, fault=None):
             totals["matched_retries"] += 1
             read(env, rows, phase)
             records = observe(home, env, binary, tokens, rows, phase, totals)
+            exact(git.project_profile(env), profile, "project schema does not match candidate")
             changes = [r["kind"] for r in records if r["disposition"] != "restored"]
             exact(changes, [phase]*2 if phase else [], "wrong observed change set")
             current, = git.histories(home, env, [42], profile).values()

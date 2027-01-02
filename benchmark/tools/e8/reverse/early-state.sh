@@ -4,7 +4,7 @@ check_early_state() {
     local version=$1 i rejected query='SELECT NULL::integer WHERE false'
     (( version >= 321 )) || return 0
     local native_projects=projects
-    if [[ $version == 403 ]]; then native_projects=forge_projects; fi
+    if [[ $version == 403 || $version == 404 ]]; then native_projects=forge_projects; fi
     local -a unsupported=(
         # CE stores integer counts. Keep the comparison in bigint until insertion.
         [321]="SELECT 1 WHERE pg_typeof((SELECT fetches FROM public.project_daily_fetches LIMIT 0))<>'bigint'::regtype
